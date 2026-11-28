@@ -21,7 +21,7 @@ function contextLabel(
     case 'liked':
       return 'Playing from Liked'
     case 'search':
-      return `Playing from search “${ctx.query}”`
+      return `Playing from search "${ctx.query}"`
     case 'album':
       return `Playing from ${albums[ctx.id]?.title ?? 'album'}`
     case 'playlist':
@@ -50,7 +50,7 @@ export function NowPlayingModal({ onClose }: { onClose: () => void }) {
       role="dialog"
       aria-modal="true"
       aria-label="Now playing"
-      className="fixed inset-0 z-50 flex animate-sheet flex-col bg-base motion-reduce:animate-none"
+      className="fixed inset-0 z-50 flex animate-sheet flex-col bg-base motion-reduce:animate-none overflow-x-hidden"
     >
       <div className="shrink-0 pt-[env(safe-area-inset-top)]">
         <div className="flex h-14 items-center justify-between px-4">
@@ -85,11 +85,6 @@ export function NowPlayingModal({ onClose }: { onClose: () => void }) {
             <div className="flex justify-center">
               <TransportControls size="lg" />
             </div>
-
-            <section className="hairline rounded-md p-4">
-              <h3 className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">Lyrics</h3>
-              <p className="mt-2 text-sm text-dim">Lyrics aren’t available yet.</p>
-            </section>
           </div>
         </div>
       </div>
