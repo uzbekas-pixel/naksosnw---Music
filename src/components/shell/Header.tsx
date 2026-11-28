@@ -11,6 +11,8 @@ const tab = ({ isActive }: { isActive: boolean }) =>
 export function Header() {
   const total = useLibrary((s) => s.tracks.length)
   const liked = useLikes((s) => Object.keys(s.likedAt).length)
+  const albums = useLibrary((s) => s.albums.length)
+  const playlists = useLibrary((s) => s.playlists.length)
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
@@ -27,6 +29,12 @@ export function Header() {
         <nav aria-label="Primary" className="flex gap-6">
           <NavLink to="/" end className={tab}>
             Library
+          </NavLink>
+          <NavLink to="/albums" className={tab}>
+            Albums
+            {albums > 0 && playlists > 0 && (
+              <span className="tnum ml-2 font-mono text-xs text-dim">{albums + playlists}</span>
+            )}
           </NavLink>
           <NavLink to="/liked" className={tab}>
             Liked

@@ -1,0 +1,103 @@
+import { useParams } from 'react-router-dom'
+import { useLibrary } from '@/store/library'
+import { usePlayer } from '@/store/player'
+import { EmptyState } from '@/components/tracklist/EmptyState'
+import { TrackList } from '@/components/tracklist/TrackList'
+import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
+import { PlayIcon, ShuffleIcon } from '@/components/icons'
+import { IconButton } from '@/components/ui/IconButton'
+import type { QueueContext } from '@/data/types'
+
+export function AlbumDetailView() {
+  const { id } = useParams<{ id: string }>()
+  const albums = useLibrary((s) => s.albumsById)
+  const getAlbumTracks = useLibrary((s) => s.getAlbumTracks)
+  const playQueue = usePlayer((s) => s.playQueue)
+  const shufflePlay = usePlayer((s) => s.shufflePlay)
+
+  const album = id ? albums[id] : null
+  const tracks = album ? getAlbumTracks(album.id) : []
+
+  if (!album) {
+    return <EmptyState title="Album not found" body="The album you're looking for doesn't exist." />
+  }
+
+  const context: QueueContext = { type: 'album', id: album.id }
+
+  const handlePlayAll = () => {
+    if (tracks.length > 0) playQueue(tracks, 0, context)
+  }
+
+  const handleShuffle = () => {
+    if (tracks.length > 0) shufflePlay(tracks, context)
+  }
+
+  return (
+    <section className="pt-5">
+      <div className="px-4 mb-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
+          {/* Artwork */}
+          <div className="shrink-0">
+            <div className="h-48 w-48 overflow-hidden rounded-sm bg-elevated border border-line sm:h-56 sm:w-56">
+              {album.artwork ? (
+                <img
+                  src={album.artwork}
+                  alt={album.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-dim">
+                  <svg className="h-16 w-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <path d="M21 15l-5-5L5 21" />
+                  </svg>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Metadata & Actions */}
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl font-medium text-fg sm:text-3xl">{album.title}</h1>
+            <p className="mt-1 text-sm text-dim">{album.artist}</p>
+            {album.year && <p className="mt-1 text-xs text-dim">{album.year}</p>}
+            <p className="mt-2 text-xs text-dim">{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}</p>
+
+            <div className="mt-4 flex gap-2">
+              <IconButton
+                label="Play all"
+                size="lg"
+                onClick={handlePlayAll}
+                disabled={tracks.length === 0}
+              >
+                <PlayIcon size={24} />
+              </IconButton>
+              <IconButton
+                label="Shuffle"
+                size="lg"
+                onClick={handleShuffle}
+                disabled={tracks.length === 0}
+              >
+                <ShuffleIcon size={24} />
+              </IconButton>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {tracks.length > 0 ? (
+        <>
+          <TrackListHeader
+            label={`${tracks.length} tracks`}
+            tracks={tracks}
+            context={context}
+          />
+          <TrackList tracks={tracks} context={context} />
+        </>
+      ) : (
+        <EmptyState title="No tracks" body="This album has no tracks yet." />
+      )}
+    </section>
+  )
+}

@@ -7,6 +7,9 @@ import { NowPlayingModal } from './NowPlayingModal'
 import { ProgressBar, ProgressLine } from './ProgressBar'
 import { PlayPauseButton, TransportControls } from './TransportControls'
 import { VolumeControl } from './VolumeControl'
+import { QueueSheet } from './QueueSheet'
+import { ListIcon } from '@/components/icons'
+import { IconButton } from '@/components/ui/IconButton'
 
 function TrackText({ track }: { track: Track }) {
   return (
@@ -20,7 +23,9 @@ function TrackText({ track }: { track: Track }) {
 export function PlayerBar() {
   const current = usePlayer((s) => s.current)
   const [open, setOpen] = useState(false)
+  const [queueOpen, setQueueOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
+  const closeQueue = useCallback(() => setQueueOpen(false), [])
 
   if (!current) return null
 
@@ -41,6 +46,13 @@ export function PlayerBar() {
               <TrackText track={current} />
             </button>
             <LikeButton trackId={current.id} />
+            <IconButton
+              label="Open queue"
+              size="md"
+              onClick={() => setQueueOpen(true)}
+            >
+              <ListIcon size={20} />
+            </IconButton>
             <PlayPauseButton />
           </div>
         </div>
@@ -63,13 +75,21 @@ export function PlayerBar() {
             <TransportControls />
             <ProgressBar />
           </div>
-          <div className="flex justify-end">
+          <div className="flex items-center gap-2 justify-end">
+            <IconButton
+              label="Open queue"
+              size="md"
+              onClick={() => setQueueOpen(true)}
+            >
+              <ListIcon size={20} />
+            </IconButton>
             <VolumeControl />
           </div>
         </div>
       </div>
 
       {open && <NowPlayingModal onClose={close} />}
+      <QueueSheet open={queueOpen} onClose={closeQueue} />
     </>
   )
 }

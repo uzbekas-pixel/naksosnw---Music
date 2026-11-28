@@ -9,7 +9,7 @@
     },
     {
       "id": "trk-002",
-      "title": "Gl Gzlim",
+      "title": "Gel Gözelim",
       "artist": "Sahib G'nli",
       "src": "/audio/sahib-gl-gzlim.mp3"
     },
@@ -24,7 +24,7 @@
   "playlists": [
     {
       "id": "pl-001",
-      "name": "Birinchi pleylist",
+      "name": "Pleylist",
       "trackIds": ["trk-001", "trk-002", "trk-003"]
     }
   ]
