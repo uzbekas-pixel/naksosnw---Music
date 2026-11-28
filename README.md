@@ -1,6 +1,6 @@
-# React + TypeScript + Vite
+# Monolith
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A personal music player built with React, TypeScript, and Vite.
 
 Currently, two official plugins are available:
 
