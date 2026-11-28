@@ -1,0 +1,205 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import { engine } from '@/audio/engine'
+import { buildOrder, nextPosition, prevPosition, randomIndex } from '@/audio/queue'
+import { useProgress } from '@/store/progress'
+import type { PlayStatus, QueueContext, RepeatMode, Track } from '@/data/types'
+
+interface PlayerState {
+  // queue
+  queue: Track[]            // tracks in their original order
+  order: number[]           // play order (indices into queue)
+  pos: number               // position inside `order`
+  current: Track | null
+  context: QueueContext | null
+  // playback
+  status: PlayStatus
+  loading: boolean          // buffering / loading a new source
+  error: string | null
+  // settings (persisted)
+  shuffle: boolean
+  repeat: RepeatMode
+  volume: number
+  muted: boolean
+
+  playQueue: (tracks: Track[], startIndex?: number, context?: QueueContext) => void
+  shufflePlay: (tracks: Track[], context?: QueueContext) => void
+  play: () => void
+  pause: () => void
+  togglePlay: () => void
+  next: () => void
+  prev: () => void
+  seek: (seconds: number) => void
+  toggleShuffle: () => void
+  cycleRepeat: () => void
+  setVolume: (v: number) => void
+  toggleMute: () => void
+  // called by engine event handlers
+  handleEnded: () => void
+  handleError: (message: string) => void
+}
+
+let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
+
+export const usePlayer = create<PlayerState>()(
+  persist(
+    (set, get) => {
+      const tryPlay = async () => {
+        const result = await engine.play()
+        if (result === 'blocked') set({ status: 'paused', loading: false })
+      }
+
+      const startAt = (pos: number, autoplay = true) => {
+        const { queue, order } = get()
+        const track = queue[order[pos]]
+        if (!track) return
+        set({
+          pos,
+          current: track,
+          status: autoplay ? 'playing' : 'paused', // optimistic: UI flips instantly
+          loading: true,
+          error: null,
+        })
+        useProgress.getState().reset(track.duration ?? 0)
+        engine.load(track.src)
+        if (autoplay) void tryPlay()
+      }
+
+      return {
+        queue: [],
+        order: [],
+        pos: -1,
+        current: null,
+        context: null,
+        status: 'idle',
+        loading: false,
+        error: null,
+        shuffle: false,
+        repeat: 'off',
+        volume: 0.8,
+        muted: false,
+
+        playQueue: (tracks, startIndex = 0, context) => {
+          if (tracks.length === 0) return
+          const { order, pos } = buildOrder(tracks.length, startIndex, get().shuffle)
+          set({ queue: tracks, order, context: context ?? null })
+          startAt(pos)
+        },
+
+        shufflePlay: (tracks, context) => {
+          if (tracks.length === 0) return
+          set({ shuffle: true })
+          get().playQueue(tracks, randomIndex(tracks.length), context)
+        },
+
+        play: () => {
+          const { current, status, pos } = get()
+          if (!current) return
+          if (status === 'error') { startAt(pos); return } // element is in a failed state: reload
+          void tryPlay()
+        },
+
+        pause: () => engine.pause(),
+
+        togglePlay: () => (engine.paused ? get().play() : get().pause()),
+
+        next: () => {
+          const { pos, order, repeat } = get()
+          const p = nextPosition(pos, order.length, repeat, false)
+          if (p !== null) startAt(p)
+        },
+
+        prev: () => {
+          const { pos, order, repeat } = get()
+          // Standard behaviour: past 3s restarts the track instead of going back.
+          if (engine.currentTime > 3) { get().seek(0); return }
+          const p = prevPosition(pos, order.length, repeat)
+          if (p === null) get().seek(0)
+          else startAt(p)
+        },
+
+        seek: (seconds) => {
+          engine.seek(seconds)
+          useProgress.getState().setTime(engine.currentTime)
+        },
+
+        toggleShuffle: () => {
+          const { shuffle, queue, order, pos } = get()
+          const next = !shuffle
+          if (queue.length === 0) { set({ shuffle: next }); return }
+          const currentIndex = order[pos] ?? 0
+          const rebuilt = buildOrder(queue.length, currentIndex, next)
+          set({ shuffle: next, order: rebuilt.order, pos: rebuilt.pos })
+        },
+
+        cycleRepeat: () => {
+          const cycle: RepeatMode[] = ['off', 'all', 'one']
+          const next = cycle[(cycle.indexOf(get().repeat) + 1) % cycle.length]
+          engine.setLoop(next === 'one')
+          set({ repeat: next })
+        },
+
+        setVolume: (v) => {
+          const volume = Math.min(1, Math.max(0, v))
+          engine.setVolume(volume)
+          engine.setMuted(false)
+          set({ volume, muted: false })
+        },
+
+        toggleMute: () => {
+          const muted = !get().muted
+          engine.setMuted(muted)
+          set({ muted })
+        },
+
+        handleEnded: () => {
+          const { pos, order, repeat } = get()
+          const p = nextPosition(pos, order.length, repeat, true)
+          if (p === null) {
+            // End of queue with repeat off: rewind and stop.
+            engine.seek(0)
+            useProgress.getState().setTime(0)
+            set({ status: 'paused', loading: false })
+            return
+          }
+          startAt(p)
+        },
+
+        handleError: (message) => {
+          errorStreak++
+          set({ status: 'error', loading: false, error: message })
+          const { pos, order, repeat } = get()
+          if (errorStreak >= order.length) return // everything failed, stop trying
+          const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
+          if (p !== null) startAt(p)
+        },
+      }
+    },
+    {
+      name: 'monolith:player',
+      version: 1,
+      partialize: (s) => ({ shuffle: s.shuffle, repeat: s.repeat, volume: s.volume, muted: s.muted }),
+    },
+  ),
+)
+
+/** Plain functions wired to engine events in audio/init.ts (keeps errorStreak private to this module). */
+export const engineHandlers = {
+  play: () => usePlayer.setState({ status: 'playing' }),
+  playing: () => {
+    errorStreak = 0
+    usePlayer.setState({ status: 'playing', loading: false, error: null })
+  },
+  waiting: () => usePlayer.setState({ loading: true }),
+  canplay: () => usePlayer.setState({ loading: false }),
+  pause: () => {
+    // 'pause' also fires right before 'ended' and during source swaps; neither is a user pause.
+    if (engine.ended || engine.isSwitching) return
+    usePlayer.setState({ status: 'paused', loading: false })
+  },
+  ended: () => usePlayer.getState().handleEnded(),
+  error: () => {
+    if (!engine.el.error) return
+    usePlayer.getState().handleError(engine.errorMessage ?? 'Playback error')
+  },
+}

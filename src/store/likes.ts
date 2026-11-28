@@ -1,0 +1,51 @@
+import { useMemo } from 'react'
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import type { Track } from '@/data/types'
+import { useLibrary } from '@/store/library'
+
+interface LikesState {
+  likedAt: Record<string, number>   // trackId -> timestamp (for "recently liked" ordering)
+  toggle: (id: string) => void
+}
+
+const STORAGE_KEY = 'monolith:likes'
+
+export const useLikes = create<LikesState>()(
+  persist(
+    (set) => ({
+      likedAt: {},
+      toggle: (id) =>
+        set((s) => {
+          const next = { ...s.likedAt }
+          if (id in next) delete next[id]
+          else next[id] = Date.now()
+          return { likedAt: next }
+        }),
+    }),
+    { name: STORAGE_KEY, version: 1 },
+  ),
+)
+
+// Keep multiple tabs / the installed PWA in sync.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORAGE_KEY) void useLikes.persist.rehydrate()
+  })
+}
+
+export const useIsLiked = (id: string) => useLikes((s) => id in s.likedAt)
+
+/** Liked tracks, newest first. Ids that no longer exist in the library are skipped. */
+export function useLikedTracks(): Track[] {
+  const likedAt = useLikes((s) => s.likedAt)
+  const byId = useLibrary((s) => s.tracksById)
+  return useMemo(
+    () =>
+      Object.entries(likedAt)
+        .filter(([id]) => byId[id])
+        .sort((a, b) => b[1] - a[1])
+        .map(([id]) => byId[id]),
+    [likedAt, byId],
+  )
+}

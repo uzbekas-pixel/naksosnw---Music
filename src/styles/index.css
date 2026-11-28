@@ -1,0 +1,72 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@theme {
+  /* Surfaces */
+  --color-base:    #0E0E10;   /* matte charcoal background */
+  --color-raised:  #18181B;   /* elevated surface */
+  --color-raised-2:#1F1F23;   /* hover / pressed surface */
+  --color-line:    rgba(255,255,255,0.08);
+  --color-line-strong: rgba(255,255,255,0.14);
+
+  /* Type */
+  --color-fg:      #F4F4F5;
+  --color-dim:     #A1A1AA;
+
+  /* Single accent: warm amber */
+  --color-accent:  #FFB020;
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  /* Tight radii: hardware, not "bubble cards" */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --shadow-float: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.08);
+
+  --spacing-player: 84px;     /* player bar height, used to pad scroll areas */
+}
+@theme {
+  --animate-sheet: sheet-up 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-eq: eq 900ms ease-in-out infinite;
+
+  @keyframes sheet-up {
+    from { transform: translateY(100%); }
+    to   { transform: none; }
+  }
+  @keyframes eq {
+    0%, 100% { transform: scaleY(0.25); }
+    50%      { transform: scaleY(1); }
+  }
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    background: var(--color-base);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button { cursor: pointer; }
+  :focus-visible { outline: 1px solid var(--color-accent); outline-offset: 2px; }
+}
+
+@layer utilities {
+  .tnum { font-variant-numeric: tabular-nums; }          /* no timestamp jitter */
+  .hairline { border: 1px solid var(--color-line); }
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+  .glass {
+    background: rgba(24,24,27,0.72);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    border: 1px solid var(--color-line);
+  }
+}

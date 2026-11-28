@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "tracks": [
+    {
+      "id": "trk-001",
+      "title": "Salvatore (Instrumental)",
+      "artist": "Lana Del Rey",
+      "src": "/audio/lana-del-rey-salvatore-instrumental.mp3"
+    },
+    {
+      "id": "trk-002",
+      "title": "Gl Gzlim",
+      "artist": "Sahib G'nli",
+      "src": "/audio/sahib-gl-gzlim.mp3"
+    },
+    {
+      "id": "trk-003",
+      "title": "Dengiz",
+      "artist": "Ummon",
+      "src": "/audio/ummon-dengiz.mp3"
+    }
+  ],
+  "albums": [],
+  "playlists": [
+    {
+      "id": "pl-001",
+      "name": "Birinchi pleylist",
+      "trackIds": ["trk-001", "trk-002", "trk-003"]
+    }
+  ]
+}

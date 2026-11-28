@@ -1,0 +1,1 @@
+{ "rewrites": [{ "source": "/((?!assets|icons|audio|manifest.json|sw.js|workbox-.*).*)", "destination": "/index.html" }] }
