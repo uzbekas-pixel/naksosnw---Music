@@ -2,6 +2,7 @@ import { useEffect, useRef, type ChangeEvent } from 'react'
 import { ChevronDownIcon, ListIcon } from '@/components/icons'
 import { CameraIcon } from '@/components/icons-extra'
 import { IconButton } from '../ui/IconButton'
+import { useSwipe } from '@/hooks/useSwipe'
 import { t as translate, useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 import { useLocalTracks } from '@/store/localTracks'
@@ -47,6 +48,32 @@ export function NowPlayingModal({
   const albums = useLibrary((s) => s.albumsById)
   const playlists = useLibrary((s) => s.playlistsById)
   const coverInput = useRef<HTMLInputElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
+  const canStartGesture = (target: EventTarget | null) =>
+    (scrollRef.current?.scrollTop ?? 0) <= 0 &&
+    !(target instanceof Element && target.closest('button, a, input, [role="slider"], [role="menu"]'))
+
+  // Swipe down anywhere on the sheet to minimize back to the mini-bar.
+  const sheetSwipe = useSwipe({
+    axis: 'vertical',
+    threshold: 60,
+    canStart: canStartGesture,
+    onSwipe: (direction) => {
+      if (direction === 'down') onClose()
+    },
+  })
+
+  // Swipe the cover left/right to change tracks.
+  const coverSwipe = useSwipe({
+    canStart: canStartGesture,
+    onSwipe: (direction) => {
+      const player = usePlayer.getState()
+      if (direction === 'left') player.next()
+      else player.prev()
+    },
+  })
 
   const onPickCover = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null
@@ -75,7 +102,9 @@ export function NowPlayingModal({
     >
       {/* Bottom sheet: rises from the bottom edge and slides back down when closed. */}
       <div
-        className={`absolute inset-y-0 right-0 flex w-full flex-col overflow-x-hidden bg-base transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        onTouchStart={sheetSwipe.onTouchStart}
+        onTouchEnd={sheetSwipe.onTouchEnd}
+        className={`absolute inset-y-0 right-0 flex w-full touch-pan-y flex-col overflow-x-hidden bg-base transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
@@ -93,9 +122,13 @@ export function NowPlayingModal({
           </div>
         </div>
 
-        <div className="pb-safe min-h-0 flex-1 overflow-y-auto px-6">
+        <div ref={scrollRef} className="pb-safe min-h-0 flex-1 overflow-y-auto px-6">
           <div className="mx-auto flex w-full max-w-4xl flex-col gap-8 py-4 md:flex-row md:items-center md:gap-14 md:py-10">
-            <div className="relative mx-auto aspect-square w-full max-w-sm shrink-0 md:mx-0 md:w-[min(24rem,40vw)]">
+            <div
+              onTouchStart={coverSwipe.onTouchStart}
+              onTouchEnd={coverSwipe.onTouchEnd}
+              className="relative mx-auto aspect-square w-full max-w-sm shrink-0 touch-pan-y md:mx-0 md:w-[min(24rem,40vw)]"
+            >
               <Artwork track={current} className="h-full w-full" />
               <button
                 type="button"

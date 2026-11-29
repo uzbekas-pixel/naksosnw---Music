@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { ListIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
+import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
 import type { Track } from '@/data/types'
@@ -31,18 +32,34 @@ export function PlayerBar() {
     setQueueOpen(false)
   }, [])
 
+  // Mobile: swipe the mini-bar to change tracks without expanding the full player.
+  const swipe = useSwipe({
+    onSwipe: (direction) => {
+      const player = usePlayer.getState()
+      if (direction === 'left') player.next()
+      else player.prev()
+    },
+  })
+
   if (!current) return null
 
   return (
     <>
       <div role="region" aria-label={t('player.region')} className="glass pb-safe fixed inset-x-0 bottom-0 z-30">
-        {/* Mobile: mini-bar. Tap to expand. */}
-        <div className="relative md:hidden">
+        {/* Mobile: mini-bar. Tap to expand, swipe left/right to skip. */}
+        <div
+          className="relative touch-pan-y md:hidden"
+          onTouchStart={swipe.onTouchStart}
+          onTouchEnd={swipe.onTouchEnd}
+        >
           <ProgressLine />
           <div className="flex items-center gap-1 px-3 py-2.5">
             <button
               type="button"
-              onClick={() => setOpen(true)}
+              onClick={() => {
+                if (swipe.takeSwipe()) return // a swipe already changed the track
+                setOpen(true)
+              }}
               aria-label={t('player.openNowPlaying')}
               className="flex min-w-0 flex-1 items-center gap-3 text-left"
             >

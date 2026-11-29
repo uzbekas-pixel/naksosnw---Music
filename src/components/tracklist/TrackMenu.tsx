@@ -15,6 +15,8 @@ type View = 'main' | 'add' | 'new'
 const MENU_WIDTH = 248
 const ITEM =
   'flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg transition-colors hover:bg-raised-2 focus-visible:bg-raised-2 md:py-2'
+const DESTRUCTIVE_ITEM =
+  'flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-red-400 transition-colors hover:bg-red-500/10 focus-visible:bg-red-500/10 md:py-2'
 
 interface Props {
   track: Track
@@ -98,8 +100,11 @@ export function TrackMenu({ track, playlistId }: Props) {
           e.stopPropagation() // don't trigger the row's play action
           openMenu()
         }}
-        className={`grid h-8 w-8 shrink-0 place-items-center rounded-sm transition-colors hover:text-fg ${
-          open ? 'text-fg md:opacity-100' : 'text-dim md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'
+        // Always visible so the per-track actions (including delete) are discoverable.
+        className={`grid h-8 w-8 shrink-0 place-items-center rounded-sm transition-colors ${
+          open
+            ? 'bg-white/[0.12] text-fg'
+            : 'bg-white/[0.06] text-fg/70 hover:bg-white/[0.12] hover:text-fg'
         }`}
       >
         <DotsIcon size={18} />
@@ -156,32 +161,32 @@ export function TrackMenu({ track, playlistId }: Props) {
                     {t('menu.editInfo')}
                   </button>
                   {track.local && (
-  <button
-    role="menuitem"
-    type="button"
-    className={ITEM}
-    onClick={() => {
-      close()
-      if (window.confirm(t('menu.deleteConfirm', { title: track.title }))) {
-        void useLocalTracks.getState().remove(track.id)
-      }
-    }}
-  >
-    <TrashIcon size={16} className="text-dim" />
-    {t('menu.deleteLocal')}
-  </button>
-)}
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={DESTRUCTIVE_ITEM}
+                      onClick={() => {
+                        close()
+                        if (window.confirm(t('menu.deleteConfirm', { title: track.title }))) {
+                          void useLocalTracks.getState().remove(track.id)
+                        }
+                      }}
+                    >
+                      <TrashIcon size={16} className="text-red-400" />
+                      {t('menu.deleteLocal')}
+                    </button>
+                  )}
                   {playlistId && (
                     <button
                       role="menuitem"
                       type="button"
-                      className={ITEM}
+                      className={DESTRUCTIVE_ITEM}
                       onClick={() => {
                         useUserPlaylists.getState().removeTrack(playlistId, track.id)
                         close()
                       }}
                     >
-                      <TrashIcon size={16} className="text-dim" />
+                      <TrashIcon size={16} className="text-red-400" />
                       {t('menu.removeFromPlaylist')}
                     </button>
                   )}

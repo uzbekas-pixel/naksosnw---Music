@@ -85,11 +85,13 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
           <button
             type="button"
             aria-label={t('menu.removeFromPlaylist')}
+            title={t('menu.removeFromPlaylist')}
             onClick={(e) => {
               e.stopPropagation() // don't trigger the row's play action
               onRemove(track.id)
             }}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-sm text-dim transition-colors hover:text-accent"
+            // Always visible and high-contrast so it reads as a button, not a faint glyph.
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-white/[0.08] text-fg ring-1 ring-white/10 transition-colors hover:bg-red-500/20 hover:text-red-400 hover:ring-red-500/30"
           >
             <TrashIcon size={16} />
           </button>
