@@ -1,6 +1,7 @@
 import { engine } from '@/audio/engine'
 import { activateAudioGraph } from '@/audio/graph'
 import { initCrossfade } from '@/audio/crossfade'
+import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
 import { engineHandlers, usePlayer } from '@/store/player'
@@ -101,4 +102,7 @@ export function initAudio() {
 
   // 9. Local listening metrics for "Monolith Wrapped".
   startStatsTracking()
+
+  // 10. Pause when the audio output disappears (headphones unplugged, Bluetooth dropped).
+  startOutputGuard()
 }

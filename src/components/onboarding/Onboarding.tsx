@@ -1,0 +1,148 @@
+import { useEffect, useRef, useState } from 'react'
+import { LANGUAGES, useT } from '@/lib/i18n'
+import { useSettings, type Language } from '@/store/settings'
+
+/** Set once the language has been picked, so the welcome screen never returns. */
+const LANG_KEY = 'monolith_lang_chosen'
+/** Set once the guide has been dismissed. */
+const ONBOARD_KEY = 'monolith_onboarded'
+/** Marks the header's "+" button, which the guide spotlights. */
+const TARGET = '[data-onboard="add-tracks"]'
+
+type Step = 'language' | 'guide' | 'done'
+
+/** Offered on first launch, in the order they are shown. */
+const OFFERED: Language[] = ['uz', 'ru', 'en']
+
+function readFlag(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === 'true'
+  } catch {
+    return true // storage unavailable (private mode): never nag
+  }
+}
+
+function writeFlag(key: string): void {
+  try {
+    window.localStorage.setItem(key, 'true')
+  } catch {
+    // Storage unavailable — the choice still holds for this session.
+  }
+}
+
+function initialStep(): Step {
+  if (!readFlag(LANG_KEY)) return 'language'
+  if (!readFlag(ONBOARD_KEY)) return 'guide'
+  return 'done'
+}
+
+const nativeName = (lang: Language) => LANGUAGES.find((item) => item.value === lang)?.label ?? lang
+
+/**
+ * First-run flow: pick a language, then a one-off spotlight tutorial pointing at
+ * the header's "+" (Add Track) button. Both steps are persisted to localStorage
+ * and never shown again.
+ */
+export function Onboarding() {
+  const t = useT()
+  const [step, setStep] = useState<Step>(initialStep)
+  const spotRef = useRef<HTMLDivElement>(null)
+
+  // Glue the spotlight to the "+" button, following resizes and any scrolling.
+  useEffect(() => {
+    if (step !== 'guide') return
+    const target = document.querySelector(TARGET)
+    const spot = spotRef.current
+    if (!target || !spot) return
+    const place = () => {
+      const box = target.getBoundingClientRect()
+      const pad = 6
+      spot.style.top = `${box.top - pad}px`
+      spot.style.left = `${box.left - pad}px`
+      spot.style.width = `${box.width + pad * 2}px`
+      spot.style.height = `${box.height + pad * 2}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [step])
+
+  if (step === 'done') return null
+
+  if (step === 'language') {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('onboarding.welcomeTitle')}
+        className="animate-fade fixed inset-0 z-[80] grid place-items-center bg-base p-6"
+      >
+        <div className="w-full max-w-xs text-center">
+          <span aria-hidden="true" className="mx-auto mb-5 block h-2 w-2 bg-accent" />
+          <p className="font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg">Monolith</p>
+          <h1 className="mt-4 text-lg font-medium text-fg">{t('onboarding.welcomeTitle')}</h1>
+          <p className="mt-2 text-sm text-dim">{t('onboarding.welcomeBody')}</p>
+          <div className="mt-6 flex flex-col gap-2">
+            {OFFERED.map((lang) => (
+              <button
+                key={lang}
+                type="button"
+                onClick={() => {
+                  useSettings.getState().setLanguage(lang)
+                  writeFlag(LANG_KEY)
+                  setStep(readFlag(ONBOARD_KEY) ? 'done' : 'guide')
+                }}
+                className="hairline h-11 w-full rounded-sm bg-raised text-sm text-fg transition-colors hover:bg-raised-2 hover:text-accent"
+              >
+                {nativeName(lang)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('onboarding.guideTitle')}
+      className="animate-fade fixed inset-0 z-[80] bg-black/75 backdrop-blur-md"
+    >
+      {/* Positioned over the "+" button by the effect above. */}
+      <div
+        ref={spotRef}
+        className="pointer-events-none absolute rounded-sm transition-[top,left,width,height] duration-300 ease-out motion-reduce:transition-none"
+      >
+        {/* Bright, pulsing halo that pulls the eye to the "+" button. */}
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 animate-pulse rounded-sm ring-2 ring-[#3B82F6] shadow-[0_0_0_6px_rgba(59,130,246,0.35),0_0_28px_8px_rgba(59,130,246,0.55)] motion-reduce:animate-none"
+        />
+        <div className="pointer-events-auto absolute right-0 top-full mt-3 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/15 bg-raised p-4 shadow-[0_8px_32px_rgba(0,0,0,0.6),0_0_28px_-4px_rgba(59,130,246,0.5)]">
+          <span
+            aria-hidden="true"
+            className="absolute -top-1 right-4 h-2 w-2 rotate-45 border-l border-t border-white/15 bg-raised"
+          />
+          <p className="text-sm font-medium text-fg">{t('onboarding.guideTitle')}</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-dim">{t('onboarding.guideBody')}</p>
+          <button
+            type="button"
+            onClick={() => {
+              writeFlag(ONBOARD_KEY)
+              setStep('done')
+            }}
+            className="mt-4 h-9 w-full rounded-sm bg-accent px-4 text-sm font-medium text-on-accent"
+          >
+            {t('onboarding.gotIt')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

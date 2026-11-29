@@ -10,6 +10,8 @@ import { useSwipe } from '@/hooks/useSwipe'
 import { initDurations } from '@/store/durations'
 import { DropOverlay } from '@/components/import/DropOverlay'
 import { ImportToast } from '@/components/import/ImportToast'
+import { GuessGame } from '@/components/game/GuessGame'
+import { Onboarding } from '@/components/onboarding/Onboarding'
 import { useLocalTracks } from '@/store/localTracks'
 
 // Horizontal order of the two primary tabs, matching the header segmented control.
@@ -63,6 +65,8 @@ export function AppShell() {
       <PlayerBar hidden={!showPlayerBar} />
       <LibraryDrawer />
       <DropOverlay />
+      <GuessGame />
+      <Onboarding />
       <ImportToast />
     </div>
   )

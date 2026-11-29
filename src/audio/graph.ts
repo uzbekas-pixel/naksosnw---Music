@@ -21,6 +21,9 @@ let pendingGains: number[] = EQ_FREQUENCIES.map(() => 0)
 const spectrum = new Uint8Array(32) // fftSize 64 -> 32 bins
 let fadePrevVolume: number | null = null
 
+/** Listeners for AudioContext state transitions; see `onContextStateChange`. */
+const stateListeners = new Set<(state: string) => void>()
+
 function isIOSLike(): boolean {
   const ua = navigator.userAgent
   return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -102,6 +105,10 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       mainGain = main
       fadeGain = gain
 
+      context.onstatechange = () => {
+        for (const listener of stateListeners) listener(context.state)
+      }
+
       const wake = () => {
         if (context.state !== 'running') void context.resume().catch(() => undefined)
       }
@@ -125,6 +132,18 @@ export function activateAudioGraph(): Promise<boolean> {
 /** Whether FFT data is available (true only when the graph was built on a desktop-class device). */
 export function hasAnalyser(): boolean {
   return analyser !== null
+}
+
+/**
+ * Observe AudioContext state transitions. Mobile browsers interrupt the context (iOS names the
+ * state "interrupted") when the output device disappears or another app takes the audio session,
+ * which is a signal the UI can act on. Returns an unsubscribe function.
+ */
+export function onContextStateChange(listener: (state: string) => void): () => void {
+  stateListeners.add(listener)
+  return () => {
+    stateListeners.delete(listener)
+  }
 }
 
 /** Apply per-band gains in dB. Safe before the graph exists: values are remembered and applied on attach. */

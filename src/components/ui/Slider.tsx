@@ -112,7 +112,7 @@ export function Slider({
       onKeyDown={onKeyDown}
     >
       <div className="relative h-[3px] w-full bg-line-strong transition-[height] duration-100 group-hover:h-1 group-data-[drag=true]:h-1">
-        <div className="absolute inset-y-0 left-0 bg-white/15" style={{ width: `${clamp01(buffered) * 100}%` }} />
+        <div className="absolute inset-y-0 left-0 bg-fg/15" style={{ width: `${clamp01(buffered) * 100}%` }} />
         <div
           className="absolute inset-y-0 left-0 bg-fg group-hover:bg-accent group-data-[drag=true]:bg-accent"
           style={{ width: `${pct}%` }}

@@ -43,7 +43,7 @@ export function EqualizerPanel() {
                 onClick={() => setPreset(option.value)}
                 className={`rounded-full border px-3 py-1 text-xs transition-colors ${
                   active
-                    ? 'border-transparent bg-raised-2 text-fg ring-1 ring-white/10'
+                    ? 'border-transparent bg-raised-2 text-fg ring-1 ring-fg/10'
                     : 'border-line text-dim hover:text-fg'
                 }`}
               >

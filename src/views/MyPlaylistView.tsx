@@ -97,7 +97,7 @@ export function MyPlaylistView() {
             type="button"
             aria-label={t('action.changeCover')}
             onClick={() => coverInput.current?.click()}
-            className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <CameraIcon size={16} />
           </button>
@@ -106,7 +106,7 @@ export function MyPlaylistView() {
               type="button"
               aria-label={t('editor.resetCover')}
               onClick={() => useUserPlaylists.getState().setArtwork(playlist.id, undefined)}
-              className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <ResetIcon size={15} />
             </button>
@@ -137,7 +137,7 @@ export function MyPlaylistView() {
               type="button"
               disabled={tracks.length === 0}
               onClick={play}
-              className="inline-flex h-10 items-center gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-[var(--color-base)] transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="inline-flex h-10 items-center gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <PlayIcon size={16} />
               {t('action.play')}

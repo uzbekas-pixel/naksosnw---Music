@@ -40,7 +40,7 @@ export function AlbumDetailView() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
           {/* Artwork */}
           <div className="shrink-0">
-            <div className="h-48 w-48 overflow-hidden rounded-sm bg-elevated border border-line sm:h-56 sm:w-56">
+            <div className="h-48 w-48 overflow-hidden rounded-sm bg-raised border border-line sm:h-56 sm:w-56">
               {album.artwork ? (
                 <img
                   src={album.artwork}

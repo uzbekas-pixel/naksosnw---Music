@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { engine } from '@/audio/engine'
-import { buildOrder, nextPosition, prevPosition, randomIndex } from '@/audio/queue'
+import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
+import { useLibrary } from '@/store/library'
 import { useProgress } from '@/store/progress'
 import { useSleepTimer } from '@/store/sleepTimer'
 import type { PlayStatus, QueueContext, RepeatMode, Track } from '@/data/types'
@@ -30,6 +31,8 @@ interface PlayerState {
   togglePlay: () => void
   next: () => void
   prev: () => void
+  /** True when the active subset queue can flow into the rest of the library (autoplay). */
+  hasAutoplayContinuation: () => boolean
   seek: (seconds: number) => void
   toggleShuffle: () => void
   cycleRepeat: () => void
@@ -64,6 +67,34 @@ export const usePlayer = create<PlayerState>()(
         useProgress.getState().reset(track.duration ?? 0)
         engine.load(track.src)
         if (autoplay) void tryPlay()
+      }
+
+      // The rest of the library that is not already queued. Only meaningful when the queue came
+      // from a subset (liked / album / playlist / smart / search); the full library has nothing left.
+      const autoplayCandidates = (): Track[] => {
+        const { queue, context } = get()
+        if (!context || context.type === 'library') return []
+        const inQueue = new Set(queue.map((t) => t.id))
+        return useLibrary.getState().tracks.filter((t) => !inQueue.has(t.id))
+      }
+
+      /**
+       * End of a subset queue with repeat off: append the remaining library tracks so playback keeps
+       * going instead of stopping. Shuffle picks a random order; otherwise library order. The label
+       * flips to the autoplay context. Returns false when there is nothing to append.
+       */
+      const extendQueue = (): boolean => {
+        const { queue, order, context, shuffle } = get()
+        const candidates = autoplayCandidates()
+        if (candidates.length === 0) return false
+        const appended = shuffle ? shuffled(candidates) : candidates
+        const offset = queue.length
+        set({
+          queue: [...queue, ...appended],
+          order: [...order, ...appended.map((_, i) => offset + i)],
+          context: context && context.type === 'library' ? context : { type: 'autoplay' },
+        })
+        return true
       }
 
       return {
@@ -107,7 +138,9 @@ export const usePlayer = create<PlayerState>()(
         next: () => {
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, false)
-          if (p !== null) startAt(p)
+          if (p !== null) { startAt(p); return }
+          // At the end of a subset with repeat off: flow into the rest of the library.
+          if (extendQueue()) startAt(pos + 1)
         },
 
         prev: () => {
@@ -118,6 +151,8 @@ export const usePlayer = create<PlayerState>()(
           if (p === null) get().seek(0)
           else startAt(p)
         },
+
+        hasAutoplayContinuation: () => autoplayCandidates().length > 0,
 
         seek: (seconds) => {
           engine.seek(seconds)
@@ -163,14 +198,13 @@ export const usePlayer = create<PlayerState>()(
           }
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, true)
-          if (p === null) {
-            // End of queue with repeat off: rewind and stop.
-            engine.seek(0)
-            useProgress.getState().setTime(0)
-            set({ status: 'paused', loading: false })
-            return
-          }
-          startAt(p)
+          if (p !== null) { startAt(p); return }
+          // End of a subset with repeat off: keep playing from the rest of the library.
+          if (extendQueue()) { startAt(pos + 1); return }
+          // Truly nothing left: rewind and stop.
+          engine.seek(0)
+          useProgress.getState().setTime(0)
+          set({ status: 'paused', loading: false })
         },
 
         handleError: (message) => {

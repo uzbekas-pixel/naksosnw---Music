@@ -17,6 +17,11 @@ export function randomIndex(length: number): number {
   return Math.floor(Math.random() * length)
 }
 
+/** A shuffled copy (Fisher-Yates); used when appending autoplay tracks to the order. */
+export function shuffled<T>(items: T[]): T[] {
+  return shuffleInPlace([...items])
+}
+
 /** Fisher-Yates shuffle with the starting track pinned first. Without shuffle: identity order. */
 export function buildOrder(length: number, startIndex: number, shuffle: boolean): PlayOrder {
   if (length === 0) return { order: [], pos: -1 }

@@ -49,3 +49,6 @@ export type QueueContext =
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }
   | { type: 'smart'; id: string }
+  // A subset (liked / album / playlist / smart / search) that ran out and flowed into the rest of
+  // the library. Set automatically by the player store, never by a view.
+  | { type: 'autoplay' }

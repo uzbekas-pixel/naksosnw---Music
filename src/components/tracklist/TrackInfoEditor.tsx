@@ -83,7 +83,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
       className="fixed inset-0 z-[70] flex items-end justify-center md:items-center"
     >
       <button type="button" tabIndex={-1} aria-label={t('action.close')} onClick={onClose} className="absolute inset-0 bg-black/60" />
-      <div className="pb-safe relative max-h-[92dvh] w-full max-w-md animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
+      <div className="relative max-h-[92dvh] w-full max-w-md animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
         <div className="flex items-center justify-between">
           <h2 className={LABEL}>{t('editor.heading')}</h2>
           <button
@@ -107,7 +107,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             setDragging(false)
             pick(e.dataTransfer.files[0] ?? null)
           }}
-          className={`relative mx-auto mt-4 aspect-square w-40 overflow-hidden rounded-sm border transition-colors ${
+          className={`relative mx-auto mt-3 aspect-square w-36 overflow-hidden rounded-sm border transition-colors ${
             dragging ? 'border-accent' : 'border-line'
           }`}
         >
@@ -115,14 +115,14 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50 p-3 text-center text-xs font-medium text-fg opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+            className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50 p-3 text-center text-xs font-medium text-white opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
           >
             <CameraIcon size={20} />
             {t('editor.clickOrDrop')}
           </button>
         </div>
 
-        <div className="mt-3 flex items-center justify-center gap-4 text-xs">
+        <div className="mt-2 flex items-center justify-center gap-4 text-xs">
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
@@ -155,7 +155,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
           }}
         />
 
-        <div className="mt-5 flex flex-col gap-4">
+        <div className="mt-4 flex flex-col gap-3">
           <label className="flex flex-col gap-1.5">
             <span className={LABEL}>{t('editor.titleLabel')}</span>
             <input
@@ -177,7 +177,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
           </label>
         </div>
 
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-4 mb-1 flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -189,7 +189,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="rounded-sm bg-accent px-4 py-2 text-sm font-medium text-[#0E0E10] transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="rounded-sm bg-accent px-4 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {saving ? t('action.saving') : t('action.save')}
           </button>

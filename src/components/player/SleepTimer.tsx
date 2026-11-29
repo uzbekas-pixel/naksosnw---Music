@@ -29,7 +29,7 @@ export function SleepTimerOptions({ onPick }: { onPick?: () => void }) {
             }}
             className={`rounded-full border px-3 py-1 text-xs transition-colors ${
               active
-                ? 'border-transparent bg-raised-2 text-fg ring-1 ring-white/10'
+                ? 'border-transparent bg-raised-2 text-fg ring-1 ring-fg/10'
                 : 'border-line text-dim hover:text-fg'
             }`}
           >
@@ -62,7 +62,7 @@ export function SleepTimerBadge({ className = '' }: { className?: string }) {
       onClick={() => useSleepTimer.getState().cancel()}
       aria-label={t('sleep.cancel')}
       title={t('sleep.cancel')}
-      className={`inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-accent ring-1 ring-white/10 transition-colors hover:bg-white/[0.12] ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full bg-fg/[0.06] px-2.5 py-1 text-[11px] text-accent ring-1 ring-fg/10 transition-colors hover:bg-fg/[0.12] ${className}`}
     >
       <MoonIcon size={12} />
       <span className="tnum">{label}</span>

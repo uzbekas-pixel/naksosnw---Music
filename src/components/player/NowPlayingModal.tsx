@@ -1,12 +1,10 @@
-import { useEffect, useRef, type ChangeEvent } from 'react'
+import { useEffect, useRef } from 'react'
 import { ChevronDownIcon, ListIcon } from '@/components/icons'
-import { CameraIcon } from '@/components/icons-extra'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { t as translate, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_TITLE, isSmartPlaylistId } from '@/lib/smartPlaylists'
 import { useLibrary } from '@/store/library'
-import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
 import type { Album, Playlist, QueueContext } from '@/data/types'
 import { Artwork } from './Artwork'
@@ -37,6 +35,8 @@ function contextLabel(
       return translate('nowPlaying.smart', {
         name: isSmartPlaylistId(ctx.id) ? translate(SMART_PLAYLIST_TITLE[ctx.id]) : translate('common.playlist'),
       })
+    case 'autoplay':
+      return translate('nowPlaying.autoplay')
   }
 }
 
@@ -61,7 +61,6 @@ export function NowPlayingModal({
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
   const playlists = useLibrary((s) => s.playlistsById)
-  const coverInput = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
@@ -91,12 +90,6 @@ export function NowPlayingModal({
       else player.prev()
     },
   })
-
-  const onPickCover = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null
-    e.target.value = '' // allow re-picking the same file
-    if (file && current) void useLocalTracks.getState().updateTrackMetadata(current.id, { coverBlob: file })
-  }
 
   useEffect(() => {
     if (!open) return
@@ -149,7 +142,7 @@ export function NowPlayingModal({
 
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6">
           {/* Hero: fills the viewport on phones so the tools start just below the fold. */}
-          <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col gap-8 py-4 md:min-h-0 md:flex-row md:items-center md:gap-14 md:py-10">
+          <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col gap-6 py-4 md:min-h-0 md:flex-row md:items-center md:gap-14 md:py-10">
             <div
               onTouchStart={coverSwipe.onTouchStart}
               onTouchEnd={coverSwipe.onTouchEnd}
@@ -157,19 +150,10 @@ export function NowPlayingModal({
             >
               <div className="absolute inset-0">
                 <Artwork track={current} className="h-full w-full" />
-                <button
-                  type="button"
-                  aria-label={t('action.changeCover')}
-                  onClick={() => coverInput.current?.click()}
-                  className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <CameraIcon size={16} />
-                </button>
-                <input ref={coverInput} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-1 flex-col gap-6">
+            <div className="flex min-w-0 flex-1 flex-col gap-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
@@ -186,8 +170,9 @@ export function NowPlayingModal({
             </div>
           </div>
 
-          {/* Audio tools: tucked below the fold, revealed by scrolling the sheet. */}
-          <div className="mx-auto w-full max-w-4xl pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {/* Audio tools: tucked below the fold, revealed by scrolling the sheet. The generous
+              bottom padding keeps them clear of the home indicator / gesture bar on phones. */}
+          <div className="mx-auto w-full max-w-4xl pb-[max(2rem,env(safe-area-inset-bottom))]">
             <PlayerToolRow onOpenEq={onOpenEq} onOpenQuality={onOpenQuality} onOpenSleep={onOpenSleep} />
           </div>
         </div>

@@ -18,7 +18,7 @@ export function AddTracksButton({ variant = 'compact' }: Props) {
 
   const style =
     variant === 'full'
-      ? 'h-10 gap-2 bg-accent px-4 text-sm font-medium text-[var(--color-base)] hover:opacity-90'
+      ? 'h-10 gap-2 bg-accent px-4 text-sm font-medium text-on-accent hover:opacity-90'
       : 'hairline h-8 gap-1.5 px-2.5 text-xs text-fg hover:bg-raised-2'
 
   return (

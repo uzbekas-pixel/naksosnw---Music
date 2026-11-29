@@ -2,8 +2,9 @@ import { useCallback } from 'react'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
-import { ChevronDownIcon, PauseIcon, PlayIcon, TrashIcon } from '@/components/icons'
+import { ChevronDownIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
+import { SwipeToDelete } from '@/components/ui/SwipeToDelete'
 import { Artwork } from './Artwork'
 import type { Track } from '@/data/types'
 
@@ -24,8 +25,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
   )
 
   const handleRemoveTrack = useCallback(
-    (e: React.MouseEvent, queueIndex: number) => {
-      e.stopPropagation()
+    (queueIndex: number) => {
       // Only allow removing upcoming tracks (not currently playing)
       const currentIndex = pos >= 0 ? order[pos] : -1
       if (queueIndex <= currentIndex) return
@@ -67,7 +67,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
 
       {/* Bottom sheet: rises from the bottom edge and slides back down when closed. */}
       <div
-        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[85dvh] w-full max-w-lg flex-col rounded-t-md border-t border-line bg-elevated shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[85dvh] w-full max-w-lg flex-col rounded-t-md border-t border-line bg-raised shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
@@ -124,7 +124,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                         key={track.id}
                         track={track}
                         onClick={() => handleTrackClick(originalIndex)}
-                        onRemove={(e) => handleRemoveTrack(e, originalIndex)}
+                        onRemove={() => handleRemoveTrack(originalIndex)}
                       />
                     )
                   })}
@@ -149,16 +149,16 @@ interface QueueTrackItemProps {
   isCurrent?: boolean
   isPlaying?: boolean
   onClick: () => void
-  onRemove?: (e: React.MouseEvent) => void
+  onRemove?: () => void
 }
 
 function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: QueueTrackItemProps) {
   const t = useT()
-  return (
+  const row = (
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-all duration-300 ease-out hover:bg-elevated/50"
+      className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-all duration-300 ease-out hover:bg-fg/[0.06]"
     >
       {/* Cover art doubles as the play/pause status indicator. */}
       <span className="relative h-9 w-9 shrink-0">
@@ -188,16 +188,15 @@ function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: Queu
       {track.duration && (
         <span className="tnum text-xs text-dim">{formatTime(track.duration)}</span>
       )}
-      {onRemove && (
-        <IconButton
-          label={t('queue.remove')}
-          size="sm"
-          className="opacity-0 group-hover:opacity-100 transition-opacity"
-          onClick={onRemove}
-        >
-          <TrashIcon size={16} />
-        </IconButton>
-      )}
     </button>
+  )
+
+  // Only upcoming rows can be dropped from the queue, so only they get the swipe action.
+  if (!onRemove) return row
+
+  return (
+    <SwipeToDelete label={t('queue.remove')} onDelete={onRemove}>
+      {row}
+    </SwipeToDelete>
   )
 }

@@ -16,6 +16,8 @@
 
   /* Single accent: warm amber */
   --color-accent:  #FFB020;
+  /* Dark ink that stays legible on top of any accent fill (buttons, pills). */
+  --color-on-accent: #0E0E10;
 
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
@@ -81,7 +83,7 @@
   .hairline { border: 1px solid var(--color-line); }
   .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
   .glass {
-    background: rgba(24,24,27,0.72);
+    background: color-mix(in srgb, var(--color-raised) 72%, transparent);
     backdrop-filter: blur(24px) saturate(140%);
     -webkit-backdrop-filter: blur(24px) saturate(140%);
     border: 1px solid var(--color-line);

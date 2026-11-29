@@ -103,8 +103,8 @@ export function TrackMenu({ track, playlistId }: Props) {
         // Always visible so the per-track actions (including delete) are discoverable.
         className={`grid h-8 w-8 shrink-0 place-items-center rounded-sm transition-colors ${
           open
-            ? 'bg-white/[0.12] text-fg'
-            : 'bg-white/[0.06] text-fg/70 hover:bg-white/[0.12] hover:text-fg'
+            ? 'bg-fg/[0.12] text-fg'
+            : 'bg-fg/[0.06] text-fg/70 hover:bg-fg/[0.12] hover:text-fg'
         }`}
       >
         <DotsIcon size={18} />

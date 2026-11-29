@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware'
 import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains } from '@/audio/graph'
 import type { TKey } from '@/lib/i18n'
 
-export type ThemeKey = 'obsidian' | 'carbon' | 'midnight'
+export type ThemeKey = 'obsidian' | 'carbon' | 'midnight' | 'light'
 export type AudioQuality = 'normal' | 'high' | 'lossless'
 /** Interface language. User content (titles, artists, playlist names) is never translated. */
 export type Language = 'en' | 'uz' | 'ru'
@@ -28,13 +28,54 @@ interface ThemePalette {
   base: string
   raised: string
   raised2: string
+  fg: string
+  dim: string
+  line: string
+  lineStrong: string
 }
 
-/** All variants stay dark so the existing surfaces, glass and overlays keep working. */
+/** Every surface + type token per theme; `light` flips them all for a crisp white palette. */
 export const THEMES: Record<ThemeKey, ThemePalette> = {
-  obsidian: { label: 'Obsidian', base: '#0E0E10', raised: '#18181B', raised2: '#1F1F23' },
-  carbon: { label: 'Carbon', base: '#08080A', raised: '#131316', raised2: '#1B1B1F' },
-  midnight: { label: 'Midnight', base: '#0B0E15', raised: '#141926', raised2: '#1C2233' },
+  obsidian: {
+    label: 'Obsidian',
+    base: '#0E0E10',
+    raised: '#18181B',
+    raised2: '#1F1F23',
+    fg: '#F4F4F5',
+    dim: '#A1A1AA',
+    line: 'rgba(255,255,255,0.08)',
+    lineStrong: 'rgba(255,255,255,0.14)',
+  },
+  carbon: {
+    label: 'Carbon',
+    base: '#08080A',
+    raised: '#131316',
+    raised2: '#1B1B1F',
+    fg: '#F4F4F5',
+    dim: '#A1A1AA',
+    line: 'rgba(255,255,255,0.08)',
+    lineStrong: 'rgba(255,255,255,0.14)',
+  },
+  midnight: {
+    label: 'Midnight',
+    base: '#0B0E15',
+    raised: '#141926',
+    raised2: '#1C2233',
+    fg: '#EDEFF5',
+    dim: '#98A2B6',
+    line: 'rgba(255,255,255,0.08)',
+    lineStrong: 'rgba(255,255,255,0.16)',
+  },
+  light: {
+    label: 'Light',
+    base: '#F5F5F7',
+    raised: '#FFFFFF',
+    raised2: '#E8E8EC',
+    fg: '#121215',
+    dim: '#5F5F6A',
+    line: 'rgba(0,0,0,0.10)',
+    lineStrong: 'rgba(0,0,0,0.16)',
+  },
 }
 
 export interface AccentOption {
@@ -89,6 +130,10 @@ export function applyAppearance(theme: ThemeKey, accent: string): void {
   root.style.setProperty('--color-base', palette.base)
   root.style.setProperty('--color-raised', palette.raised)
   root.style.setProperty('--color-raised-2', palette.raised2)
+  root.style.setProperty('--color-fg', palette.fg)
+  root.style.setProperty('--color-dim', palette.dim)
+  root.style.setProperty('--color-line', palette.line)
+  root.style.setProperty('--color-line-strong', palette.lineStrong)
   root.style.setProperty('--color-accent', accent)
 }
 

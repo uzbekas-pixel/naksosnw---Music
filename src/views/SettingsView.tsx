@@ -54,7 +54,7 @@ function Segmented<T extends string>({
   onChange: (value: T) => void
 }) {
   return (
-    <div className="inline-flex items-center gap-1 rounded-full border border-line bg-base p-1">
+    <div className="flex w-full items-center gap-1 rounded-full border border-line bg-base p-1 sm:w-auto">
       {options.map((option) => {
         const active = option.value === value
         return (
@@ -63,9 +63,9 @@ function Segmented<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(option.value)}
-            className={`rounded-full px-3 py-1 text-xs transition-all duration-200 ease-out ${
+            className={`flex-1 whitespace-nowrap rounded-full px-2 py-1 text-center text-[11px] transition-all duration-200 ease-out sm:flex-none sm:px-3 sm:text-xs ${
               active
-                ? 'bg-raised-2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-white/10'
+                ? 'bg-raised-2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-fg/10'
                 : 'text-dim hover:text-fg'
             }`}
           >
@@ -89,7 +89,7 @@ function AccentPicker() {
     <label
       title={label}
       className={`relative grid h-7 w-7 cursor-pointer place-items-center rounded-full ring-offset-2 ring-offset-raised transition-shadow has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
-        custom ? 'ring-2 ring-fg' : 'ring-1 ring-white/15 hover:ring-white/40'
+        custom ? 'ring-2 ring-fg' : 'ring-1 ring-fg/15 hover:ring-fg/40'
       }`}
       style={custom ? { background: accent } : undefined}
     >
@@ -192,7 +192,7 @@ export function SettingsView() {
                   onClick={() => setAccent(option.value)}
                   style={{ background: option.value }}
                   className={`grid h-7 w-7 place-items-center rounded-full ring-offset-2 ring-offset-raised transition-shadow ${
-                    active ? 'ring-2 ring-fg' : 'ring-1 ring-white/15 hover:ring-white/40'
+                    active ? 'ring-2 ring-fg' : 'ring-1 ring-fg/15 hover:ring-fg/40'
                   }`}
                 >
                   {active && <CheckIcon size={14} className="text-black/70" />}

@@ -32,7 +32,9 @@ function canCrossfade(): boolean {
   if (!Number.isFinite(duration) || duration <= 0) return false
   const remaining = duration - engine.currentTime
   if (remaining <= 0 || remaining > seconds) return false
-  return nextPosition(player.pos, player.order.length, player.repeat, false) !== null
+  if (nextPosition(player.pos, player.order.length, player.repeat, false) !== null) return true
+  // No next track in the queue, but autoplay would flow into the library: blend into that first track.
+  return player.hasAutoplayContinuation()
 }
 
 function finish() {

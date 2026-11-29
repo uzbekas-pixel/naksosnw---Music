@@ -6,7 +6,6 @@ import { Artwork } from '@/components/player/Artwork'
 import { MeshAura } from '@/components/player/MeshAura'
 import { ProgressBar } from '@/components/player/ProgressBar'
 import { TransportControls } from '@/components/player/TransportControls'
-import { Visualizer } from '@/components/player/Visualizer'
 import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
@@ -62,11 +61,7 @@ function SmartWaveCard() {
     <section aria-label={t('home.wave')} className="glass relative overflow-hidden rounded-md p-5">
       <div className="flex items-center gap-2.5">
         {current ? (
-          <>
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-accent ${playing ? 'animate-pulse' : ''}`} />
-            <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-dim">{t('home.nowPlaying')}</p>
-            <Visualizer bars={5} active={playing} />
-          </>
+          <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-dim">{t('home.nowPlaying')}</p>
         ) : (
           <>
             <ShuffleIcon size={14} className="shrink-0 text-accent" />
@@ -99,10 +94,10 @@ function SmartWaveCard() {
             type="button"
             disabled={tracks.length === 0}
             onClick={startWave}
-            className="mt-5 inline-flex h-11 items-center gap-2 rounded-md bg-accent px-5 text-sm font-medium text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 disabled:opacity-40"
+            className="mt-5 inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-md bg-accent px-5 text-sm font-medium text-on-accent transition-transform duration-100 hover:brightness-110 active:scale-95 disabled:opacity-40"
           >
-            <ShuffleIcon size={16} />
-            {t('home.start')}
+            <ShuffleIcon size={16} className="shrink-0" />
+            <span className="leading-none">{t('home.start')}</span>
           </button>
         </div>
       )}

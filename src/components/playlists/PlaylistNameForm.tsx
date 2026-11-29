@@ -29,7 +29,7 @@ export function PlaylistNameForm({ initial = '', submitLabel, placeholder, stack
   }
 
   return (
-    <form onSubmit={submit} className={stacked ? 'flex flex-col gap-2' : 'flex items-center gap-2'}>
+    <form onSubmit={submit} className={stacked ? 'flex flex-col gap-3' : 'flex items-center gap-2'}>
       <input
         ref={ref}
         value={value}
@@ -44,17 +44,19 @@ export function PlaylistNameForm({ initial = '', submitLabel, placeholder, stack
             onCancel()
           }
         }}
-        className="h-9 min-w-0 flex-1 rounded-sm border border-line bg-base px-3 text-[16px] text-fg placeholder:text-dim focus:border-line-strong md:text-sm"
+        className={`rounded-sm border border-line bg-base px-3 text-[16px] text-fg placeholder:text-dim focus:border-line-strong md:text-sm ${
+          stacked ? 'h-10 w-full' : 'h-9 min-w-0 flex-1'
+        }`}
       />
-      <div className="flex items-center gap-2">
+      <div className={stacked ? 'flex items-center justify-end gap-2' : 'flex items-center gap-2'}>
         <button
           type="submit"
           disabled={!value.trim()}
-          className="h-9 flex-1 rounded-sm bg-accent px-3 text-sm font-medium text-[var(--color-base)] disabled:opacity-40"
+          className="h-9 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent disabled:opacity-40"
         >
           {submitLabel}
         </button>
-        <button type="button" onClick={onCancel} className="h-9 px-2 text-sm text-dim hover:text-fg">
+        <button type="button" onClick={onCancel} className="h-9 px-3 text-sm text-dim transition-colors hover:text-fg">
           {t('action.cancel')}
         </button>
       </div>

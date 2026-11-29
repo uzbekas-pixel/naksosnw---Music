@@ -18,7 +18,7 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
       type="button"
       onClick={togglePlay}
       aria-label={playing ? t('action.pause') : t('action.play')}
-      className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:bg-white active:scale-95 ${
+      className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
         size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'
       }`}
     >

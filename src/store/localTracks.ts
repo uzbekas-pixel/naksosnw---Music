@@ -38,6 +38,8 @@ interface LocalTracksState {
   importFiles: (files: File[]) => Promise<void>
   remove: (id: string) => Promise<void>
   updateTrackMetadata: (trackId: string, patch: TrackMetadataPatch) => Promise<void>
+  /** The app's shared transient toast, also used for playback notices (see audio/outputGuard). */
+  notify: (tone: ImportNotice['tone'], message: string, details?: string[]) => void
   dismissNotice: () => void
 }
 
@@ -170,6 +172,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
     supported: isLocalDbSupported(),
     importing: null,
     notice: null,
+    notify,
 
     init: async () => {
       if (initStarted) return

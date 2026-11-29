@@ -5,11 +5,14 @@ type Rng = () => number
 interface Palette { bg: string; fg: string; accent: string }
 type Pattern = (rng: Rng, p: Palette) => ReactNode[]
 
+/** Generated covers stay strictly within the blue / white / dark monochrome palette. */
+const BLUE = '#3B82F6'
+
 const PALETTES: readonly Palette[] = [
-  { bg: '#18181B', fg: '#F4F4F5', accent: '#FFB020' },
-  { bg: '#F4F4F5', fg: '#0E0E10', accent: '#FFB020' },
-  { bg: '#FFB020', fg: '#0E0E10', accent: '#F4F4F5' },
-  { bg: '#0E0E10', fg: '#A1A1AA', accent: '#FFB020' },
+  { bg: '#18181B', fg: '#F4F4F5', accent: BLUE },
+  { bg: '#F4F4F5', fg: '#0E0E10', accent: BLUE },
+  { bg: BLUE, fg: '#0E0E10', accent: '#F4F4F5' },
+  { bg: '#0E0E10', fg: '#A1A1AA', accent: BLUE },
   { bg: '#26262B', fg: '#F4F4F5', accent: '#A1A1AA' },
 ]
 

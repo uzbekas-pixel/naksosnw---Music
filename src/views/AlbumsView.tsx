@@ -95,15 +95,19 @@ export function AlbumsView() {
           role="dialog"
           aria-modal="true"
           aria-label={t('playlist.new')}
-          onClick={() => setCreating(false)}
-          className="animate-fade fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+          className="animate-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-md border border-line bg-raised p-4 shadow-2xl"
-          >
-            <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('playlist.new')}</p>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t('action.close')}
+            onClick={() => setCreating(false)}
+            className="absolute inset-0"
+          />
+          <div className="relative w-full max-w-sm rounded-md border border-line bg-raised p-5 pb-6 shadow-float">
+            <p className="mb-4 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('playlist.new')}</p>
             <PlaylistNameForm
+              stacked
               submitLabel={t('action.create')}
               onSubmit={(name) => {
                 const id = useUserPlaylists.getState().create(name)
