@@ -141,40 +141,42 @@ export function NowPlayingModal({
         </div>
 
         <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6">
-          {/* Hero: on phones the cover is capped against the viewport height and the gaps are
-              tightened, so the tool row below still lands above the fold. */}
-          <div className="mx-auto flex w-full max-w-4xl shrink-0 flex-col gap-4 py-2 md:flex-row md:items-center md:gap-14 md:py-10">
-            <div
-              onTouchStart={coverSwipe.onTouchStart}
-              onTouchEnd={coverSwipe.onTouchEnd}
-              className="relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:w-[min(24rem,40vw)] md:max-w-none"
-            >
-              <div className="absolute inset-0">
-                <Artwork track={current} className="h-full w-full" />
-              </div>
-            </div>
-
-            <div className="flex min-w-0 flex-1 flex-col gap-4 md:gap-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
-                  <p className="truncate text-dim">{current.artist}</p>
+          {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
+              middle of the sheet instead of stretching apart. The group scrolls when short. */}
+          <div className="my-auto flex w-full shrink-0 flex-col">
+            <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 py-2 md:flex-row md:items-center md:gap-14 md:py-10">
+              <div
+                onTouchStart={coverSwipe.onTouchStart}
+                onTouchEnd={coverSwipe.onTouchEnd}
+                className="relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:w-[min(24rem,40vw)] md:max-w-none"
+              >
+                <div className="absolute inset-0">
+                  <Artwork track={current} className="h-full w-full" />
                 </div>
-                <LikeButton trackId={current.id} size="lg" />
               </div>
 
-              <ProgressBar />
+              <div className="flex min-w-0 flex-1 flex-col gap-4 md:gap-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
+                    <p className="truncate text-dim">{current.artist}</p>
+                  </div>
+                  <LikeButton trackId={current.id} size="lg" />
+                </div>
 
-              <div className="flex justify-center">
-                <TransportControls size="lg" />
+                <ProgressBar />
+
+                <div className="flex justify-center">
+                  <TransportControls size="lg" />
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Audio tools: pinned to the bottom of the sheet when there is room, with enough
-              padding to clear the home indicator / gesture bar on phones. */}
-          <div className="mx-auto mt-auto w-full max-w-4xl pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:mt-0">
-            <PlayerToolRow onOpenEq={onOpenEq} onOpenQuality={onOpenQuality} onOpenSleep={onOpenSleep} />
+            {/* Audio tools sit just below the playback controls, with a steady gap and enough
+                bottom padding to clear the home indicator on phones. */}
+            <div className="mx-auto mt-8 w-full max-w-4xl pb-[max(1.5rem,env(safe-area-inset-bottom))] md:mt-10">
+              <PlayerToolRow onOpenEq={onOpenEq} onOpenQuality={onOpenQuality} onOpenSleep={onOpenSleep} />
+            </div>
           </div>
         </div>
       </div>
