@@ -1,41 +1,32 @@
 import { memo } from 'react'
-import { PlayIcon } from '@/components/icons'
-import { LikeButton } from '@/components/player/LikeButton'
+import { PauseIcon, PlayIcon } from '@/components/icons'
+import { Artwork } from '@/components/player/Artwork'
 import { formatTime } from '@/lib/format'
+import { useTrackDuration } from '@/store/durations' // [5]
+import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import type { Track } from '@/data/types'
+import { TrackMenu } from './TrackMenu' // [5]
 
 interface TrackRowProps {
   track: Track
   index: number
   isCurrent: boolean
-  /** true only for the current track while audio is playing */
-  isPlaying: boolean
   onPlay: (index: number) => void
-}
-
-function Equalizer() {
-  return (
-    <span aria-label="Playing" className="flex h-3.5 items-end gap-[2px]">
-      {[0, 0.3, 0.6].map((delay) => (
-        <span
-          key={delay}
-          className="h-full w-[2px] origin-bottom animate-eq bg-accent motion-reduce:animate-none"
-          style={{ animationDelay: `${delay}s` }}
-        />
-      ))}
-    </span>
-  )
+  playlistId?: string // [5]
 }
 
 function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean }) {
-  // Non-current rows always select 0, so they never re-render on progress updates.
   const live = useProgress((s) => (isCurrent ? s.duration : 0))
-  const seconds = isCurrent && live > 0 ? live : track.duration
+  const known = useTrackDuration(track) // [5] library.json value, or measured/probed
+  const seconds = isCurrent && live > 0 ? live : known
   return <span className="tnum text-right font-mono text-xs text-dim">{seconds ? formatTime(seconds) : '–:––'}</span>
 }
 
-export const TrackRow = memo(function TrackRow({ track, index, isCurrent, isPlaying, onPlay }: TrackRowProps) {
+export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay, playlistId }: TrackRowProps) {
+  // Only the active row reacts to play/pause so the rest stay memo-stable.
+  const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
+
   return (
     <li className="border-b border-line">
       <div
@@ -49,32 +40,43 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, isPlay
             onPlay(index)
           }
         }}
-        className={`group grid cursor-pointer grid-cols-[2rem_minmax(0,1fr)_auto_3rem] items-center gap-3 px-2 py-2.5 transition-colors duration-100 hover:bg-raised focus-visible:bg-raised ${
+        // [5] one extra 2rem column at the end for the ⋯ menu
+        className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_3rem_2rem] items-center gap-3 px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
           isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
         }`}
       >
-        <span className="relative grid h-5 place-items-center">
-          {isPlaying ? (
-            <Equalizer />
-          ) : (
-            <>
-              <span
-                className={`tnum font-mono text-xs group-hover:opacity-0 ${isCurrent ? 'text-accent' : 'text-dim'}`}
-              >
-                {index + 1}
-              </span>
-              <PlayIcon size={14} className="absolute text-fg opacity-0 group-hover:opacity-100" />
-            </>
-          )}
+        {/* Cover art doubles as the play/pause status indicator. */}
+        <span className="relative h-10 w-10 shrink-0">
+          <Artwork track={track} className="h-10 w-10" />
+          <span
+            className={`pointer-events-none absolute inset-0 grid place-items-center rounded-sm bg-black/55 transition-opacity duration-200 ${
+              isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            }`}
+          >
+            {isCurrent ? (
+              isPlaying ? (
+                <PauseIcon size={16} className="text-accent" />
+              ) : (
+                <PlayIcon size={16} className="text-accent" />
+              )
+            ) : (
+              <PlayIcon size={16} className="text-white" />
+            )}
+          </span>
         </span>
 
         <span className="min-w-0">
           <span className={`block truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>{track.title}</span>
-          <span className="block truncate text-xs text-dim">{track.artist}</span>
+          <span className="block truncate text-xs text-dim">
+            {track.artist}
+            {track.local && (
+              <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">local</span>
+            )}
+          </span>
         </span>
 
-        <LikeButton trackId={track.id} size="sm" revealOnHover />
         <TrackDuration track={track} isCurrent={isCurrent} />
+        <TrackMenu track={track} playlistId={playlistId} />
       </div>
     </li>
   )

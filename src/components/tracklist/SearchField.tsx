@@ -27,6 +27,7 @@ export function SearchField() {
       <input
         ref={ref}
         type="text"
+        data-search
         inputMode="search"
         enterKeyHint="search"
         autoComplete="off"

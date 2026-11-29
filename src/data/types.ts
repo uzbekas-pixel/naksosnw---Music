@@ -7,6 +7,10 @@ export interface Track {
   duration?: number       // seconds, optional hint; the engine reports the real value
   src: string             // "/audio/x.mp3" or "https://<bucket>.r2.dev/x.mp3"
   artwork?: string        // falls back to the album artwork
+
+  // Local-only fields (not in the library JSON)
+  local?: boolean
+  addedAt?: number
 }
 
 // An album does NOT list its tracks. Tracks point to the album (single source of truth).

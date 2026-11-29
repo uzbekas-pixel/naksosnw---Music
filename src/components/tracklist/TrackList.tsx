@@ -7,11 +7,12 @@ interface TrackListProps {
   tracks: Track[]
   /** Must be referentially stable (memoize it in the view) so rows can stay memoized. */
   context: QueueContext
+  /** [5] set for user playlists: enables "Remove from this playlist" in the row menu */
+  playlistId?: string
 }
 
-export function TrackList({ tracks, context }: TrackListProps) {
+export function TrackList({ tracks, context, playlistId }: TrackListProps) {
   const currentId = usePlayer((s) => s.current?.id ?? null)
-  const playing = usePlayer((s) => s.status === 'playing')
 
   const handlePlay = useCallback(
     (index: number) => {
@@ -33,8 +34,8 @@ export function TrackList({ tracks, context }: TrackListProps) {
             track={track}
             index={i}
             isCurrent={isCurrent}
-            isPlaying={isCurrent && playing}
             onPlay={handlePlay}
+            playlistId={playlistId}
           />
         )
       })}

@@ -1,8 +1,9 @@
 import { useCallback } from 'react'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
-import { ChevronDownIcon, TrashIcon } from '@/components/icons'
+import { ChevronDownIcon, PauseIcon, PlayIcon, TrashIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
+import { Artwork } from './Artwork'
 import type { Track } from '@/data/types'
 
 interface QueueSheetProps {
@@ -11,7 +12,7 @@ interface QueueSheetProps {
 }
 
 export function QueueSheet({ open, onClose }: QueueSheetProps) {
-  const { queue, order, pos, current, playQueue } = usePlayer()
+  const { queue, order, pos, current, playQueue, status } = usePlayer()
 
   const handleTrackClick = useCallback(
     (index: number) => {
@@ -47,23 +48,27 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
     usePlayer.setState({ shuffle })
   }, [current, playQueue])
 
-  if (!open) return null
-
   const currentIndex = pos >= 0 ? order[pos] : -1
   const nowPlaying = currentIndex >= 0 ? queue[currentIndex] : null
   const upcoming = order.slice(pos + 1).map((i) => queue[i]).filter((t): t is Track => Boolean(t))
 
   return (
-    <div className="fixed inset-0 z-50">
-      {/* Backdrop */}
+    <div className={`fixed inset-0 z-[60] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+      {/* Backdrop fades with the sheet. */}
       <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
+          open ? 'opacity-100' : 'opacity-0'
+        }`}
         onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Sheet */}
-      <div className="absolute inset-x-0 bottom-0 flex max-h-[70vh] flex-col rounded-t-xl bg-elevated border-t border-line shadow-2xl">
+      {/* Bottom sheet: rises from the bottom edge and slides back down when closed. */}
+      <div
+        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[85dvh] w-full max-w-lg flex-col rounded-t-md border-t border-line bg-elevated shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+          open ? 'translate-y-0' : 'translate-y-full'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 className="text-sm font-medium uppercase tracking-wider text-fg">Queue</h2>
@@ -89,6 +94,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                   <QueueTrackItem
                     track={nowPlaying}
                     isCurrent
+                    isPlaying={status === 'playing'}
                     onClick={() => handleTrackClick(currentIndex)}
                   />
                 </div>
@@ -115,7 +121,6 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                       <QueueTrackItem
                         key={track.id}
                         track={track}
-                        index={pos + 1 + i}
                         onClick={() => handleTrackClick(originalIndex)}
                         onRemove={(e) => handleRemoveTrack(e, originalIndex)}
                       />
@@ -140,24 +145,36 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
 interface QueueTrackItemProps {
   track: Track
   isCurrent?: boolean
-  index?: number
+  isPlaying?: boolean
   onClick: () => void
   onRemove?: (e: React.MouseEvent) => void
 }
 
-function QueueTrackItem({ track, isCurrent, index, onClick, onRemove }: QueueTrackItemProps) {
+function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: QueueTrackItemProps) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-elevated/50 transition-colors group"
+      className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-all duration-300 ease-out hover:bg-elevated/50"
     >
-      <span className="w-6 text-center text-xs text-dim group-hover:text-fg transition-colors">
-        {isCurrent ? (
-          <span className="text-accent">▶</span>
-        ) : (
-          <span className="tnum">{(index ?? 0) + 1}</span>
-        )}
+      {/* Cover art doubles as the play/pause status indicator. */}
+      <span className="relative h-9 w-9 shrink-0">
+        <Artwork track={track} className="h-9 w-9" />
+        <span
+          className={`pointer-events-none absolute inset-0 grid place-items-center rounded-sm bg-black/55 transition-opacity duration-200 ${
+            isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          {isCurrent ? (
+            isPlaying ? (
+              <PauseIcon size={14} className="text-accent" />
+            ) : (
+              <PlayIcon size={14} className="text-accent" />
+            )
+          ) : (
+            <PlayIcon size={14} className="text-white" />
+          )}
+        </span>
       </span>
       <div className="min-w-0 flex-1">
         <p className={`truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>

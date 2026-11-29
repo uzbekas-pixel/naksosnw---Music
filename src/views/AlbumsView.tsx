@@ -1,108 +1,114 @@
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { PlusIcon } from '@/components/icons-extra'
+import { PlaylistCover } from '@/components/playlists/PlaylistCover'
+import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { EmptyState } from '@/components/tracklist/EmptyState'
+import { TrackList } from '@/components/tracklist/TrackList'
+import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
+import { useLikedTracks } from '@/store/likes'
 import { useLibrary } from '@/store/library'
-import { NavLink } from 'react-router-dom'
+import { useUserPlaylists } from '@/store/userPlaylists'
+import type { QueueContext } from '@/data/types'
+
+const LIKED_CONTEXT: QueueContext = { type: 'liked' }
 
 export function AlbumsView() {
-  const albums = useLibrary((s) => s.albums)
-  const playlists = useLibrary((s) => s.playlists)
   const status = useLibrary((s) => s.status)
+  const playlists = useUserPlaylists((s) => s.playlists)
+  const liked = useLikedTracks()
+  const navigate = useNavigate()
+  const [creating, setCreating] = useState(false)
 
-  if (status === 'error') {
+  if (status !== 'ready') {
     return (
-      <EmptyState title="Couldn't load your library" body="Check that library.json exists and uses version 2." />
+      <section className="pt-5">
+        <EmptyState
+          title={status === 'error' ? "Couldn't load your library" : 'Loading library…'}
+          body={status === 'error' ? 'Check that library.json exists and uses version 2.' : undefined}
+        />
+      </section>
     )
   }
 
-  if (status !== 'ready') {
-    return <EmptyState title="Loading library…" />
-  }
-
-  const hasAlbums = albums.length > 0
-  const hasPlaylists = playlists.length > 0
-
-  if (!hasAlbums && !hasPlaylists) {
-    return <EmptyState title="No albums or playlists" body="Add albums and playlists to public/library.json." />
-  }
-
   return (
-    <section className="pt-5">
-      {hasAlbums && (
-        <div className="mb-8">
-          <h2 className="mb-4 px-4 text-sm font-medium uppercase tracking-wider text-dim">Albums</h2>
-          <div className="grid grid-cols-2 gap-4 px-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-            {albums.map((album) => (
-              <NavLink
-                key={album.id}
-                to={`/albums/${album.id}`}
-                className="group flex flex-col gap-2"
-              >
-                <div className="aspect-square overflow-hidden rounded-sm bg-elevated border border-line group-hover:border-accent/50 transition-colors">
-                  {album.artwork ? (
-                    <img
-                      src={album.artwork}
-                      alt={album.title}
-                      className="h-full w-full object-cover"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-dim">
-                      <svg className="h-12 w-12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <circle cx="8.5" cy="8.5" r="1.5" />
-                        <path d="M21 15l-5-5L5 21" />
-                      </svg>
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-fg group-hover:text-accent transition-colors">{album.title}</p>
-                  <p className="truncate text-xs text-dim">{album.artist}</p>
-                </div>
-              </NavLink>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {hasPlaylists && (
+    <>
+      <section className="space-y-10 pt-5">
+        {/* Playlists */}
         <div>
-          <h2 className="mb-4 px-4 text-sm font-medium uppercase tracking-wider text-dim">Playlists</h2>
-          <div className="grid grid-cols-2 gap-4 px-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-            {playlists.map((playlist) => (
-              <NavLink
-                key={playlist.id}
-                to={`/playlists/${playlist.id}`}
-                className="group flex flex-col gap-2"
+          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">Playlists</h2>
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
+            {/* New playlist card */}
+            <li>
+              <button
+                type="button"
+                onClick={() => setCreating(true)}
+                className="group flex aspect-square w-full flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-strong text-dim transition-colors hover:border-accent/60 hover:text-accent"
               >
-                <div className="aspect-square overflow-hidden rounded-sm bg-elevated border border-line group-hover:border-accent/50 transition-colors">
-                  {playlist.artwork ? (
-                    <img
-                      src={playlist.artwork}
-                      alt={playlist.name}
-                      className="h-full w-full object-cover"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-dim">
-                      <svg className="h-12 w-12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
-                        <path d="M9 18V5l12-2v13" />
-                        <circle cx="6" cy="18" r="3" />
-                        <circle cx="18" cy="16" r="3" />
-                      </svg>
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-fg group-hover:text-accent transition-colors">{playlist.name}</p>
-                  {playlist.description && (
-                    <p className="truncate text-xs text-dim">{playlist.description}</p>
-                  )}
-                </div>
-              </NavLink>
+                <PlusIcon size={28} />
+                <span className="text-xs">New playlist</span>
+              </button>
+            </li>
+
+            {playlists.map((p) => (
+              <li key={p.id}>
+                <Link to={`/my-playlists/${p.id}`} className="group block">
+                  <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
+                    <PlaylistCover trackIds={p.trackIds} name={p.name} className="aspect-square w-full" />
+                    <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
+                  </div>
+                  <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">
+                    {p.name}
+                  </p>
+                  <p className="tnum font-mono text-xs text-dim">
+                    {p.trackIds.length} {p.trackIds.length === 1 ? 'track' : 'tracks'}
+                  </p>
+                </Link>
+              </li>
             ))}
+          </ul>
+        </div>
+
+        {/* Liked tracks */}
+        <div>
+          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">Liked tracks</h2>
+          {liked.length === 0 ? (
+            <p className="text-sm text-dim">No liked tracks yet. Tap the heart on any track to save it here.</p>
+          ) : (
+            <>
+              <TrackListHeader label={`${liked.length} liked`} tracks={liked} context={LIKED_CONTEXT} />
+              <TrackList tracks={liked} context={LIKED_CONTEXT} />
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* New playlist modal */}
+      {creating && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="New playlist"
+          onClick={() => setCreating(false)}
+          className="animate-fade fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-md border border-line bg-raised p-4 shadow-2xl"
+          >
+            <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">New playlist</p>
+            <PlaylistNameForm
+              submitLabel="Create"
+              onSubmit={(name) => {
+                const id = useUserPlaylists.getState().create(name)
+                setCreating(false)
+                navigate(`/my-playlists/${id}`)
+              }}
+              onCancel={() => setCreating(false)}
+            />
           </div>
         </div>
       )}
-    </section>
+    </>
   )
 }

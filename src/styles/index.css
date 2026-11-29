@@ -32,11 +32,16 @@
 }
 @theme {
   --animate-sheet: sheet-up 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-fade: fade-in 300ms ease-out;
   --animate-eq: eq 900ms ease-in-out infinite;
 
   @keyframes sheet-up {
     from { transform: translateY(100%); }
     to   { transform: none; }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
   }
   @keyframes eq {
     0%, 100% { transform: scaleY(0.25); }

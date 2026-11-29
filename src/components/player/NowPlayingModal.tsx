@@ -1,7 +1,9 @@
-import { useEffect } from 'react'
-import { ChevronDownIcon } from '@/components/icons'
+import { useEffect, useRef, type ChangeEvent } from 'react'
+import { ChevronDownIcon, ListIcon } from '@/components/icons'
+import { CameraIcon } from '@/components/icons-extra'
 import { IconButton } from '../ui/IconButton'
 import { useLibrary } from '@/store/library'
+import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
 import type { Album, Playlist, QueueContext } from '@/data/types'
 import { Artwork } from './Artwork'
@@ -29,19 +31,35 @@ function contextLabel(
   }
 }
 
-export function NowPlayingModal({ onClose }: { onClose: () => void }) {
+export function NowPlayingModal({
+  open,
+  onClose,
+  onOpenQueue,
+}: {
+  open: boolean
+  onClose: () => void
+  onOpenQueue: () => void
+}) {
   const current = usePlayer((s) => s.current)
   const context = usePlayer((s) => s.context)
   const albums = useLibrary((s) => s.albumsById)
   const playlists = useLibrary((s) => s.playlistsById)
+  const coverInput = useRef<HTMLInputElement>(null)
+
+  const onPickCover = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null
+    e.target.value = '' // allow re-picking the same file
+    if (file && current) void useLocalTracks.getState().updateTrackMetadata(current.id, { coverBlob: file })
+  }
 
   useEffect(() => {
+    if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [open, onClose])
 
   if (!current) return null
 
@@ -50,40 +68,58 @@ export function NowPlayingModal({ onClose }: { onClose: () => void }) {
       role="dialog"
       aria-modal="true"
       aria-label="Now playing"
-      className="fixed inset-0 z-50 flex animate-sheet flex-col bg-base motion-reduce:animate-none overflow-x-hidden"
+      inert={!open}
+      className={`fixed inset-0 z-50 ${open ? '' : 'pointer-events-none'}`}
     >
-      <div className="shrink-0 pt-[env(safe-area-inset-top)]">
-        <div className="flex h-14 items-center justify-between px-4">
-          <IconButton label="Close" onClick={onClose}>
-            <ChevronDownIcon size={24} />
-          </IconButton>
-          <p className="truncate px-2 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">
-            {contextLabel(context, albums, playlists)}
-          </p>
-          <span className="h-10 w-10" aria-hidden="true" />
+      {/* Bottom sheet: rises from the bottom edge and slides back down when closed. */}
+      <div
+        className={`absolute inset-y-0 right-0 flex w-full flex-col overflow-x-hidden bg-base transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+          open ? 'translate-y-0' : 'translate-y-full'
+        }`}
+      >
+        <div className="shrink-0 pt-[env(safe-area-inset-top)]">
+          <div className="flex h-14 items-center justify-between px-4">
+            <IconButton label="Close" onClick={onClose}>
+              <ChevronDownIcon size={24} />
+            </IconButton>
+            <p className="min-w-0 flex-1 truncate px-2 text-center font-mono text-[11px] uppercase tracking-[0.18em] text-dim">
+              {contextLabel(context, albums, playlists)}
+            </p>
+            <IconButton label="Open queue" onClick={onOpenQueue}>
+              <ListIcon size={24} />
+            </IconButton>
+          </div>
         </div>
-      </div>
 
-      <div className="pb-safe min-h-0 flex-1 overflow-y-auto px-6">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-8 py-4 md:flex-row md:items-center md:gap-14 md:py-10">
-          <Artwork
-            track={current}
-            className="mx-auto aspect-square w-full max-w-sm shrink-0 md:mx-0 md:w-[min(24rem,40vw)]"
-          />
-
-          <div className="flex min-w-0 flex-1 flex-col gap-6">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
-                <p className="truncate text-dim">{current.artist}</p>
-              </div>
-              <LikeButton trackId={current.id} size="lg" />
+        <div className="pb-safe min-h-0 flex-1 overflow-y-auto px-6">
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-8 py-4 md:flex-row md:items-center md:gap-14 md:py-10">
+            <div className="relative mx-auto aspect-square w-full max-w-sm shrink-0 md:mx-0 md:w-[min(24rem,40vw)]">
+              <Artwork track={current} className="h-full w-full" />
+              <button
+                type="button"
+                aria-label="Change cover"
+                onClick={() => coverInput.current?.click()}
+                className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <CameraIcon size={16} />
+              </button>
+              <input ref={coverInput} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
             </div>
 
-            <ProgressBar />
+            <div className="flex min-w-0 flex-1 flex-col gap-6">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
+                  <p className="truncate text-dim">{current.artist}</p>
+                </div>
+                <LikeButton trackId={current.id} size="lg" />
+              </div>
 
-            <div className="flex justify-center">
-              <TransportControls size="lg" />
+              <ProgressBar />
+
+              <div className="flex justify-center">
+                <TransportControls size="lg" />
+              </div>
             </div>
           </div>
         </div>

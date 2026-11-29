@@ -1,0 +1,147 @@
+export const FILE_ACCEPT = '.mp3,.m4a,.wav,.ogg,.aac,.flac,.opus,audio/*'
+
+const EXT_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+}
+
+function extensionOf(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i >= 0 ? name.slice(i + 1).toLowerCase() : ''
+}
+
+export function isAudioFile(file: File): boolean {
+  return file.type.startsWith('audio/') || extensionOf(file.name) in EXT_MIME
+}
+
+export function mimeFor(file: File): string {
+  return file.type.startsWith('audio/') ? file.type : (EXT_MIME[extensionOf(file.name)] ?? 'audio/mpeg')
+}
+
+/** Returns a human-readable reason if this browser definitely cannot play the file (e.g. .ogg on Safari). */
+export function unsupportedReason(file: File): string | null {
+  const probe = new Audio()
+  const ext = extensionOf(file.name)
+  const canonical = EXT_MIME[ext] ?? mimeFor(file)
+  if (probe.canPlayType(canonical) === '' && probe.canPlayType(mimeFor(file)) === '') {
+    return `This browser can't play .${ext || 'this'} files`
+  }
+  return null
+}
+
+const SITE_TAG = /\s*[([][^)\]]*\.(?:net|com|ru|uz|org|info|me)[^)\]]*[)\]]\s*$/i
+const LEADING_NUMBER = /^\s*\d{1,3}\s*[.\-)]\s+/
+const JUNK = /(www\.|https?:|\.(?:net|com|ru|uz|org)\b)/i
+
+export function parseFileName(fileName: string): { title: string; artist: string } {
+  let base = fileName.replace(/\.[^.]+$/, '')
+  base = base.replace(/_+/g, ' ')
+  base = base.replace(SITE_TAG, '')
+  base = base.replace(LEADING_NUMBER, '')
+  base = base.replace(/\s+/g, ' ').trim()
+  const match = base.match(/^(.+?)\s+[-–—]\s+(.+)$/) // "Artist - Title"
+  if (match) return { artist: match[1].trim(), title: match[2].trim() }
+  return { title: base || fileName, artist: 'Unknown artist' }
+}
+
+const usable = (value: string | undefined): value is string => Boolean(value && value.trim() && !JUNK.test(value))
+
+function probeDuration(blob: Blob): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob)
+    const audio = new Audio()
+    audio.preload = 'metadata'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (seconds: number) => {
+      clearTimeout(timer)
+      audio.removeAttribute('src')
+      audio.load()
+      URL.revokeObjectURL(url)
+      resolve(seconds)
+    }
+    timer = setTimeout(() => finish(0), 8000) // iOS ignores preload; don't hang
+    audio.addEventListener('loadedmetadata', () => finish(Number.isFinite(audio.duration) ? audio.duration : 0), { once: true })
+    audio.addEventListener('error', () => finish(0), { once: true })
+    audio.src = url
+  })
+}
+
+function encode(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | undefined> {
+  // Browsers silently fall back to PNG for unknown types, so verify what we got back.
+  return new Promise((resolve) =>
+    canvas.toBlob((blob) => resolve(blob && blob.type === type ? blob : undefined), type, quality),
+  )
+}
+
+/**
+ * Downscale an image to at most `max` px on its longest edge and encode it as WebP (JPEG fallback),
+ * so custom covers stay small enough to keep IndexedDB and the lock screen fast.
+ */
+export async function resizeCoverImage(source: Blob, max = 600, quality = 0.85): Promise<Blob | undefined> {
+  try {
+    const bitmap = await createImageBitmap(source)
+    const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      bitmap.close()
+      return undefined
+    }
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    const webp = await encode(canvas, 'image/webp', quality)
+    return webp ?? (await encode(canvas, 'image/jpeg', quality))
+  } catch {
+    return undefined
+  }
+}
+
+/** Embedded artwork is capped at 512px: enough for retina, small enough for IndexedDB. */
+function downscaleCover(data: Uint8Array, mime: string): Promise<Blob | undefined> {
+  return resizeCoverImage(new Blob([data.slice()], { type: mime }), 512)
+}
+
+export interface ExtractedMetadata {
+  title: string
+  artist: string
+  duration: number
+  cover?: Blob
+}
+
+export async function extractMetadata(file: File): Promise<ExtractedMetadata> {
+  const fromName = parseFileName(file.name)
+  let tagTitle: string | undefined
+  let tagArtist: string | undefined
+  let duration = 0
+  let cover: Blob | undefined
+
+  try {
+    // Lazy: the tag parser is only downloaded the first time you import something.
+    const { parseBlob, selectCover } = await import('music-metadata')
+    const meta = await parseBlob(file, { duration: true }) // full scan -> exact duration even for VBR
+    tagTitle = meta.common.title
+    tagArtist = meta.common.artist
+    duration = meta.format.duration ?? 0
+    const picture = selectCover(meta.common.picture)
+    if (picture) cover = await downscaleCover(picture.data, picture.format)
+  } catch {
+    // Unreadable tags are fine: fall back to the filename and the audio element below.
+  }
+
+  if (!(duration > 0)) duration = await probeDuration(file)
+
+  return {
+    title: usable(tagTitle) ? tagTitle.trim() : fromName.title,
+    artist: usable(tagArtist) ? tagArtist.trim() : fromName.artist,
+    duration,
+    cover,
+  }
+}

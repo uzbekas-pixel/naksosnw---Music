@@ -5,6 +5,7 @@ import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { useFilteredTracks, useLibrary } from '@/store/library'
 import type { QueueContext } from '@/data/types'
+import { AddTracksButton } from '@/components/import/AddTracksButton'
 
 export function LibraryView() {
   const status = useLibrary((s) => s.status)
@@ -28,7 +29,14 @@ export function LibraryView() {
   } else if (status !== 'ready') {
     content = <EmptyState title="Loading library…" />
   } else if (total === 0) {
-    content = <EmptyState title="Your library is empty" body="Add tracks to public/library.json." />
+    content = (
+      <div>
+        <EmptyState title="Your library is empty" body="Drop audio files anywhere, or import them from this device." />
+        <div className="-mt-8 pb-16">
+          <AddTracksButton variant="full" />
+        </div>
+      </div>
+    )
   } else if (filtered.length === 0) {
     content = <EmptyState title="No matches" body={`Nothing found for “${trimmed}”.`} />
   } else {

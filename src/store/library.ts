@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
 const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL ?? '/library.json'
@@ -8,16 +9,20 @@ type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 interface LibraryState {
   status: LoadStatus
-  tracks: Track[]
+  tracks: Track[] // [6] imported tracks first, then library.json tracks
+  remoteTracks: Track[] // [6] from library.json
+  localTracks: Track[] // [6] imported on this device
   albums: Album[]
   playlists: Playlist[]
   tracksById: Record<string, Track>
   albumsById: Record<string, Album>
   playlistsById: Record<string, Playlist>
-  searchIndex: Record<string, string>   // trackId -> normalized "title artist album"
+  searchIndex: Record<string, string>
   query: string
 
   load: () => Promise<void>
+  setLocalTracks: (tracks: Track[]) => void // [6]
+  refreshTracks: () => void
   setQuery: (q: string) => void
   getAlbumTracks: (albumId: string) => Track[]
   getPlaylistTracks: (playlistId: string) => Track[]
@@ -50,9 +55,24 @@ function parseLibrary(raw: unknown): Library {
   }
 }
 
+// [6] One place that merges imported + library.json tracks and rebuilds the lookup tables.
+function derive(local: Track[], remote: Track[], albumsById: Record<string, Album>) {
+  const tracks = [...local, ...remote.map(applyOverride)]
+  const tracksById: Record<string, Track> = {}
+  const searchIndex: Record<string, string> = {}
+  for (const t of tracks) {
+    tracksById[t.id] = t
+    const album = t.albumId ? (albumsById[t.albumId]?.title ?? '') : ''
+    searchIndex[t.id] = normalize(`${t.title} ${t.artist} ${album}`)
+  }
+  return { tracks, tracksById, searchIndex }
+}
+
 export const useLibrary = create<LibraryState>((set, get) => ({
   status: 'idle',
   tracks: [],
+  remoteTracks: [],
+  localTracks: [],
   albums: [],
   playlists: [],
   tracksById: {},
@@ -70,28 +90,37 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const lib = parseLibrary(await res.json())
 
-      const tracksById = Object.fromEntries(lib.tracks.map((t) => [t.id, t]))
-      const albumsById = Object.fromEntries(lib.albums.map((a) => [a.id, a]))
-      const playlistsById = Object.fromEntries(lib.playlists.map((p) => [p.id, p]))
-      const searchIndex = Object.fromEntries(
-        lib.tracks.map((t) => {
-          const album = t.albumId ? albumsById[t.albumId]?.title ?? '' : ''
-          return [t.id, normalize(`${t.title} ${t.artist} ${album}`)]
-        }),
-      )
+      const albumsById: Record<string, Album> = {}
+      for (const a of lib.albums) albumsById[a.id] = a
+      const playlistsById: Record<string, Playlist> = {}
+      for (const p of lib.playlists) playlistsById[p.id] = p
 
-      set({
+      set((s) => ({
         status: 'ready',
-        tracks: lib.tracks,
+        remoteTracks: lib.tracks,
         albums: lib.albums,
         playlists: lib.playlists,
-        tracksById, albumsById, playlistsById, searchIndex,
-      })
+        albumsById,
+        playlistsById,
+        ...derive(s.localTracks, lib.tracks, albumsById), // [6]
+      }))
     } catch (e) {
       console.error('[library] failed to load', e)
-      set({ status: 'error' })
+      // [6] Imported tracks keep the app usable even if library.json is unreachable.
+      set((s) => ({ status: s.localTracks.length > 0 ? 'ready' : 'error' }))
     }
   },
+
+  // [6]
+  setLocalTracks: (local) =>
+    set((s) => ({
+      localTracks: local,
+      status: s.status === 'error' && local.length > 0 ? 'ready' : s.status,
+      ...derive(local, s.remoteTracks, s.albumsById),
+    })),
+
+  // Re-apply custom title/artist/cover edits to the library.json tracks.
+  refreshTracks: () => set((s) => derive(s.localTracks, s.remoteTracks, s.albumsById)),
 
   setQuery: (query) => set({ query }),
 
@@ -130,3 +159,6 @@ export function trackMeta(track: Track): { album?: string; artwork?: string } {
   const album = track.albumId ? useLibrary.getState().albumsById[track.albumId] : undefined
   return { album: album?.title, artwork: track.artwork ?? album?.artwork }
 }
+
+// Custom title/artist/cover edits live outside the store; re-derive whenever they change.
+onOverridesChange(() => useLibrary.getState().refreshTracks())

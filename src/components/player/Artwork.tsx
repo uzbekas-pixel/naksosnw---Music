@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { NoteIcon } from '@/components/icons'
+import { CoverArt } from '@/components/ui/CoverArt'
 import { useLibrary } from '@/store/library'
 import type { Track } from '@/data/types'
 
 export function Artwork({ track, className = '' }: { track: Track; className?: string }) {
-  const albumArt = useLibrary((s) => (track.albumId ? s.albumsById[track.albumId]?.artwork : undefined))
-  const src = track.artwork ?? albumArt
+  const album = useLibrary((s) => (track.albumId ? s.albumsById[track.albumId] : undefined))
+  const src = track.artwork ?? album?.artwork
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const showImage = Boolean(src) && failedSrc !== src
+  // Album tracks share one cover; singles get their own.
+  const seed = `${album?.title ?? track.title}|${track.artist}`
 
   return (
     <div className={`hairline relative overflow-hidden rounded-sm bg-raised ${className}`}>
@@ -20,9 +22,7 @@ export function Artwork({ track, className = '' }: { track: Track; className?: s
           onError={() => setFailedSrc(src ?? null)}
         />
       ) : (
-        <div className="grid h-full w-full place-items-center text-dim/60">
-          <NoteIcon size={24} className="h-2/5 w-2/5" />
-        </div>
+        <CoverArt seed={seed} className="h-full w-full" />
       )}
     </div>
   )

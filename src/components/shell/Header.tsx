@@ -1,18 +1,18 @@
 import { NavLink } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
-import { useLikes } from '@/store/likes'
 import { CONTAINER } from './layout'
+import { AddTracksButton } from '@/components/import/AddTracksButton'
 
-const tab = ({ isActive }: { isActive: boolean }) =>
-  `border-b-2 pb-3 text-sm transition-colors ${
-    isActive ? 'border-accent text-fg' : 'border-transparent text-dim hover:text-fg'
+// iOS-style segmented control: a dark pill wrapper with a raised highlight on the active tab.
+const seg = (isActive: boolean) =>
+  `rounded-full px-4 py-1.5 text-sm transition-all duration-300 ease-out ${
+    isActive
+      ? 'bg-raised-2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-white/10'
+      : 'text-dim hover:bg-white/5 hover:text-fg'
   }`
 
 export function Header() {
   const total = useLibrary((s) => s.tracks.length)
-  const liked = useLikes((s) => Object.keys(s.likedAt).length)
-  const albums = useLibrary((s) => s.albums.length)
-  const playlists = useLibrary((s) => s.playlists.length)
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
@@ -22,23 +22,22 @@ export function Header() {
             <span aria-hidden="true" className="h-2 w-2 bg-accent" />
             Monolith
           </h1>
-          <p className="tnum font-mono text-xs text-dim">
-            {total} {total === 1 ? 'track' : 'tracks'}
-          </p>
+          <div className="flex items-center gap-3">
+            <p className="tnum font-mono text-xs text-dim">
+              {total} {total === 1 ? 'track' : 'tracks'}
+            </p>
+            <AddTracksButton />
+          </div>
         </div>
-        <nav aria-label="Primary" className="flex gap-6">
-          <NavLink to="/" end className={tab}>
+        <nav
+          aria-label="Primary"
+          className="mb-3 inline-flex w-fit items-center gap-1 rounded-full border border-line bg-raised p-1"
+        >
+          <NavLink to="/" end className={({ isActive }) => seg(isActive)}>
             Library
           </NavLink>
-          <NavLink to="/albums" className={tab}>
+          <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
             Albums
-            {albums > 0 && playlists > 0 && (
-              <span className="tnum ml-2 font-mono text-xs text-dim">{albums + playlists}</span>
-            )}
-          </NavLink>
-          <NavLink to="/liked" className={tab}>
-            Liked
-            <span className="tnum ml-2 font-mono text-xs text-dim">{liked}</span>
           </NavLink>
         </nav>
       </div>
