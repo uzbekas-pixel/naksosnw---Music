@@ -1,0 +1,92 @@
+import { engine } from '@/audio/engine'
+import { activateAudioGraph, attachSecondaryElement, beginCrossfade, endCrossfade } from '@/audio/graph'
+import { nextPosition } from '@/audio/queue'
+import { usePlayer } from '@/store/player'
+import { useSettings } from '@/store/settings'
+
+/**
+ * Smart crossfade: near the end of the active track the outgoing tail keeps playing on a second
+ * audio element while the primary element switches to the next track, then both ramp against each
+ * other. Real overlap (no silence gap), all routed through the single shared Web Audio graph.
+ */
+
+const tail = document.createElement('audio')
+tail.preload = 'auto'
+tail.setAttribute('playsinline', '')
+tail.hidden = true
+document.body.appendChild(tail)
+
+let active = false      // a fade is currently running
+let running = false     // guard against overlapping async setups
+let cooldownUntil = 0
+let endTimer = 0
+
+function canCrossfade(): boolean {
+  const seconds = useSettings.getState().crossfade
+  if (seconds <= 0) return false
+  if (active || running || Date.now() < cooldownUntil) return false
+  const player = usePlayer.getState()
+  if (!player.current || player.status !== 'playing') return false
+  if (player.repeat === 'one') return false // looping the same track, nothing to blend into
+  const duration = engine.duration
+  if (!Number.isFinite(duration) || duration <= 0) return false
+  const remaining = duration - engine.currentTime
+  if (remaining <= 0 || remaining > seconds) return false
+  return nextPosition(player.pos, player.order.length, player.repeat, false) !== null
+}
+
+function finish() {
+  active = false
+  cooldownUntil = Date.now() + 1000
+  endCrossfade()
+  try {
+    tail.pause()
+    tail.removeAttribute('src')
+    tail.load()
+  } catch {
+    // The element may already be torn down; nothing else to do.
+  }
+}
+
+async function runCrossfade(): Promise<void> {
+  const seconds = useSettings.getState().crossfade
+  const outgoing = usePlayer.getState().current
+  if (!outgoing || seconds <= 0) return
+
+  // The Web Audio graph is required for a clean overlap; without it we fall back to a normal advance.
+  if (!(await activateAudioGraph())) return
+  if (!attachSecondaryElement(tail)) return
+
+  // Keep playing the outgoing track's tail on the secondary element, from where the primary left off.
+  try {
+    tail.src = outgoing.src
+    tail.currentTime = engine.currentTime
+    tail.volume = engine.el.volume
+    await tail.play()
+  } catch {
+    return
+  }
+
+  active = true
+  // Primary goes silent and switches to the next track, then the two ramps cross over.
+  beginCrossfade(seconds)
+  usePlayer.getState().next()
+
+  if (endTimer) window.clearTimeout(endTimer)
+  endTimer = window.setTimeout(finish, seconds * 1000 + 250)
+}
+
+/** Wire the crossfade trigger into the engine's time updates. Call once at startup. */
+export function initCrossfade() {
+  engine.on('timeupdate', () => {
+    if (active || running || !canCrossfade()) return
+    running = true
+    void runCrossfade().finally(() => { running = false })
+  })
+  // A user pause (not the source swap during a fade) cancels the transition cleanly.
+  engine.on('pause', () => {
+    if (!active || engine.isSwitching) return
+    if (endTimer) window.clearTimeout(endTimer)
+    finish()
+  })
+}

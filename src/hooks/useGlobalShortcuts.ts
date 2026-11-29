@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
+import { useUi } from '@/store/ui'
 
 const SEEK_STEP = 5 // seconds
 
@@ -15,11 +15,8 @@ function isTyping(target: EventTarget | null): boolean {
   )
 }
 
-/** Space: play/pause · ←/→: seek ∓5s · M: mute · /: search. Ignored while typing. */
+/** Space: play/pause · ←/→: seek ∓5s · M: mute · /: library. Ignored while typing. */
 export function useGlobalShortcuts() {
-  const navigate = useNavigate()
-  const { pathname } = useLocation()
-
   useEffect(() => {
     const focusSearch = () => {
       const input = document.querySelector<HTMLInputElement>('input[data-search]')
@@ -61,11 +58,9 @@ export function useGlobalShortcuts() {
         case '/': {
           if (e.repeat) return
           e.preventDefault()
-          if (pathname === '/') focusSearch()
-          else {
-            navigate('/')
-            window.setTimeout(focusSearch, 60)
-          }
+          // The track list lives in the drawer now, so reveal it and focus its search field.
+          useUi.getState().openLibrary()
+          window.setTimeout(focusSearch, 60)
           return
         }
       }
@@ -73,5 +68,5 @@ export function useGlobalShortcuts() {
 
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [navigate, pathname])
+  }, [])
 }

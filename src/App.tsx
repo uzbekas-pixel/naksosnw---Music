@@ -1,20 +1,22 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/components/shell/AppShell'
-import { LibraryView } from '@/views/LibraryView'
+import { HomeView } from '@/views/HomeView'
 import { LikedView } from '@/views/LikedView'
 import { AlbumsView } from '@/views/AlbumsView'
 import { AlbumDetailView } from '@/views/AlbumDetailView'
 import { PlaylistDetailView } from '@/views/PlaylistDetailView'
 import { MyPlaylistsView } from '@/views/MyPlaylistsView'
 import { MyPlaylistView } from '@/views/MyPlaylistView'
+import { SmartPlaylistView } from '@/views/SmartPlaylistView'
 import { SettingsView } from '@/views/SettingsView'
+import { StatsView } from '@/views/StatsView'
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
         <Route element={<AppShell />}>
-          <Route index element={<LibraryView />} />
+          <Route index element={<HomeView />} />
           <Route path="albums" element={<AlbumsView />} />
           <Route path="albums/:id" element={<AlbumDetailView />} />
           <Route path="playlists/:id" element={<PlaylistDetailView />} />
@@ -22,7 +24,9 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
           <Route path="my-playlists" element={<MyPlaylistsView />} />
           <Route path="my-playlists/:id" element={<MyPlaylistView />} />
+          <Route path="smart/:id" element={<SmartPlaylistView />} />
           <Route path="settings" element={<SettingsView />} />
+          <Route path="stats" element={<StatsView />} />
         </Route>
       </Routes>
     </BrowserRouter>

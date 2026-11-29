@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ensureAnalyser, readLevels } from '@/audio/analyser'
+import { ensureGraph, hasAnalyser, readLevels } from '@/audio/graph'
 import { useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 
@@ -28,8 +28,8 @@ export function Visualizer({ bars = 5, active = true }: Props) {
   useEffect(() => {
     if (!active) return
     let cancelled = false
-    void ensureAnalyser(allSameOrigin).then((ok) => {
-      if (!cancelled) setReal(ok)
+    void ensureGraph(allSameOrigin).then(() => {
+      if (!cancelled) setReal(hasAnalyser())
     })
     return () => {
       cancelled = true

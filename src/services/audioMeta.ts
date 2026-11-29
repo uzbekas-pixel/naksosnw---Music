@@ -81,28 +81,68 @@ function encode(canvas: HTMLCanvasElement, type: string, quality: number): Promi
   )
 }
 
+interface DecodedImage {
+  image: CanvasImageSource
+  width: number
+  height: number
+  release: () => void
+}
+
+/**
+ * Decode a user-picked image into something drawable on a canvas. `createImageBitmap` is the fast
+ * path; when it is missing or rejects (unsupported format, browser quirk) we fall back to an
+ * `<img>`, so the upload handler degrades gracefully instead of throwing. `undefined` means the
+ * bytes could not be decoded as an image.
+ */
+async function decodeImage(source: Blob): Promise<DecodedImage | undefined> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(source)
+      return { image: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close() }
+    } catch {
+      // Fall through to the <img> decoder below.
+    }
+  }
+  const url = URL.createObjectURL(source)
+  try {
+    const img = new Image()
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error('Could not decode the image'))
+      img.src = url
+    })
+    return { image: img, width: img.naturalWidth, height: img.naturalHeight, release: () => URL.revokeObjectURL(url) }
+  } catch {
+    URL.revokeObjectURL(url)
+    return undefined
+  }
+}
+
 /**
  * Downscale an image to at most `max` px on its longest edge and encode it as WebP (JPEG fallback),
  * so custom covers stay small enough to keep IndexedDB and the lock screen fast.
  */
 export async function resizeCoverImage(source: Blob, max = 600, quality = 0.85): Promise<Blob | undefined> {
+  const decoded = await decodeImage(source)
+  if (!decoded) return undefined
+  if (decoded.width < 1 || decoded.height < 1) {
+    decoded.release()
+    return undefined
+  }
   try {
-    const bitmap = await createImageBitmap(source)
-    const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
+    const scale = Math.min(1, max / Math.max(decoded.width, decoded.height))
     const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    canvas.width = Math.max(1, Math.round(decoded.width * scale))
+    canvas.height = Math.max(1, Math.round(decoded.height * scale))
     const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      bitmap.close()
-      return undefined
-    }
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    bitmap.close()
+    if (!ctx) return undefined
+    ctx.drawImage(decoded.image, 0, 0, canvas.width, canvas.height)
     const webp = await encode(canvas, 'image/webp', quality)
     return webp ?? (await encode(canvas, 'image/jpeg', quality))
   } catch {
     return undefined
+  } finally {
+    decoded.release()
   }
 }
 

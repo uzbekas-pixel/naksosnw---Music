@@ -3,8 +3,10 @@ import { Link, useNavigate } from 'react-router-dom'
 import { PlusIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
+import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
+import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { useLikedTracks } from '@/store/likes'
 import { useLibrary } from '@/store/library'
 import { useUserPlaylists } from '@/store/userPlaylists'
@@ -52,6 +54,18 @@ export function AlbumsView() {
                   </p>
                   <p className="tnum font-mono text-xs text-dim">{tCount('count.track', p.trackIds.length)}</p>
                 </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Smart playlists — auto-generated from likes and play history, never user-edited. */}
+        <div>
+          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">{t('smart.section')}</h2>
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
+            {SMART_PLAYLIST_IDS.map((id) => (
+              <li key={id}>
+                <SmartPlaylistCard id={id} />
               </li>
             ))}
           </ul>

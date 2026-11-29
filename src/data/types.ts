@@ -48,3 +48,4 @@ export type QueueContext =
   | { type: 'search'; query: string }
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }
+  | { type: 'smart'; id: string }

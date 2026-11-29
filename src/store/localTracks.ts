@@ -312,7 +312,14 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
           if (cover === undefined) coverValue = undefined
           else if (cover === null) coverValue = null
           else coverValue = await blobToDataUrl(cover)
-          setOverride(trackId, { title: title || null, artist: artist || null, cover: coverValue })
+          // Only send the fields this edit actually touched: `null` deletes an override, so
+          // passing `null` for an omitted field would wipe a saved title/artist whenever the
+          // user changes just the cover.
+          setOverride(trackId, {
+            title: patch.title === undefined ? undefined : title || null,
+            artist: patch.artist === undefined ? undefined : artist || null,
+            cover: coverValue,
+          })
         } catch (err) {
           console.error('[local] could not save track info', err)
           notify('error', t('import.saveFailed'))

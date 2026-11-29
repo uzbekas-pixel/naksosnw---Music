@@ -45,7 +45,7 @@ export function Header() {
           className="mb-3 inline-flex w-fit items-center gap-1 rounded-full border border-line bg-raised p-1"
         >
           <NavLink to="/" end className={({ isActive }) => seg(isActive)}>
-            {t('nav.library')}
+            {t('nav.home')}
           </NavLink>
           <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
             {t('nav.albums')}

@@ -86,4 +86,41 @@
     -webkit-backdrop-filter: blur(24px) saturate(140%);
     border: 1px solid var(--color-line);
   }
+
+  /* Dynamic mesh aura: soft color blobs that drift slowly and breathe with the audio level. */
+  .aura-blob {
+    position: absolute;
+    width: 72vmin;
+    height: 72vmin;
+    border-radius: 9999px;
+    filter: blur(58px);
+    opacity: calc(0.16 + var(--aura-level, 0) * 0.24);
+    will-change: transform, opacity;
+    animation: aura-drift 24s ease-in-out infinite alternate;
+  }
+  .aura-blob-1 { top: -14%; left: -12%; }
+  .aura-blob-2 { right: -14%; bottom: -18%; animation-delay: -8s; }
+  .aura-blob-3 { top: 24%; left: 24%; animation-delay: -16s; }
+
+  /* Slow diagonal sweep, for the home "vibe" tiles. Set the gradient with `backgroundImage`. */
+  .vibe-flow {
+    background-size: 220% 220%;
+    animation: vibe-flow 14s ease-in-out infinite;
+  }
+}
+
+@keyframes vibe-flow {
+  from { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  to   { background-position: 0% 50%; }
+}
+
+@keyframes aura-drift {
+  from { transform: translate3d(0, 0, 0) scale(calc(1 + var(--aura-level, 0) * 0.12)); }
+  to   { transform: translate3d(4%, -3%, 0) scale(calc(1.08 + var(--aura-level, 0) * 0.14)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aura-blob { animation: none; }
+  .vibe-flow { animation: none; }
 }

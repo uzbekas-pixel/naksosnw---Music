@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { ListIcon } from '@/components/icons'
+import { EqualizerPanel } from '@/components/settings/EqualizerPanel'
 import { IconButton } from '@/components/ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
@@ -8,8 +9,10 @@ import type { Track } from '@/data/types'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
 import { NowPlayingModal } from './NowPlayingModal'
+import { QualityOptions, ToolSheet } from './PlayerTools'
 import { ProgressBar, ProgressLine } from './ProgressBar'
 import { QueueSheet } from './QueueSheet'
+import { SleepTimerBadge, SleepTimerOptions } from './SleepTimer'
 import { PlayPauseButton, TransportControls } from './TransportControls'
 import { VolumeControl } from './VolumeControl'
 
@@ -22,14 +25,20 @@ function TrackText({ track }: { track: Track }) {
   )
 }
 
-export function PlayerBar() {
+export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
   const [open, setOpen] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
+  const [eqOpen, setEqOpen] = useState(false)
+  const [qualityOpen, setQualityOpen] = useState(false)
+  const [sleepOpen, setSleepOpen] = useState(false)
   const close = useCallback(() => {
     setOpen(false)
     setQueueOpen(false)
+    setEqOpen(false)
+    setQualityOpen(false)
+    setSleepOpen(false)
   }, [])
 
   // Mobile: swipe the mini-bar to change tracks without expanding the full player.
@@ -45,7 +54,15 @@ export function PlayerBar() {
 
   return (
     <>
-      <div role="region" aria-label={t('player.region')} className="glass pb-safe fixed inset-x-0 bottom-0 z-30">
+      <div
+        role="region"
+        aria-label={t('player.region')}
+        aria-hidden={hidden || undefined}
+        inert={hidden}
+        className={`glass pb-safe fixed inset-x-0 bottom-0 z-30 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+          hidden ? 'pointer-events-none translate-y-full' : 'translate-y-0'
+        }`}
+      >
         {/* Mobile: mini-bar. Tap to expand, swipe left/right to skip. */}
         <div
           className="relative touch-pan-y md:hidden"
@@ -92,6 +109,7 @@ export function PlayerBar() {
             </div>
           </div>
           <div className="flex items-center justify-end gap-3">
+            <SleepTimerBadge />
             <VolumeControl />
             <IconButton label={t('queue.open')} onClick={() => setQueueOpen(true)}>
               <ListIcon size={20} />
@@ -100,7 +118,23 @@ export function PlayerBar() {
         </div>
       </div>
 
-      <NowPlayingModal open={open} onClose={close} onOpenQueue={() => setQueueOpen(true)} />
+      <NowPlayingModal
+        open={open}
+        onClose={close}
+        onOpenQueue={() => setQueueOpen(true)}
+        onOpenEq={() => setEqOpen(true)}
+        onOpenQuality={() => setQualityOpen(true)}
+        onOpenSleep={() => setSleepOpen(true)}
+      />
+      <ToolSheet open={eqOpen} onClose={() => setEqOpen(false)} title={t('eq.title')}>
+        <EqualizerPanel />
+      </ToolSheet>
+      <ToolSheet open={qualityOpen} onClose={() => setQualityOpen(false)} title={t('quality.title')}>
+        <QualityOptions onPick={() => setQualityOpen(false)} />
+      </ToolSheet>
+      <ToolSheet open={sleepOpen} onClose={() => setSleepOpen(false)} title={t('sleep.title')}>
+        <SleepTimerOptions onPick={() => setSleepOpen(false)} />
+      </ToolSheet>
       <QueueSheet open={queueOpen} onClose={() => setQueueOpen(false)} />
     </>
   )

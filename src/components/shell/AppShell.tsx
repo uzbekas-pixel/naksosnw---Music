@@ -4,6 +4,7 @@ import { PlayerBar } from '@/components/player/PlayerBar'
 import { usePlayer } from '@/store/player'
 import { Header } from '@/components/shell/Header'
 import { CONTAINER } from '@/components/shell/layout'
+import { LibraryDrawer } from '@/components/library/LibraryDrawer'
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
 import { useSwipe } from '@/hooks/useSwipe'
 import { initDurations } from '@/store/durations'
@@ -21,13 +22,17 @@ export function AppShell() {
   useGlobalShortcuts()
   initDurations()
 
+  // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
+  const onHeroRoute = pathname === '/'
+  const showPlayerBar = hasTrack && !onHeroRoute
+
   // Swipe between Library and Albums only while one of them is showing; `navigate` keeps the
   // URL and the header tabs in sync, and view data lives in the stores so nothing is lost.
   const tabSwipe = useSwipe({
     threshold: 64,
-    // Leave text inputs and sliders alone so selecting text never flips tabs.
+    // Leave text inputs, sliders and horizontal shelves alone so they never flip tabs.
     canStart: (target) =>
-      !(target instanceof Element && target.closest('input, textarea, [role="slider"]')),
+      !(target instanceof Element && target.closest('input, textarea, [role="slider"], [data-no-swipe]')),
     onSwipe: (direction) => {
       const index = TABS.indexOf(pathname)
       if (index === -1) return
@@ -47,15 +52,16 @@ export function AppShell() {
       <main
         onTouchStart={tabSwipe.onTouchStart}
         onTouchEnd={tabSwipe.onTouchEnd}
-        className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain ${
-          hasTrack ? 'pb-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+1rem)]' : 'pb-8'
+        className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain transition-[padding-bottom] duration-300 ease-out motion-reduce:transition-none ${
+          showPlayerBar ? 'pb-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+1rem)]' : 'pb-8'
         }`}
       >
         <div className={CONTAINER}>
           <Outlet />
         </div>
       </main>
-      <PlayerBar />
+      <PlayerBar hidden={!showPlayerBar} />
+      <LibraryDrawer />
       <DropOverlay />
       <ImportToast />
     </div>

@@ -1,10 +1,27 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains } from '@/audio/graph'
+import type { TKey } from '@/lib/i18n'
 
 export type ThemeKey = 'obsidian' | 'carbon' | 'midnight'
 export type AudioQuality = 'normal' | 'high' | 'lossless'
 /** Interface language. User content (titles, artists, playlist names) is never translated. */
 export type Language = 'en' | 'uz' | 'ru'
+
+export type EqPreset = 'flat' | 'bassBoost' | 'vocal' | 'pop' | 'rock' | 'electronic' | 'custom'
+
+/** Per-band gains in dB, ordered low → high (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz). */
+export const EQ_PRESETS: Record<Exclude<EqPreset, 'custom'>, readonly number[]> = {
+  flat: [0, 0, 0, 0, 0],
+  bassBoost: [8, 5, 1, 2, 3],
+  vocal: [-3, 1, 5, 3, -1],
+  pop: [-1, 2, 4, 2, -1],
+  rock: [5, 3, -1, 3, 5],
+  electronic: [6, 3, 0, 2, 5],
+}
+
+const DEFAULT_EQ_PRESET: EqPreset = 'flat'
+const DEFAULT_EQ_GAINS: number[] = [...EQ_PRESETS.flat]
 
 interface ThemePalette {
   label: string
@@ -21,16 +38,17 @@ export const THEMES: Record<ThemeKey, ThemePalette> = {
 }
 
 export interface AccentOption {
-  label: string
+  labelKey: TKey
   value: string
 }
 
+/** Accent swatches, Apple-Music / Spotify inspired. Amber is the app default. */
 export const ACCENTS: AccentOption[] = [
-  { label: 'Amber', value: '#FFB020' },
-  { label: 'Emerald', value: '#34D399' },
-  { label: 'Sky', value: '#38BDF8' },
-  { label: 'Violet', value: '#A78BFA' },
-  { label: 'Rose', value: '#FB7185' },
+  { labelKey: 'accent.amber', value: '#FFB020' },
+  { labelKey: 'accent.apple', value: '#FA2D48' },
+  { labelKey: 'accent.spotify', value: '#1DB954' },
+  { labelKey: 'accent.indigo', value: '#6366F1' },
+  { labelKey: 'accent.violet', value: '#A78BFA' },
 ]
 
 const DEFAULT_THEME: ThemeKey = 'obsidian'
@@ -45,11 +63,22 @@ interface SettingsState {
   /** Crossfade duration in seconds (0 = off). */
   crossfade: number
   language: Language
+  eqPreset: EqPreset
+  /** Per-band gain in dB (low → high). */
+  eqGains: number[]
   setTheme: (theme: ThemeKey) => void
   setAccent: (accent: string) => void
   setQuality: (quality: AudioQuality) => void
   setCrossfade: (seconds: number) => void
   setLanguage: (language: Language) => void
+  setEqPreset: (preset: EqPreset) => void
+  setEqGain: (index: number, db: number) => void
+}
+
+/** Push the curve into the Web Audio graph, building it on first use. */
+function syncEqualizer(gains: number[]): void {
+  setEqGains(gains)
+  void activateAudioGraph()
 }
 
 /** Override the design tokens the Tailwind utilities read from. */
@@ -77,6 +106,8 @@ export const useSettings = create<SettingsState>()(
       quality: 'high',
       crossfade: 0,
       language: DEFAULT_LANGUAGE,
+      eqPreset: DEFAULT_EQ_PRESET,
+      eqGains: [...DEFAULT_EQ_GAINS],
 
       setTheme: (theme) => {
         set({ theme })
@@ -92,6 +123,18 @@ export const useSettings = create<SettingsState>()(
         set({ language })
         applyLanguage(language)
       },
+      setEqPreset: (preset) => {
+        const gains = preset === 'custom' ? get().eqGains : [...EQ_PRESETS[preset]]
+        set({ eqPreset: preset, eqGains: gains })
+        syncEqualizer(gains)
+      },
+      setEqGain: (index, db) => {
+        const gains = get().eqGains.slice()
+        if (index < 0 || index >= gains.length) return
+        gains[index] = Math.min(EQ_MAX_DB, Math.max(EQ_MIN_DB, Math.round(db)))
+        set({ eqPreset: 'custom', eqGains: gains })
+        syncEqualizer(gains)
+      },
     }),
     {
       name: STORAGE_KEY,
@@ -99,6 +142,8 @@ export const useSettings = create<SettingsState>()(
       onRehydrateStorage: () => (state) => {
         applyAppearance(state?.theme ?? DEFAULT_THEME, state?.accent ?? DEFAULT_ACCENT)
         applyLanguage(state?.language ?? DEFAULT_LANGUAGE)
+        // Seed the saved curve; the graph itself is built on the first playback gesture.
+        setEqGains(state?.eqGains ?? DEFAULT_EQ_GAINS)
       },
     },
   ),

@@ -28,13 +28,21 @@ export function registerActions(h: MediaSessionHandlers) {
 }
 
 function mimeFromUrl(url: string): string | undefined {
+  // Custom covers are persisted as data URLs, so the extension sniff won't find them.
+  const inline = /^data:(image\/[a-z0-9.+-]+)[;,]/.exec(url)
+  if (inline) return inline[1]
   const ext = url.split(/[?#]/)[0].split('.').pop()?.toLowerCase()
   if (ext === 'png') return 'image/png'
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
   if (ext === 'webp') return 'image/webp'
+  if (ext === 'gif') return 'image/gif'
+  if (ext === 'svg') return 'image/svg+xml'
   return undefined
 }
 
+const FALLBACK_ART = '/icons/icon-512.png'
+
+/** Title / artist / album (or playlist) / cover for the lock screen and notification shade. */
 export function setMetadata(track: Track | null, extra?: { album?: string; artwork?: string }) {
   if (!ms) return
   if (!track) {
@@ -42,7 +50,7 @@ export function setMetadata(track: Track | null, extra?: { album?: string; artwo
     try { ms.setPositionState() } catch { /* noop */ }
     return
   }
-  const art = new URL(extra?.artwork ?? '/icons/icon-512.png', location.href).href
+  const art = new URL(extra?.artwork ?? FALLBACK_ART, location.href).href
   ms.metadata = new MediaMetadata({
     title: track.title,
     artist: track.artist,

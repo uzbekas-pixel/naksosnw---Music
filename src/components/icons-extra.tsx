@@ -59,3 +59,26 @@ export const ResetIcon = (p: IconProps) => (
     <path d="M21 4v5h-5" />
   </Svg>
 )
+export const MoonIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" />
+  </Svg>
+)
+export const EqualizerIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 4v5" /><path d="M6 13v7" /><path d="M12 4v9" /><path d="M12 17v3" />
+    <path d="M18 4v3" /><path d="M18 11v9" />
+    <path d="M3.5 11h5" /><path d="M9.5 15h5" /><path d="M15.5 9h5" />
+  </Svg>
+)
+export const QualityIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 20v-3" /><path d="M9 20v-7" /><path d="M14 20v-11" /><path d="M19 20v-15" />
+  </Svg>
+)
+export const StatsIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 3v18h18" />
+    <path d="M8 16v-4" /><path d="M13 16V8" /><path d="M18 16v-7" />
+  </Svg>
+)

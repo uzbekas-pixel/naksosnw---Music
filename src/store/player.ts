@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import { engine } from '@/audio/engine'
 import { buildOrder, nextPosition, prevPosition, randomIndex } from '@/audio/queue'
 import { useProgress } from '@/store/progress'
+import { useSleepTimer } from '@/store/sleepTimer'
 import type { PlayStatus, QueueContext, RepeatMode, Track } from '@/data/types'
 
 interface PlayerState {
@@ -153,6 +154,13 @@ export const usePlayer = create<PlayerState>()(
         },
 
         handleEnded: () => {
+          // Sleep timer set to "end of current track": stop here instead of advancing.
+          if (useSleepTimer.getState().consumeEndOfTrack()) {
+            engine.seek(0)
+            useProgress.getState().setTime(0)
+            set({ status: 'paused', loading: false })
+            return
+          }
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, true)
           if (p === null) {

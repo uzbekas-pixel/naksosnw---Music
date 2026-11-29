@@ -1,10 +1,35 @@
 import { engine } from '@/audio/engine'
+import { activateAudioGraph } from '@/audio/graph'
+import { initCrossfade } from '@/audio/crossfade'
+import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
 import { engineHandlers, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
-import { trackMeta } from '@/store/library'
+import { trackMeta, useLibrary } from '@/store/library'
+import type { QueueContext, Track } from '@/data/types'
 
 let initialised = false
+
+/**
+ * Lock-screen metadata: the track's album art, labelled with the album title — or, for a
+ * playlist queue, the playlist's name (user content, so it is never translated).
+ */
+function metadataFor(track: Track, context: QueueContext | null) {
+  const base = trackMeta(track)
+  const library = useLibrary.getState()
+  let album = base.album
+  let artwork = base.artwork
+  if (context?.type === 'album') {
+    const entry = library.albumsById[context.id]
+    album = entry?.title ?? album
+    artwork = artwork ?? entry?.artwork
+  } else if (context?.type === 'playlist') {
+    const entry = library.playlistsById[context.id]
+    album = entry?.name ?? album
+    artwork = artwork ?? entry?.artwork
+  }
+  return { album, artwork }
+}
 
 /** Call exactly once, before React renders. Safe against double invocation. */
 export function initAudio() {
@@ -43,10 +68,16 @@ export function initAudio() {
     seekTo: (s) => usePlayer.getState().seek(s),
   })
 
-  // 5. Store -> Media Session (metadata on track change, state on status change).
+  // 5. Build the shared Web Audio graph (equalizer + sleep-timer fade) from the first real play,
+  //    which is also a user gesture the AudioContext can resume from.
+  engine.on('play', () => void activateAudioGraph())
+
+  // 6. Store -> Media Session (metadata on track change, state on status change).
   usePlayer.subscribe((state, prev) => {
-    if (state.current !== prev.current) {
-      setMetadata(state.current, state.current ? trackMeta(state.current) : undefined)
+    const trackChanged = state.current !== prev.current
+    const contextChanged = state.current !== null && state.context !== prev.context
+    if (trackChanged || contextChanged) {
+      setMetadata(state.current, state.current ? metadataFor(state.current, state.context) : undefined)
     }
     if (state.status !== prev.status) setPlaybackState(state.status)
   })
@@ -54,7 +85,7 @@ export function initAudio() {
   const positionEvents = ['loadedmetadata', 'durationchange', 'play', 'pause', 'seeked', 'ratechange'] as const
   for (const e of positionEvents) engine.on(e, () => updatePositionState(engine.el))
 
-  // 6. Returning from background: timers may have been throttled, so re-sync from the element.
+  // 7. Returning from background: timers may have been throttled, so re-sync from the element.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
     progress.setTime(engine.currentTime)
@@ -64,4 +95,10 @@ export function initAudio() {
       usePlayer.setState({ status: engine.paused ? 'paused' : 'playing' })
     }
   })
+
+  // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.
+  initCrossfade()
+
+  // 9. Local listening metrics for "Monolith Wrapped".
+  startStatsTracking()
 }

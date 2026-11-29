@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { BackIcon, CheckIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, CheckIcon, PlusIcon, StatsIcon, TrashIcon } from '@/components/icons-extra'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
-import { ACCENTS, THEMES, useSettings, type AudioQuality, type Language, type ThemeKey } from '@/store/settings'
+import { ACCENTS, THEMES, useSettings, type Language, type ThemeKey } from '@/store/settings'
 
 const APP_VERSION = 'Monolith v1.0'
 
@@ -77,16 +77,53 @@ function Segmented<T extends string>({
   )
 }
 
+/** Rainbow swatch at the end of the palette: opens the native picker and promotes any hex to the accent. */
+function AccentPicker() {
+  const t = useT()
+  const accent = useSettings((s) => s.accent)
+  const setAccent = useSettings((s) => s.setAccent)
+  const custom = !ACCENTS.some((option) => option.value === accent)
+  const label = t('settings.accentCustom')
+
+  return (
+    <label
+      title={label}
+      className={`relative grid h-7 w-7 cursor-pointer place-items-center rounded-full ring-offset-2 ring-offset-raised transition-shadow has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
+        custom ? 'ring-2 ring-fg' : 'ring-1 ring-white/15 hover:ring-white/40'
+      }`}
+      style={custom ? { background: accent } : undefined}
+    >
+      {!custom && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 rounded-full"
+          style={{ backgroundImage: 'conic-gradient(from 140deg, #ff5f6d, #ffc371, #7ef29d, #4facfe, #c471ed, #ff5f6d)' }}
+        />
+      )}
+      {custom ? (
+        <CheckIcon size={14} className="pointer-events-none relative text-black/70" />
+      ) : (
+        <PlusIcon size={13} className="pointer-events-none relative text-black/70" />
+      )}
+      <input
+        type="color"
+        value={accent.toLowerCase()}
+        aria-label={label}
+        onChange={(event) => setAccent(event.target.value.toUpperCase())}
+        className="absolute inset-0 h-full w-full cursor-pointer rounded-full opacity-0"
+      />
+    </label>
+  )
+}
+
 export function SettingsView() {
   const t = useT()
   const theme = useSettings((s) => s.theme)
   const accent = useSettings((s) => s.accent)
-  const quality = useSettings((s) => s.quality)
   const crossfade = useSettings((s) => s.crossfade)
   const language = useSettings((s) => s.language)
   const setTheme = useSettings((s) => s.setTheme)
   const setAccent = useSettings((s) => s.setAccent)
-  const setQuality = useSettings((s) => s.setQuality)
   const setCrossfade = useSettings((s) => s.setCrossfade)
   const setLanguage = useSettings((s) => s.setLanguage)
 
@@ -144,12 +181,13 @@ export function SettingsView() {
           <div className="flex items-center gap-2">
             {ACCENTS.map((option) => {
               const active = option.value === accent
+              const label = t(option.labelKey)
               return (
                 <button
                   key={option.value}
                   type="button"
-                  aria-label={option.label}
-                  title={option.label}
+                  aria-label={label}
+                  title={label}
                   aria-pressed={active}
                   onClick={() => setAccent(option.value)}
                   style={{ background: option.value }}
@@ -161,22 +199,12 @@ export function SettingsView() {
                 </button>
               )
             })}
+            <AccentPicker />
           </div>
         </Row>
       </Section>
 
       <Section title={t('settings.playback')}>
-        <Row label={t('settings.quality')} hint={t('settings.qualityHint')}>
-          <Segmented<AudioQuality>
-            value={quality}
-            onChange={setQuality}
-            options={[
-              { label: t('quality.normal'), value: 'normal' },
-              { label: t('quality.high'), value: 'high' },
-              { label: t('quality.lossless'), value: 'lossless' },
-            ]}
-          />
-        </Row>
         <Row label={t('settings.crossfade')} hint={t('settings.crossfadeHint')}>
           <div className="flex items-center gap-3">
             <input
@@ -193,6 +221,18 @@ export function SettingsView() {
               {crossfade === 0 ? t('common.off') : `${crossfade}s`}
             </span>
           </div>
+        </Row>
+      </Section>
+
+      <Section title={t('stats.title')}>
+        <Row label={t('stats.open')} hint={t('stats.hint')}>
+          <Link
+            to="/stats"
+            className="hairline inline-flex h-9 items-center gap-2 rounded-sm px-3 text-xs text-fg transition-colors hover:bg-raised-2"
+          >
+            <StatsIcon size={14} />
+            {t('stats.open')}
+          </Link>
         </Row>
       </Section>
 
