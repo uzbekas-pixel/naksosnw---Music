@@ -15,6 +15,7 @@ import {
   type SmartPlaylistId,
 } from '@/lib/smartPlaylists'
 import { useLibrary } from '@/store/library'
+import { useSettings } from '@/store/settings'
 import type { QueueContext } from '@/data/types'
 
 /** Detail page for an auto-generated playlist. Its contents come straight from habits + likes. */
@@ -25,6 +26,7 @@ export function SmartPlaylistView() {
   const valid = isSmartPlaylistId(id)
   const smartId: SmartPlaylistId = valid ? id : 'top'
   const tracks = useSmartPlaylist(smartId)
+  const accent = useSettings((s) => s.accent)
   const context = useMemo<QueueContext>(() => ({ type: 'smart', id: smartId }), [smartId])
 
   if (!valid) {
@@ -47,7 +49,12 @@ export function SmartPlaylistView() {
 
       <div className="mt-5 flex flex-col gap-6 sm:flex-row sm:items-end">
         <div className="h-44 w-44 shrink-0 sm:h-52 sm:w-52">
-          <PlaylistCover trackIds={tracks.map((track) => track.id)} name={`smart:${smartId}`} className="h-full w-full" />
+          <PlaylistCover
+            trackIds={tracks.map((track) => track.id)}
+            name={`smart:${smartId}`}
+            accent={accent}
+            className="h-full w-full"
+          />
         </div>
         <div className="min-w-0">
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-accent">{t('smart.auto')}</p>

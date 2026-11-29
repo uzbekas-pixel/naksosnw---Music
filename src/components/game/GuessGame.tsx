@@ -130,10 +130,15 @@ export function GuessGame() {
   const [target, setTarget] = useState<Track | null>(null)
   const [options, setOptions] = useState<Track[]>([])
   const [picked, setPicked] = useState<string | null>(null)
+  // Locked in the moment a guess is made, so a later round change can never re-derive the
+  // feedback from the next target (which briefly showed the wrong message in red).
+  const [result, setResult] = useState<{ correct: boolean; name: string } | null>(null)
   const [ringToken, setRingToken] = useState(0)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const snippetTimer = useRef(0)
+  // Bumped by every `stopSnippet`, so an in-flight snippet can never resume once cancelled.
+  const playSeq = useRef(0)
   const wasOpen = useRef(false)
   // Refs mirror the latest state so handlers/effects never read stale closures.
   const targetRef = useRef<Track | null>(null)
@@ -148,6 +153,9 @@ export function GuessGame() {
 
   // Stop the snippet and, optionally, release the source entirely.
   const stopSnippet = useCallback((release = false) => {
+    // Cancel any in-flight playSnippet: its awaits re-check this token and bail, so a snippet
+    // that was stopped mid-load can never resume and bleed into the next round.
+    playSeq.current += 1
     const el = audioRef.current
     if (el) {
       el.pause()
@@ -166,13 +174,19 @@ export function GuessGame() {
     const el = audioRef.current
     if (!el) return
     stopSnippet()
+    // Captured after the reset above: if anything stops the snippet again (a guess, a new round,
+    // closing the sheet) this token goes stale and the awaits below bail instead of resuming.
+    const seq = playSeq.current
     el.src = track.src
     el.load()
-    if (!(await waitForMetadata(el))) return
+    if (!(await waitForMetadata(el)) || seq !== playSeq.current) return
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (track.duration ?? 0)
     try { el.currentTime = snippetStart(duration) } catch { /* not seekable yet */ }
+    if (seq !== playSeq.current) return
     setRingToken((n) => n + 1)
     try { await el.play() } catch { /* autoplay policy or decode error */ }
+    // Arm the auto-stop only while this snippet is still the live one.
+    if (seq !== playSeq.current) return
     snippetTimer.current = window.setTimeout(() => stopSnippet(), SNIPPET_MS)
   }, [stopSnippet])
 
@@ -183,6 +197,9 @@ export function GuessGame() {
     setTarget(next.target)
     setOptions(next.options)
     setPicked(null)
+    // `result` is deliberately NOT reset here: it stays on the previous round's locked-in outcome
+    // so the feedback paragraph keeps its original text/colour while it fades out. Nulling it would
+    // swap the copy to the "wrong" branch mid-fade, which is exactly the red flash we are fixing.
     setPhase('playing')
     void playSnippet(next.target)
   }, [playSnippet])
@@ -192,6 +209,8 @@ export function GuessGame() {
     setScore(0)
     setStreak(0)
     setBestStreak(0)
+    // A brand-new session starts with no feedback at all (never visible here, so it cannot flash).
+    setResult(null)
     startRound()
   }, [startRound])
 
@@ -249,6 +268,9 @@ export function GuessGame() {
     if (phase !== 'playing' || !target) return
     const correct = id === target.id
     setPicked(id)
+    // Lock the outcome to the track that was on screen when the guess was made, so the feedback
+    // can never be re-derived from the incoming next-round target.
+    setResult({ correct, name: target.title })
     setPhase('revealed')
     stopSnippet()
     if (correct) {
@@ -421,12 +443,12 @@ export function GuessGame() {
             {/* Feedback */}
             <p
               className={`mt-2 h-5 text-center text-sm transition-opacity duration-200 ${
-                revealed ? 'opacity-100' : 'opacity-0'
-              } ${picked === target?.id ? 'text-green-400' : 'text-red-400'}`}
+                revealed && result ? 'opacity-100' : 'opacity-0'
+              } ${result?.correct ? 'text-green-400' : 'text-red-400'}`}
             >
-              {picked === target?.id
+              {result?.correct
                 ? t('game.correct')
-                : t('game.wrong', { name: target?.title ?? '' })}
+                : t('game.wrong', { name: result?.name ?? '' })}
             </p>
           </>
         )}

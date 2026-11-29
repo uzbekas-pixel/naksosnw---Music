@@ -5,15 +5,19 @@ type Rng = () => number
 interface Palette { bg: string; fg: string; accent: string }
 type Pattern = (rng: Rng, p: Palette) => ReactNode[]
 
-/** Generated covers stay strictly within the blue / white / dark monochrome palette. */
-const BLUE = '#3B82F6'
+/** Fallback tint for the generated covers; callers can override it (see the `accent` prop). */
+const DEFAULT_ACCENT = '#3B82F6'
 
-const PALETTES: readonly Palette[] = [
-  { bg: '#18181B', fg: '#F4F4F5', accent: BLUE },
-  { bg: '#F4F4F5', fg: '#0E0E10', accent: BLUE },
-  { bg: BLUE, fg: '#0E0E10', accent: '#F4F4F5' },
-  { bg: '#0E0E10', fg: '#A1A1AA', accent: BLUE },
-  { bg: '#26262B', fg: '#F4F4F5', accent: '#A1A1AA' },
+/**
+ * Palettes stay strictly within the blue / white / dark monochrome family. Each is a function of
+ * the accent, so a cover can be tinted with the active theme accent instead of the built-in blue.
+ */
+const PALETTES: readonly ((accent: string) => Palette)[] = [
+  (accent) => ({ bg: '#18181B', fg: '#F4F4F5', accent }),
+  (accent) => ({ bg: '#F4F4F5', fg: '#0E0E10', accent }),
+  (accent) => ({ bg: accent, fg: '#0E0E10', accent: '#F4F4F5' }),
+  (accent) => ({ bg: '#0E0E10', fg: '#A1A1AA', accent }),
+  () => ({ bg: '#26262B', fg: '#F4F4F5', accent: '#A1A1AA' }),
 ]
 
 // FNV-1a string hash -> mulberry32 PRNG: same seed, same artwork, forever.
@@ -158,13 +162,22 @@ const dial: Pattern = (rng, p) => {
 
 const PATTERNS: readonly Pattern[] = [dots, rings, wave, tiles, stripes, dial]
 
-export function CoverArt({ seed, className = '' }: { seed: string; className?: string }) {
+export function CoverArt({
+  seed,
+  accent = DEFAULT_ACCENT,
+  className = '',
+}: {
+  seed: string
+  /** Accent tint for the generated artwork; defaults to the built-in blue. */
+  accent?: string
+  className?: string
+}) {
   const art = useMemo(() => {
     const rng = mulberry32(hash(seed || 'monolith'))
-    const palette = pick(rng, PALETTES)
+    const palette = pick(rng, PALETTES)(accent)
     const pattern = pick(rng, PATTERNS)
     return { palette, nodes: pattern(rng, palette) }
-  }, [seed])
+  }, [seed, accent])
 
   return (
     <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className={`block ${className}`}>

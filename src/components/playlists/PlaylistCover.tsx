@@ -7,11 +7,13 @@ interface Props {
   name: string
   /** User-chosen cover (data URL). Takes priority over the derived track artwork. */
   artwork?: string
+  /** Accent tint for the generative fallback cover; defaults to the built-in blue. */
+  accent?: string
   className?: string
 }
 
 /** A custom cover if set, else the first available track/album artwork, else a generative cover. */
-export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props) {
+export function PlaylistCover({ trackIds, name, artwork, accent, className = '' }: Props) {
   const trackArt = useLibrary((s) => {
     for (const id of trackIds) {
       const track = s.tracksById[id]
@@ -29,7 +31,7 @@ export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props
       {showImage ? (
         <img src={src} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setFailedSrc(src ?? null)} />
       ) : (
-        <CoverArt seed={`playlist:${name}`} className="h-full w-full" />
+        <CoverArt seed={`playlist:${name}`} accent={accent} className="h-full w-full" />
       )}
     </div>
   )
