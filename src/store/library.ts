@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
+import { DEMO_TRACKS } from '@/data/demoTracks'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
 const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL ?? '/library.json'
@@ -57,7 +58,10 @@ function parseLibrary(raw: unknown): Library {
 
 // [6] One place that merges imported + library.json tracks and rebuilds the lookup tables.
 function derive(local: Track[], remote: Track[], albumsById: Record<string, Album>) {
-  const tracks = [...local, ...remote.map(applyOverride)]
+  // Nothing imported and nothing from library.json: fall back to the built-in demo tracks so
+  // the library — and the home hero card with it — is never empty on a fresh install.
+  const source = local.length === 0 && remote.length === 0 ? DEMO_TRACKS : remote
+  const tracks = [...local, ...source.map(applyOverride)]
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
