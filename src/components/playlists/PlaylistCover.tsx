@@ -1,19 +1,18 @@
 import { useState } from 'react'
 import { CoverArt } from '@/components/ui/CoverArt'
 import { useLibrary } from '@/store/library'
+import { useSettings } from '@/store/settings'
 
 interface Props {
   trackIds: string[]
   name: string
   /** User-chosen cover (data URL). Takes priority over the derived track artwork. */
   artwork?: string
-  /** Accent tint for the generative fallback cover; defaults to the built-in blue. */
-  accent?: string
   className?: string
 }
 
 /** A custom cover if set, else the first available track/album artwork, else a generative cover. */
-export function PlaylistCover({ trackIds, name, artwork, accent, className = '' }: Props) {
+export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props) {
   const trackArt = useLibrary((s) => {
     for (const id of trackIds) {
       const track = s.tracksById[id]
@@ -25,6 +24,9 @@ export function PlaylistCover({ trackIds, name, artwork, accent, className = '' 
   const src = artwork || trackArt
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const showImage = Boolean(src) && failedSrc !== src
+  // Live accent, read here so every playlist cover (user and auto-generated) re-tints itself the
+  // moment the user picks a new colour in Settings — no hardcoded blue anywhere in the fallback.
+  const accent = useSettings((s) => s.accent)
 
   return (
     <div className={`hairline relative overflow-hidden rounded-sm bg-raised ${className}`}>
