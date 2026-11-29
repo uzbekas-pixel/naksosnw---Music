@@ -51,9 +51,14 @@ export function Onboarding() {
   // Glue the spotlight to the "+" button, following resizes and any scrolling.
   useEffect(() => {
     if (step !== 'guide') return
-    const target = document.querySelector(TARGET)
+    const target = document.querySelector<HTMLElement>(TARGET)
     const spot = spotRef.current
     if (!target || !spot) return
+
+    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable.
+    target.style.position = 'relative'
+    target.style.zIndex = '90'
+
     const place = () => {
       const box = target.getBoundingClientRect()
       const pad = 6
@@ -68,6 +73,8 @@ export function Onboarding() {
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
+      target.style.position = ''
+      target.style.zIndex = ''
     }
   }, [step])
 

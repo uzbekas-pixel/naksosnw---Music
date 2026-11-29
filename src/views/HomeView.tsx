@@ -50,6 +50,7 @@ function SmartWaveCard() {
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
   const tracks = useLibrary((s) => s.tracks)
+  const openNowPlaying = useUi((s) => s.openNowPlaying)
 
   const playing = status === 'playing'
   const startWave = () => {
@@ -72,13 +73,19 @@ function SmartWaveCard() {
 
       {current ? (
         <>
-          <div className="mt-4 flex items-center gap-4">
+          {/* Cover, title and artist are one target: tapping any of them expands the full player. */}
+          <button
+            type="button"
+            onClick={openNowPlaying}
+            aria-label={t('player.openNowPlaying')}
+            className="mt-4 flex w-full cursor-pointer items-center gap-4 text-left"
+          >
             <Artwork track={current} className="h-20 w-20 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <h2 className="truncate text-lg font-semibold text-fg">{current.title}</h2>
-              <p className="truncate text-sm text-dim">{current.artist}</p>
-            </div>
-          </div>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-lg font-semibold text-fg">{current.title}</span>
+              <span className="block truncate text-sm text-dim">{current.artist}</span>
+            </span>
+          </button>
           <div className="mt-4">
             <ProgressBar />
           </div>

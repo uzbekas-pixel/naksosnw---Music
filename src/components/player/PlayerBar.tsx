@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
+import { useUi } from '@/store/ui'
 import type { Track } from '@/data/types'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
@@ -28,13 +29,14 @@ function TrackText({ track }: { track: Track }) {
 export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
-  const [open, setOpen] = useState(false)
+  const open = useUi((s) => s.nowPlayingOpen)
+  const openNowPlaying = useUi((s) => s.openNowPlaying)
   const [queueOpen, setQueueOpen] = useState(false)
   const [eqOpen, setEqOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
   const [sleepOpen, setSleepOpen] = useState(false)
   const close = useCallback(() => {
-    setOpen(false)
+    useUi.getState().closeNowPlaying()
     setQueueOpen(false)
     setEqOpen(false)
     setQualityOpen(false)
@@ -75,7 +77,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
               type="button"
               onClick={() => {
                 if (swipe.takeSwipe()) return // a swipe already changed the track
-                setOpen(true)
+                openNowPlaying()
               }}
               aria-label={t('player.openNowPlaying')}
               className="flex min-w-0 flex-1 items-center gap-3 text-left"
@@ -93,7 +95,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setOpen(true)}
+              onClick={openNowPlaying}
               aria-label={t('player.openNowPlaying')}
               className="flex min-w-0 items-center gap-3 text-left"
             >

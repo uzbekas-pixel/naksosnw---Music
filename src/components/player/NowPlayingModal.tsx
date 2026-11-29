@@ -117,7 +117,7 @@ export function NowPlayingModal({
       <div
         onTouchStart={sheetSwipe.onTouchStart}
         onTouchEnd={sheetSwipe.onTouchEnd}
-        className={`absolute inset-y-0 right-0 flex w-full touch-pan-y flex-col overflow-x-hidden bg-base transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`absolute inset-x-0 top-0 flex h-[100dvh] w-full touch-pan-y flex-col overflow-x-hidden bg-base transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
@@ -140,20 +140,21 @@ export function NowPlayingModal({
           </div>
         </div>
 
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6">
-          {/* Hero: fills the viewport on phones so the tools start just below the fold. */}
-          <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col gap-6 py-4 md:min-h-0 md:flex-row md:items-center md:gap-14 md:py-10">
+        <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6">
+          {/* Hero: on phones the cover is capped against the viewport height and the gaps are
+              tightened, so the tool row below still lands above the fold. */}
+          <div className="mx-auto flex w-full max-w-4xl shrink-0 flex-col gap-4 py-2 md:flex-row md:items-center md:gap-14 md:py-10">
             <div
               onTouchStart={coverSwipe.onTouchStart}
               onTouchEnd={coverSwipe.onTouchEnd}
-              className="relative mx-auto aspect-square w-full max-w-sm shrink-0 touch-pan-y md:mx-0 md:w-[min(24rem,40vw)]"
+              className="relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:w-[min(24rem,40vw)] md:max-w-none"
             >
               <div className="absolute inset-0">
                 <Artwork track={current} className="h-full w-full" />
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-1 flex-col gap-5">
+            <div className="flex min-w-0 flex-1 flex-col gap-4 md:gap-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
@@ -170,9 +171,9 @@ export function NowPlayingModal({
             </div>
           </div>
 
-          {/* Audio tools: tucked below the fold, revealed by scrolling the sheet. The generous
-              bottom padding keeps them clear of the home indicator / gesture bar on phones. */}
-          <div className="mx-auto w-full max-w-4xl pb-[max(2rem,env(safe-area-inset-bottom))]">
+          {/* Audio tools: pinned to the bottom of the sheet when there is room, with enough
+              padding to clear the home indicator / gesture bar on phones. */}
+          <div className="mx-auto mt-auto w-full max-w-4xl pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:mt-0">
             <PlayerToolRow onOpenEq={onOpenEq} onOpenQuality={onOpenQuality} onOpenSleep={onOpenSleep} />
           </div>
         </div>
