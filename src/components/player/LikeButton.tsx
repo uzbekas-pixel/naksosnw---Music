@@ -1,5 +1,6 @@
 import { HeartIcon } from '../icons'
 import { IconButton } from '../ui/IconButton'
+import { useT } from '@/lib/i18n'
 import { useIsLiked, useLikes } from '@/store/likes'
 
 interface LikeButtonProps {
@@ -10,13 +11,14 @@ interface LikeButtonProps {
 }
 
 export function LikeButton({ trackId, size = 'md', revealOnHover = false }: LikeButtonProps) {
+  const t = useT()
   const liked = useIsLiked(trackId)
   const toggle = useLikes((s) => s.toggle)
 
   return (
     <IconButton
       size={size}
-      label={liked ? 'Remove from liked' : 'Add to liked'}
+      label={liked ? t('action.unlike') : t('action.like')}
       aria-pressed={liked}
       tone={liked ? 'accent' : 'default'}
       className={

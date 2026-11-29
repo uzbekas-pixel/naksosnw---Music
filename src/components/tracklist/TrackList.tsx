@@ -9,9 +9,11 @@ interface TrackListProps {
   context: QueueContext
   /** [5] set for user playlists: enables "Remove from this playlist" in the row menu */
   playlistId?: string
+  /** Set for user playlists: shows a per-row remove button. Keep it referentially stable. */
+  onRemoveTrack?: (trackId: string) => void
 }
 
-export function TrackList({ tracks, context, playlistId }: TrackListProps) {
+export function TrackList({ tracks, context, playlistId, onRemoveTrack }: TrackListProps) {
   const currentId = usePlayer((s) => s.current?.id ?? null)
 
   const handlePlay = useCallback(
@@ -36,6 +38,7 @@ export function TrackList({ tracks, context, playlistId }: TrackListProps) {
             isCurrent={isCurrent}
             onPlay={handlePlay}
             playlistId={playlistId}
+            onRemove={onRemoveTrack}
           />
         )
       })}

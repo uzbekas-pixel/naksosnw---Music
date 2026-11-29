@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { PlusIcon } from '@/components/icons-extra'
+import { useT } from '@/lib/i18n'
 import { FILE_ACCEPT } from '@/services/audioMeta'
 import { useLocalTracks } from '@/store/localTracks'
 
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export function AddTracksButton({ variant = 'compact' }: Props) {
+  const t = useT()
   const inputRef = useRef<HTMLInputElement>(null)
   const supported = useLocalTracks((s) => s.supported)
   const busy = useLocalTracks((s) => s.importing !== null)
@@ -35,13 +37,13 @@ export function AddTracksButton({ variant = 'compact' }: Props) {
       />
       <button
         type="button"
-        aria-label="Add tracks"
+        aria-label={t('action.addTracks')}
         disabled={busy}
         onClick={() => inputRef.current?.click()}
         className={`inline-flex items-center rounded-sm transition-colors disabled:opacity-40 ${style}`}
       >
         <PlusIcon size={14} />
-        <span className={variant === 'compact' ? 'hidden sm:inline' : ''}>Add tracks</span>
+        <span className={variant === 'compact' ? 'hidden sm:inline' : ''}>{t('action.addTracks')}</span>
       </button>
     </>
   )

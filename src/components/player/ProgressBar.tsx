@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Slider } from '@/components/ui/Slider'
 import { formatTime } from '@/lib/format'
+import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 
 export function ProgressBar({ showTimes = true }: { showTimes?: boolean }) {
+  const t = useT()
   const currentTime = useProgress((s) => s.currentTime)
   const duration = useProgress((s) => s.duration)
   const bufferedEnd = useProgress((s) => s.bufferedEnd)
@@ -22,12 +24,12 @@ export function ProgressBar({ showTimes = true }: { showTimes?: boolean }) {
       )}
       <Slider
         className="flex-1"
-        label="Seek"
+        label={t('action.seek')}
         disabled={!ready}
         value={ready ? currentTime / duration : 0}
         buffered={ready ? bufferedEnd / duration : 0}
         step={ready ? 5 / duration : 0.05}
-        valueText={`${formatTime(shownTime)} of ${formatTime(duration)}`}
+        valueText={t('progress.of', { current: formatTime(shownTime), total: formatTime(duration) })}
         onScrub={setPreview}
         onCommit={(v) => seek(v * duration)}
       />

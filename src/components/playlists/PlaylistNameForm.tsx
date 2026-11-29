@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { useT } from '@/lib/i18n'
 
 interface Props {
   initial?: string
@@ -11,7 +12,8 @@ interface Props {
   onCancel: () => void
 }
 
-export function PlaylistNameForm({ initial = '', submitLabel, placeholder = 'Playlist name', stacked = false, onSubmit, onCancel }: Props) {
+export function PlaylistNameForm({ initial = '', submitLabel, placeholder, stacked = false, onSubmit, onCancel }: Props) {
+  const t = useT()
   const [value, setValue] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
 
@@ -32,8 +34,8 @@ export function PlaylistNameForm({ initial = '', submitLabel, placeholder = 'Pla
         ref={ref}
         value={value}
         maxLength={60}
-        placeholder={placeholder}
-        aria-label="Playlist name"
+        placeholder={placeholder ?? t('playlist.namePlaceholder')}
+        aria-label={t('playlist.namePlaceholder')}
         autoComplete="off"
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
@@ -53,7 +55,7 @@ export function PlaylistNameForm({ initial = '', submitLabel, placeholder = 'Pla
           {submitLabel}
         </button>
         <button type="button" onClick={onCancel} className="h-9 px-2 text-sm text-dim hover:text-fg">
-          Cancel
+          {t('action.cancel')}
         </button>
       </div>
     </form>

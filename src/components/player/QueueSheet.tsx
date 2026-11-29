@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
+import { useT } from '@/lib/i18n'
 import { ChevronDownIcon, PauseIcon, PlayIcon, TrashIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { Artwork } from './Artwork'
@@ -12,6 +13,7 @@ interface QueueSheetProps {
 }
 
 export function QueueSheet({ open, onClose }: QueueSheetProps) {
+  const t = useT()
   const { queue, order, pos, current, playQueue, status } = usePlayer()
 
   const handleTrackClick = useCallback(
@@ -71,8 +73,8 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h2 className="text-sm font-medium uppercase tracking-wider text-fg">Queue</h2>
-          <IconButton label="Close queue" size="sm" onClick={onClose}>
+          <h2 className="text-sm font-medium uppercase tracking-wider text-fg">{t('queue.title')}</h2>
+          <IconButton label={t('queue.close')} size="sm" onClick={onClose}>
             <ChevronDownIcon size={20} />
           </IconButton>
         </div>
@@ -81,7 +83,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
         <div className="flex-1 overflow-y-auto">
           {queue.length === 0 ? (
             <div className="flex h-32 items-center justify-center text-sm text-dim">
-              Queue is empty
+              {t('queue.empty')}
             </div>
           ) : (
             <>
@@ -89,7 +91,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
               {nowPlaying && (
                 <div className="border-b border-line">
                   <div className="px-4 py-2 text-xs font-medium uppercase tracking-wider text-dim">
-                    Now Playing
+                    {t('queue.nowPlaying')}
                   </div>
                   <QueueTrackItem
                     track={nowPlaying}
@@ -105,14 +107,14 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                 <div>
                   <div className="flex items-center justify-between px-4 py-2">
                     <span className="text-xs font-medium uppercase tracking-wider text-dim">
-                      Up Next ({upcoming.length})
+                      {t('queue.upNext', { n: upcoming.length })}
                     </span>
                     <button
                       type="button"
                       onClick={handleClearUpcoming}
                       className="text-xs text-dim hover:text-accent transition-colors"
                     >
-                      Clear
+                      {t('action.clear')}
                     </button>
                   </div>
                   {upcoming.map((track, i) => {
@@ -131,7 +133,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
 
               {upcoming.length === 0 && nowPlaying && (
                 <div className="flex h-20 items-center justify-center text-sm text-dim">
-                  No upcoming tracks
+                  {t('queue.noUpcoming')}
                 </div>
               )}
             </>
@@ -151,6 +153,7 @@ interface QueueTrackItemProps {
 }
 
 function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: QueueTrackItemProps) {
+  const t = useT()
   return (
     <button
       type="button"
@@ -187,7 +190,7 @@ function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: Queu
       )}
       {onRemove && (
         <IconButton
-          label="Remove from queue"
+          label={t('queue.remove')}
           size="sm"
           className="opacity-0 group-hover:opacity-100 transition-opacity"
           onClick={onRemove}

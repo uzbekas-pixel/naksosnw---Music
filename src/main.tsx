@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import '@/styles/index.css'
 import { initAudio } from '@/audio/init'
 import { useLibrary } from '@/store/library'
+import '@/store/settings' // hydrate + apply the saved theme/accent before first paint
 import App from './App'
 
 // Audio layer first, completely outside React: nothing here can be

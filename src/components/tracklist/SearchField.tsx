@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { CloseIcon, SearchIcon } from '@/components/icons'
+import { useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 
 export function SearchField() {
+  const t = useT()
   const query = useLibrary((s) => s.query)
   const setQuery = useLibrary((s) => s.setQuery)
   const ref = useRef<HTMLInputElement>(null)
@@ -41,15 +43,15 @@ export function SearchField() {
             e.currentTarget.blur()
           }
         }}
-        placeholder="Search title or artist"
-        aria-label="Search tracks"
+        placeholder={t('search.placeholder')}
+        aria-label={t('search.aria')}
         // 16px on mobile prevents iOS from zooming the page on focus.
         className="h-10 w-full rounded-sm border border-line bg-raised pl-9 pr-9 text-[16px] text-fg placeholder:text-dim focus:border-line-strong md:text-sm"
       />
       {query && (
         <button
           type="button"
-          aria-label="Clear search"
+          aria-label={t('search.clear')}
           onClick={() => {
             setQuery('')
             ref.current?.focus()

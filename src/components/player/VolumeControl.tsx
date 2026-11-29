@@ -1,9 +1,11 @@
 import { VolumeIcon, VolumeMuteIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { Slider } from '@/components/ui/Slider'
+import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
 
 export function VolumeControl() {
+  const t = useT()
   const volume = usePlayer((s) => s.volume)
   const muted = usePlayer((s) => s.muted)
   const setVolume = usePlayer((s) => s.setVolume)
@@ -16,11 +18,11 @@ export function VolumeControl() {
 
   return (
     <div className="flex w-40 items-center gap-1">
-      <IconButton size="sm" label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute}>
+      <IconButton size="sm" label={muted ? t('action.unmute') : t('action.mute')} onClick={toggleMute}>
         {shown === 0 ? <VolumeMuteIcon size={18} /> : <VolumeIcon size={18} />}
       </IconButton>
       <Slider
-        label="Volume"
+        label={t('action.volume')}
         value={shown}
         valueText={`${Math.round(shown * 100)}%`}
         onScrub={apply}

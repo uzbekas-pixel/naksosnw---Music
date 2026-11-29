@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { CloseIcon } from '@/components/icons'
+import { useT } from '@/lib/i18n'
 import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
 
 export function ImportToast() {
+  const t = useT()
   const importing = useLocalTracks((s) => s.importing)
   const notice = useLocalTracks((s) => s.notice)
   const hasTrack = usePlayer((s) => s.current !== null)
@@ -26,7 +28,7 @@ export function ImportToast() {
         {importing ? (
           <>
             <p className="tnum font-mono text-[11px] uppercase tracking-[0.18em] text-accent">
-              Adding {Math.min(importing.done + 1, importing.total)} / {importing.total}
+              {t('import.adding', { done: Math.min(importing.done + 1, importing.total), total: importing.total })}
             </p>
             <p className="mt-1 truncate text-sm text-fg">{importing.current}</p>
             <div className="mt-3 h-[2px] bg-line">
@@ -44,7 +46,7 @@ export function ImportToast() {
               </div>
               <button
                 type="button"
-                aria-label="Dismiss"
+                aria-label={t('action.dismiss')}
                 onClick={() => useLocalTracks.getState().dismissNotice()}
                 className="grid h-6 w-6 shrink-0 place-items-center text-dim hover:text-fg"
               >

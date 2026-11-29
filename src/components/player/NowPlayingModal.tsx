@@ -2,6 +2,7 @@ import { useEffect, useRef, type ChangeEvent } from 'react'
 import { ChevronDownIcon, ListIcon } from '@/components/icons'
 import { CameraIcon } from '@/components/icons-extra'
 import { IconButton } from '../ui/IconButton'
+import { t as translate, useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
@@ -16,18 +17,18 @@ function contextLabel(
   albums: Record<string, Album>,
   playlists: Record<string, Playlist>,
 ): string {
-  if (!ctx) return 'Now playing'
+  if (!ctx) return translate('nowPlaying.none')
   switch (ctx.type) {
     case 'library':
-      return 'Playing from Library'
+      return translate('nowPlaying.library')
     case 'liked':
-      return 'Playing from Liked'
+      return translate('nowPlaying.liked')
     case 'search':
-      return `Playing from search "${ctx.query}"`
+      return translate('nowPlaying.search', { query: ctx.query })
     case 'album':
-      return `Playing from ${albums[ctx.id]?.title ?? 'album'}`
+      return translate('nowPlaying.album', { name: albums[ctx.id]?.title ?? translate('common.album') })
     case 'playlist':
-      return `Playing from ${playlists[ctx.id]?.name ?? 'playlist'}`
+      return translate('nowPlaying.playlist', { name: playlists[ctx.id]?.name ?? translate('common.playlist') })
   }
 }
 
@@ -40,6 +41,7 @@ export function NowPlayingModal({
   onClose: () => void
   onOpenQueue: () => void
 }) {
+  const t = useT()
   const current = usePlayer((s) => s.current)
   const context = usePlayer((s) => s.context)
   const albums = useLibrary((s) => s.albumsById)
@@ -67,7 +69,7 @@ export function NowPlayingModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Now playing"
+      aria-label={t('nowPlaying.title')}
       inert={!open}
       className={`fixed inset-0 z-50 ${open ? '' : 'pointer-events-none'}`}
     >
@@ -79,13 +81,13 @@ export function NowPlayingModal({
       >
         <div className="shrink-0 pt-[env(safe-area-inset-top)]">
           <div className="flex h-14 items-center justify-between px-4">
-            <IconButton label="Close" onClick={onClose}>
+            <IconButton label={t('action.close')} onClick={onClose}>
               <ChevronDownIcon size={24} />
             </IconButton>
             <p className="min-w-0 flex-1 truncate px-2 text-center font-mono text-[11px] uppercase tracking-[0.18em] text-dim">
               {contextLabel(context, albums, playlists)}
             </p>
-            <IconButton label="Open queue" onClick={onOpenQueue}>
+            <IconButton label={t('queue.open')} onClick={onOpenQueue}>
               <ListIcon size={24} />
             </IconButton>
           </div>
@@ -97,7 +99,7 @@ export function NowPlayingModal({
               <Artwork track={current} className="h-full w-full" />
               <button
                 type="button"
-                aria-label="Change cover"
+                aria-label={t('action.changeCover')}
                 onClick={() => coverInput.current?.click()}
                 className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >

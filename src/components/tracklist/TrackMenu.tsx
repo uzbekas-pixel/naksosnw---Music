@@ -4,6 +4,7 @@ import { HeartIcon } from '@/components/icons'
 import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, PencilIcon, PlusIcon, TrashIcon } from '@/components/icons-extra'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
+import { useT } from '@/lib/i18n'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useLocalTracks } from '@/store/localTracks'
@@ -22,6 +23,7 @@ interface Props {
 }
 
 export function TrackMenu({ track, playlistId }: Props) {
+  const t = useT()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('main')
   const [editing, setEditing] = useState(false)
@@ -89,7 +91,7 @@ export function TrackMenu({ track, playlistId }: Props) {
       <button
         ref={triggerRef}
         type="button"
-        aria-label="Track options"
+        aria-label={t('menu.trackOptions')}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(e) => {
@@ -110,14 +112,14 @@ export function TrackMenu({ track, playlistId }: Props) {
             <button
               type="button"
               tabIndex={-1}
-              aria-label="Close menu"
+              aria-label={t('menu.close')}
               onClick={close}
               className="absolute inset-0 bg-black/50 md:bg-transparent"
             />
             <div
               ref={panelRef}
               role="menu"
-              aria-label="Track options"
+              aria-label={t('menu.trackOptions')}
               style={
                 desktop
                   ? { top: pos?.top ?? 0, left: pos?.left ?? 0, width: MENU_WIDTH, visibility: pos ? 'visible' : 'hidden' }
@@ -135,11 +137,11 @@ export function TrackMenu({ track, playlistId }: Props) {
                     onClick={() => toggleLike(track.id)}
                   >
                     <HeartIcon size={16} className={liked ? 'text-accent' : 'text-dim'} filled={liked} />
-                    {liked ? 'Remove from Liked' : 'Add to Liked'}
+                    {liked ? t('action.unlike') : t('action.like')}
                   </button>
                   <button role="menuitem" type="button" className={ITEM} onClick={() => setView('add')}>
                     <ListPlusIcon size={16} className="text-dim" />
-                    Add to playlist
+                    {t('menu.addToPlaylist')}
                   </button>
                   <button
                     role="menuitem"
@@ -151,7 +153,7 @@ export function TrackMenu({ track, playlistId }: Props) {
                     }}
                   >
                     <PencilIcon size={16} className="text-dim" />
-                    Edit info / Cover
+                    {t('menu.editInfo')}
                   </button>
                   {track.local && (
   <button
@@ -160,13 +162,13 @@ export function TrackMenu({ track, playlistId }: Props) {
     className={ITEM}
     onClick={() => {
       close()
-      if (window.confirm(`Delete “${track.title}” from this device? The imported audio file will be removed.`)) {
+      if (window.confirm(t('menu.deleteConfirm', { title: track.title }))) {
         void useLocalTracks.getState().remove(track.id)
       }
     }}
   >
     <TrashIcon size={16} className="text-dim" />
-    Delete from this device
+    {t('menu.deleteLocal')}
   </button>
 )}
                   {playlistId && (
@@ -180,7 +182,7 @@ export function TrackMenu({ track, playlistId }: Props) {
                       }}
                     >
                       <TrashIcon size={16} className="text-dim" />
-                      Remove from this playlist
+                      {t('menu.removeFromPlaylist')}
                     </button>
                   )}
                 </>
@@ -191,15 +193,15 @@ export function TrackMenu({ track, playlistId }: Props) {
                   <div className="flex items-center gap-1 border-b border-line px-2 py-1">
                     <button
                       type="button"
-                      aria-label="Back"
+                      aria-label={t('action.back')}
                       onClick={() => setView('main')}
                       className="grid h-8 w-8 place-items-center text-dim hover:text-fg"
                     >
                       <BackIcon size={16} />
                     </button>
-                    <span className="text-sm text-fg">Add to playlist</span>
+                    <span className="text-sm text-fg">{t('menu.addToPlaylist')}</span>
                   </div>
-                  {playlists.length === 0 && <p className="px-4 py-3 text-sm text-dim">No playlists yet.</p>}
+                  {playlists.length === 0 && <p className="px-4 py-3 text-sm text-dim">{t('menu.noPlaylists')}</p>}
                   <ul>
                     {playlists.map((p) => {
                       const has = p.trackIds.includes(track.id)
@@ -229,7 +231,7 @@ export function TrackMenu({ track, playlistId }: Props) {
                   </ul>
                   <button role="menuitem" type="button" className={`${ITEM} border-t border-line`} onClick={() => setView('new')}>
                     <PlusIcon size={16} className="text-dim" />
-                    New playlist
+                    {t('playlist.new')}
                   </button>
                 </>
               )}
@@ -238,7 +240,7 @@ export function TrackMenu({ track, playlistId }: Props) {
                 <div className="p-3">
                   <PlaylistNameForm
                     stacked
-                    submitLabel="Create & add"
+                    submitLabel={t('menu.createAndAdd')}
                     onSubmit={(name) => {
                       useUserPlaylists.getState().create(name, [track.id])
                       close()

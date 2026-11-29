@@ -1,7 +1,9 @@
 import { memo } from 'react'
 import { PauseIcon, PlayIcon } from '@/components/icons'
+import { TrashIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { formatTime } from '@/lib/format'
+import { useT } from '@/lib/i18n'
 import { useTrackDuration } from '@/store/durations' // [5]
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
@@ -14,6 +16,8 @@ interface TrackRowProps {
   isCurrent: boolean
   onPlay: (index: number) => void
   playlistId?: string // [5]
+  /** When set, a per-row remove button is shown (used inside user playlists). */
+  onRemove?: (trackId: string) => void
 }
 
 function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean }) {
@@ -23,7 +27,8 @@ function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean 
   return <span className="tnum text-right font-mono text-xs text-dim">{seconds ? formatTime(seconds) : '–:––'}</span>
 }
 
-export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay, playlistId }: TrackRowProps) {
+export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay, playlistId, onRemove }: TrackRowProps) {
+  const t = useT()
   // Only the active row reacts to play/pause so the rest stay memo-stable.
   const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
 
@@ -40,10 +45,10 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
             onPlay(index)
           }
         }}
-        // [5] one extra 2rem column at the end for the ⋯ menu
-        className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_3rem_2rem] items-center gap-3 px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
-          isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
-        }`}
+        // [5] one extra 2rem column at the end for the ⋯ menu (and another when removable)
+        className={`group grid cursor-pointer items-center gap-3 px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
+          onRemove ? 'grid-cols-[2.5rem_minmax(0,1fr)_3rem_2rem_2rem]' : 'grid-cols-[2.5rem_minmax(0,1fr)_3rem_2rem]'
+        } ${isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''}`}
       >
         {/* Cover art doubles as the play/pause status indicator. */}
         <span className="relative h-10 w-10 shrink-0">
@@ -70,12 +75,25 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
           <span className="block truncate text-xs text-dim">
             {track.artist}
             {track.local && (
-              <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">local</span>
+              <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">{t('badge.local')}</span>
             )}
           </span>
         </span>
 
         <TrackDuration track={track} isCurrent={isCurrent} />
+        {onRemove && (
+          <button
+            type="button"
+            aria-label={t('menu.removeFromPlaylist')}
+            onClick={(e) => {
+              e.stopPropagation() // don't trigger the row's play action
+              onRemove(track.id)
+            }}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-sm text-dim transition-colors hover:text-accent"
+          >
+            <TrashIcon size={16} />
+          </button>
+        )}
         <TrackMenu track={track} playlistId={playlistId} />
       </div>
     </li>

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
 import { CameraIcon, ResetIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
+import { useT } from '@/lib/i18n'
 import type { Track } from '@/data/types'
 import { useLocalTracks } from '@/store/localTracks'
 
@@ -14,6 +15,7 @@ const LABEL = 'font-mono text-[11px] uppercase tracking-[0.18em] text-dim'
  * (via the cover badge) from the now-playing screen.
  */
 export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () => void }) {
+  const t = useT()
   const [title, setTitle] = useState(track.title)
   const [artist, setArtist] = useState(track.artist)
   const [file, setFile] = useState<File | null>(null)
@@ -77,16 +79,16 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Edit track info"
+      aria-label={t('editor.title')}
       className="fixed inset-0 z-[70] flex items-end justify-center md:items-center"
     >
-      <button type="button" tabIndex={-1} aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/60" />
+      <button type="button" tabIndex={-1} aria-label={t('action.close')} onClick={onClose} className="absolute inset-0 bg-black/60" />
       <div className="pb-safe relative max-h-[92dvh] w-full max-w-md animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
         <div className="flex items-center justify-between">
-          <h2 className={LABEL}>Edit info &amp; cover</h2>
+          <h2 className={LABEL}>{t('editor.heading')}</h2>
           <button
             type="button"
-            aria-label="Close"
+            aria-label={t('action.close')}
             onClick={onClose}
             className="grid h-8 w-8 place-items-center text-dim transition-colors hover:text-fg"
           >
@@ -116,7 +118,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50 p-3 text-center text-xs font-medium text-fg opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
           >
             <CameraIcon size={20} />
-            Click or drop an image
+            {t('editor.clickOrDrop')}
           </button>
         </div>
 
@@ -126,7 +128,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             onClick={() => inputRef.current?.click()}
             className="text-accent transition-opacity hover:opacity-80"
           >
-            Choose image…
+            {t('editor.chooseImage')}
           </button>
           <button
             type="button"
@@ -137,7 +139,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             className="flex items-center gap-1.5 text-dim transition-colors hover:text-fg"
           >
             <ResetIcon size={14} />
-            Reset to default cover
+            {t('editor.resetCover')}
           </button>
         </div>
 
@@ -155,21 +157,21 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
 
         <div className="mt-5 flex flex-col gap-4">
           <label className="flex flex-col gap-1.5">
-            <span className={LABEL}>Title</span>
+            <span className={LABEL}>{t('editor.titleLabel')}</span>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Track title"
+              placeholder={t('editor.titlePlaceholder')}
               className={FIELD}
               autoFocus
             />
           </label>
           <label className="flex flex-col gap-1.5">
-            <span className={LABEL}>Artist</span>
+            <span className={LABEL}>{t('editor.artistLabel')}</span>
             <input
               value={artist}
               onChange={(e) => setArtist(e.target.value)}
-              placeholder="Artist"
+              placeholder={t('editor.artistPlaceholder')}
               className={FIELD}
             />
           </label>
@@ -181,7 +183,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             onClick={onClose}
             className="rounded-sm px-4 py-2 text-sm text-dim transition-colors hover:text-fg"
           >
-            Cancel
+            {t('action.cancel')}
           </button>
           <button
             type="button"
@@ -189,7 +191,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
             disabled={saving}
             className="rounded-sm bg-accent px-4 py-2 text-sm font-medium text-[#0E0E10] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? t('action.saving') : t('action.save')}
           </button>
         </div>
       </div>

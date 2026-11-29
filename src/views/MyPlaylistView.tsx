@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { BackIcon, PencilIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, CameraIcon, PencilIcon, ResetIcon, TrashIcon } from '@/components/icons-extra'
 import { PlayIcon, ShuffleIcon } from '@/components/icons'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { EmptyState } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
+import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
+import { t as translate, tCount, useT } from '@/lib/i18n'
 import { useDurations } from '@/store/durations'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
@@ -14,13 +16,14 @@ import type { QueueContext, Track } from '@/data/types'
 
 function formatTotal(seconds: number): string {
   const minutes = Math.max(1, Math.round(seconds / 60))
-  if (minutes < 60) return `${minutes} min`
+  if (minutes < 60) return translate('duration.min', { n: minutes })
   const h = Math.floor(minutes / 60)
   const m = minutes % 60
-  return m ? `${h} hr ${m} min` : `${h} hr`
+  return m ? translate('duration.hrMin', { h, m }) : translate('duration.hr', { n: h })
 }
 
 export function MyPlaylistView() {
+  const t = useT()
   const { id = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const status = useLibrary((s) => s.status)
@@ -28,6 +31,11 @@ export function MyPlaylistView() {
   const playlist = useUserPlaylists((s) => s.playlists.find((p) => p.id === id))
   const measured = useDurations((s) => s.bySrc)
   const [renaming, setRenaming] = useState(false)
+  const coverInput = useRef<HTMLInputElement>(null)
+  const handleRemoveTrack = useCallback(
+    (trackId: string) => useUserPlaylists.getState().removeTrack(id, trackId),
+    [id],
+  )
 
   const tracks = useMemo(
     () => (playlist?.trackIds ?? []).map((tid) => tracksById[tid]).filter((t): t is Track => Boolean(t)),
@@ -47,8 +55,8 @@ export function MyPlaylistView() {
   if (!playlist) {
     return (
       <section className="pt-5">
-        <EmptyState title={status === 'ready' ? 'Playlist not found' : 'Loading…'} />
-        <Link to="/my-playlists" className="text-sm text-accent">Back to playlists</Link>
+        <EmptyState title={status === 'ready' ? t('playlist.notFound') : t('library.loading')} />
+        <Link to="/my-playlists" className="text-sm text-accent">{t('playlist.backToPlaylists')}</Link>
       </section>
     )
   }
@@ -58,7 +66,20 @@ export function MyPlaylistView() {
     usePlayer.getState().playQueue(tracks, 0, context)
   }
 
-  const meta = [`${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`, totalSeconds > 0 ? formatTotal(totalSeconds) : null]
+  const onPickCover = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null
+    e.target.value = '' // allow re-picking the same file
+    if (!file) return
+    const resized = await resizeCoverImage(file, 600)
+    if (!resized) return
+    try {
+      useUserPlaylists.getState().setArtwork(id, await blobToDataUrl(resized))
+    } catch (err) {
+      console.error('[playlist] could not save cover', err)
+    }
+  }
+
+  const meta = [tCount('count.track', tracks.length), totalSeconds > 0 ? formatTotal(totalSeconds) : null]
     .filter(Boolean)
     .join(' · ')
 
@@ -66,18 +87,39 @@ export function MyPlaylistView() {
     <section className="pt-5">
       <Link to="/my-playlists" className="inline-flex items-center gap-2 text-sm text-dim hover:text-fg">
         <BackIcon size={16} />
-        Playlists
+        {t('section.playlists')}
       </Link>
 
       <div className="mt-5 flex flex-col gap-6 sm:flex-row sm:items-end">
-        <PlaylistCover trackIds={playlist.trackIds} name={playlist.name} className="h-44 w-44 shrink-0 sm:h-52 sm:w-52" />
+        <div className="relative h-44 w-44 shrink-0 sm:h-52 sm:w-52">
+          <PlaylistCover trackIds={playlist.trackIds} name={playlist.name} artwork={playlist.artwork} className="h-full w-full" />
+          <button
+            type="button"
+            aria-label={t('action.changeCover')}
+            onClick={() => coverInput.current?.click()}
+            className="absolute left-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <CameraIcon size={16} />
+          </button>
+          {playlist.artwork && (
+            <button
+              type="button"
+              aria-label={t('editor.resetCover')}
+              onClick={() => useUserPlaylists.getState().setArtwork(playlist.id, undefined)}
+              className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-fg shadow-lg backdrop-blur-md transition-colors duration-200 ease-out hover:bg-black/75 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ResetIcon size={15} />
+            </button>
+          )}
+          <input ref={coverInput} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
+        </div>
         <div className="min-w-0">
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">Playlist</p>
+          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('playlist.typeLabel')}</p>
           {renaming ? (
             <div className="mt-2 max-w-sm">
               <PlaylistNameForm
                 initial={playlist.name}
-                submitLabel="Save"
+                submitLabel={t('action.save')}
                 onSubmit={(name) => {
                   useUserPlaylists.getState().rename(playlist.id, name)
                   setRenaming(false)
@@ -98,7 +140,7 @@ export function MyPlaylistView() {
               className="inline-flex h-10 items-center gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-[var(--color-base)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <PlayIcon size={16} />
-              Play
+              {t('action.play')}
             </button>
             <button
               type="button"
@@ -107,12 +149,12 @@ export function MyPlaylistView() {
               className="hairline inline-flex h-10 items-center gap-2 rounded-sm px-4 text-sm text-fg transition-colors hover:bg-raised-2 disabled:opacity-40"
             >
               <ShuffleIcon size={16} />
-              Shuffle
+              {t('action.shuffle')}
             </button>
             <button
               type="button"
-              aria-label="Rename playlist"
-              title="Rename"
+              aria-label={t('playlist.rename')}
+              title={t('playlist.renameShort')}
               onClick={() => setRenaming(true)}
               className="hairline grid h-10 w-10 place-items-center rounded-sm text-dim transition-colors hover:text-fg"
             >
@@ -120,10 +162,10 @@ export function MyPlaylistView() {
             </button>
             <button
               type="button"
-              aria-label="Delete playlist"
-              title="Delete"
+              aria-label={t('playlist.delete')}
+              title={t('playlist.deleteShort')}
               onClick={() => {
-                if (window.confirm(`Delete “${playlist.name}”? The tracks themselves stay in your library.`)) {
+                if (window.confirm(t('playlist.deleteConfirm', { name: playlist.name }))) {
                   useUserPlaylists.getState().remove(playlist.id)
                   navigate('/my-playlists', { replace: true })
                 }
@@ -138,9 +180,9 @@ export function MyPlaylistView() {
 
       <div className="mt-6">
         {tracks.length === 0 ? (
-          <EmptyState title="This playlist is empty" body="Open the ⋯ menu on any track and choose “Add to playlist”." />
+          <EmptyState title={t('playlist.empty.title')} body={t('playlist.empty.body')} />
         ) : (
-          <TrackList tracks={tracks} context={context} playlistId={playlist.id} />
+          <TrackList tracks={tracks} context={context} playlistId={playlist.id} onRemoveTrack={handleRemoveTrack} />
         )}
       </div>
     </section>

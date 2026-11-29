@@ -1,10 +1,12 @@
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, RepeatOneIcon, ShuffleIcon } from '@/components/icons'
 import { IconButton } from '../ui/IconButton'
 import { usePlayer } from '@/store/player'
+import { useT } from '@/lib/i18n'
 
 type Size = 'md' | 'lg'
 
 export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
+  const t = useT()
   const status = usePlayer((s) => s.status)
   const loading = usePlayer((s) => s.loading)
   const togglePlay = usePlayer((s) => s.togglePlay)
@@ -15,7 +17,7 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
     <button
       type="button"
       onClick={togglePlay}
-      aria-label={playing ? 'Pause' : 'Play'}
+      aria-label={playing ? t('action.pause') : t('action.play')}
       className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:bg-white active:scale-95 ${
         size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'
       }`}
@@ -28,6 +30,7 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
 }
 
 export function TransportControls({ size = 'md' }: { size?: Size }) {
+  const t = useT()
   const shuffle = usePlayer((s) => s.shuffle)
   const repeat = usePlayer((s) => s.repeat)
   const next = usePlayer((s) => s.next)
@@ -38,17 +41,17 @@ export function TransportControls({ size = 'md' }: { size?: Size }) {
 
   return (
     <div className={`flex items-center ${size === 'lg' ? 'gap-3' : 'gap-1'}`}>
-      <IconButton size={size} label="Shuffle" active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle}>
+      <IconButton size={size} label={t('action.shuffle')} active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle}>
         <ShuffleIcon size={px} />
       </IconButton>
-      <IconButton size={size} label="Previous" onClick={prev}>
+      <IconButton size={size} label={t('action.previous')} onClick={prev}>
         <PrevIcon size={px} />
       </IconButton>
       <PlayPauseButton size={size} />
-      <IconButton size={size} label="Next" onClick={next}>
+      <IconButton size={size} label={t('action.next')} onClick={next}>
         <NextIcon size={px} />
       </IconButton>
-      <IconButton size={size} label={`Repeat: ${repeat}`} active={repeat !== 'off'} onClick={cycleRepeat}>
+      <IconButton size={size} label={t('action.repeat', { mode: t(`repeat.${repeat}`) })} active={repeat !== 'off'} onClick={cycleRepeat}>
         {repeat === 'one' ? <RepeatOneIcon size={px} /> : <RepeatIcon size={px} />}
       </IconButton>
     </div>

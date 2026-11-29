@@ -1,3 +1,5 @@
+import { t } from '@/lib/i18n'
+
 export const FILE_ACCEPT = '.mp3,.m4a,.wav,.ogg,.aac,.flac,.opus,audio/*'
 
 const EXT_MIME: Record<string, string> = {
@@ -30,7 +32,7 @@ export function unsupportedReason(file: File): string | null {
   const ext = extensionOf(file.name)
   const canonical = EXT_MIME[ext] ?? mimeFor(file)
   if (probe.canPlayType(canonical) === '' && probe.canPlayType(mimeFor(file)) === '') {
-    return `This browser can't play .${ext || 'this'} files`
+    return t('meta.unsupported', { ext: ext || 'this' })
   }
   return null
 }
@@ -47,7 +49,7 @@ export function parseFileName(fileName: string): { title: string; artist: string
   base = base.replace(/\s+/g, ' ').trim()
   const match = base.match(/^(.+?)\s+[-–—]\s+(.+)$/) // "Artist - Title"
   if (match) return { artist: match[1].trim(), title: match[2].trim() }
-  return { title: base || fileName, artist: 'Unknown artist' }
+  return { title: base || fileName, artist: t('meta.unknownArtist') }
 }
 
 const usable = (value: string | undefined): value is string => Boolean(value && value.trim() && !JUNK.test(value))
@@ -107,6 +109,16 @@ export async function resizeCoverImage(source: Blob, max = 600, quality = 0.85):
 /** Embedded artwork is capped at 512px: enough for retina, small enough for IndexedDB. */
 function downscaleCover(data: Uint8Array, mime: string): Promise<Blob | undefined> {
   return resizeCoverImage(new Blob([data.slice()], { type: mime }), 512)
+}
+
+/** Read a Blob as a data URL — used to persist custom covers where object URLs won't survive. */
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'))
+    reader.readAsDataURL(blob)
+  })
 }
 
 export interface ExtractedMetadata {

@@ -14,6 +14,8 @@ interface UserPlaylistsState {
   remove: (id: string) => void
   addTrack: (id: string, trackId: string) => void
   removeTrack: (id: string, trackId: string) => void
+  /** Set a custom cover (data URL), or pass undefined to fall back to the derived cover. */
+  setArtwork: (id: string, artwork: string | undefined) => void
 }
 
 const STORAGE_KEY = 'monolith:playlists'
@@ -68,6 +70,11 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
           playlists: s.playlists.map((p) =>
             p.id !== id ? p : { ...p, trackIds: p.trackIds.filter((t) => t !== trackId), updatedAt: Date.now() },
           ),
+        })),
+
+      setArtwork: (id, artwork) =>
+        set((s) => ({
+          playlists: s.playlists.map((p) => (p.id === id ? { ...p, artwork, updatedAt: Date.now() } : p)),
         })),
     }),
     { name: STORAGE_KEY, version: 1 },

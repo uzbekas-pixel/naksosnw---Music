@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { extractMetadata, isAudioFile, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
+import { blobToDataUrl, extractMetadata, isAudioFile, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
+import { t, tCount } from '@/lib/i18n'
 import {
   deleteLocalTrack,
   getAllLocalTracks,
@@ -109,15 +110,6 @@ function syncPlayingTrack(track: Track) {
   })
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'))
-    reader.readAsDataURL(blob)
-  })
-}
-
 async function buildRecord(file: File): Promise<LocalTrackRecord> {
   const meta = await extractMetadata(file)
   const mime = mimeFor(file)
@@ -196,14 +188,14 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
     importFiles: async (files) => {
       if (!get().supported || files.length === 0) return
       if (get().importing) {
-        notify('warn', 'An import is already running')
+        notify('warn', t('import.alreadyRunning'))
         return
       }
 
       const skipped: { name: string; reason: string }[] = []
       const candidates: File[] = []
       for (const file of files) {
-        if (!isAudioFile(file)) skipped.push({ name: file.name, reason: 'Not an audio file' })
+        if (!isAudioFile(file)) skipped.push({ name: file.name, reason: t('import.notAudio') })
         else candidates.push(file)
       }
 
@@ -217,7 +209,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
         try {
           const duplicate = Array.from(records.values()).some((r) => r.fileName === file.name && r.size === file.size)
           if (duplicate) {
-            skipped.push({ name: file.name, reason: 'Already added' })
+            skipped.push({ name: file.name, reason: t('import.duplicate') })
             continue
           }
           const unsupported = unsupportedReason(file)
@@ -232,9 +224,9 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
           added++
         } catch (err) {
           const quota = err instanceof DOMException && err.name === 'QuotaExceededError'
-          skipped.push({ name: file.name, reason: quota ? 'Not enough storage space' : err instanceof Error ? err.message : 'Import failed' })
+          skipped.push({ name: file.name, reason: quota ? t('import.noSpace') : err instanceof Error ? err.message : t('import.failed') })
           if (quota) {
-            for (const rest of candidates.slice(i + 1)) skipped.push({ name: rest.name, reason: 'Not enough storage space' })
+            for (const rest of candidates.slice(i + 1)) skipped.push({ name: rest.name, reason: t('import.noSpace') })
             break
           }
         }
@@ -244,8 +236,8 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       const tone = added === 0 ? 'error' : skipped.length > 0 ? 'warn' : 'ok'
       const message =
         added > 0
-          ? `Added ${added} ${added === 1 ? 'track' : 'tracks'}${skipped.length ? ` · ${skipped.length} skipped` : ''}`
-          : 'Nothing was added'
+          ? `${tCount('import.added', added)}${skipped.length ? ` · ${t('import.skipped', { n: skipped.length })}` : ''}`
+          : t('import.nothingAdded')
       notify(tone, message, skipped.slice(0, 4).map((s) => `${s.name}: ${s.reason}`))
     },
 
@@ -257,7 +249,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
         await deleteLocalTrack(id)
       } catch (err) {
         console.error('[local] delete failed', err)
-        notify('error', 'Could not delete the track')
+        notify('error', t('import.deleteFailed'))
         return
       }
 
@@ -295,7 +287,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       } else if (requested) {
         const resized = await resizeCoverImage(requested, 600)
         if (!resized) {
-          notify('error', "That image couldn't be processed")
+          notify('error', t('import.imageFailed'))
           return
         }
         cover = resized
@@ -310,7 +302,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
           publish()
         } catch (err) {
           console.error('[local] could not save track info', err)
-          notify('error', 'Could not save changes')
+          notify('error', t('import.saveFailed'))
           return
         }
       } else {
@@ -323,7 +315,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
           setOverride(trackId, { title: title || null, artist: artist || null, cover: coverValue })
         } catch (err) {
           console.error('[local] could not save track info', err)
-          notify('error', 'Could not save changes')
+          notify('error', t('import.saveFailed'))
           return
         }
       }

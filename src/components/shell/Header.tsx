@@ -1,7 +1,8 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { CONTAINER } from './layout'
 import { AddTracksButton } from '@/components/import/AddTracksButton'
+import { tCount, useT } from '@/lib/i18n'
 
 // iOS-style segmented control: a dark pill wrapper with a raised highlight on the active tab.
 const seg = (isActive: boolean) =>
@@ -12,32 +13,42 @@ const seg = (isActive: boolean) =>
   }`
 
 export function Header() {
+  const t = useT()
   const total = useLibrary((s) => s.tracks.length)
+  const location = useLocation()
+  const navigate = useNavigate()
+  const onSettings = location.pathname === '/settings'
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
       <div className={CONTAINER}>
         <div className="flex h-12 items-center justify-between">
-          <h1 className="flex items-center gap-2 font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg">
+          <button
+            type="button"
+            onClick={() => navigate(onSettings ? '/' : '/settings')}
+            aria-label={onSettings ? t('settings.close') : t('settings.open')}
+            aria-current={onSettings ? 'page' : undefined}
+            className={`flex items-center gap-2 rounded-sm font-mono text-xs font-medium uppercase tracking-[0.22em] transition-opacity duration-200 hover:opacity-70 ${
+              onSettings ? 'text-accent' : 'text-fg'
+            }`}
+          >
             <span aria-hidden="true" className="h-2 w-2 bg-accent" />
             Monolith
-          </h1>
+          </button>
           <div className="flex items-center gap-3">
-            <p className="tnum font-mono text-xs text-dim">
-              {total} {total === 1 ? 'track' : 'tracks'}
-            </p>
+            <p className="tnum font-mono text-xs text-dim">{tCount('count.track', total)}</p>
             <AddTracksButton />
           </div>
         </div>
         <nav
-          aria-label="Primary"
+          aria-label={t('nav.primary')}
           className="mb-3 inline-flex w-fit items-center gap-1 rounded-full border border-line bg-raised p-1"
         >
           <NavLink to="/" end className={({ isActive }) => seg(isActive)}>
-            Library
+            {t('nav.library')}
           </NavLink>
           <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
-            Albums
+            {t('nav.albums')}
           </NavLink>
         </nav>
       </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ensureAnalyser, readLevels } from '@/audio/analyser'
+import { useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 
 const BAR_W = 2
@@ -14,10 +15,11 @@ interface Props {
 
 /** Thin amber bars. Real FFT data where safe, a CSS animation everywhere else. */
 export function Visualizer({ bars = 5, active = true }: Props) {
+  const t = useT()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const tracks = useLibrary((s) => s.tracks)
   const allSameOrigin = useMemo(
-    () => tracks.every((t) => new URL(t.src, location.href).origin === location.origin),
+    () => tracks.every((track) => new URL(track.src, location.href).origin === location.origin),
     [tracks],
   )
   const [real, setReal] = useState(false)
@@ -64,12 +66,12 @@ export function Visualizer({ bars = 5, active = true }: Props) {
   }, [real, active, bars, width])
 
   if (real) {
-    return <canvas ref={canvasRef} aria-label="Playing" style={{ width, height: HEIGHT }} />
+    return <canvas ref={canvasRef} aria-label={t('nowPlaying.playing')} style={{ width, height: HEIGHT }} />
   }
 
   // Fallback (mobile, cross-origin audio, or analyser unavailable): decorative CSS bars.
   return (
-    <span aria-label="Playing" className="flex items-end" style={{ height: HEIGHT, gap: GAP }}>
+    <span aria-label={t('nowPlaying.playing')} className="flex items-end" style={{ height: HEIGHT, gap: GAP }}>
       {Array.from({ length: bars }, (_, i) => (
         <span
           key={i}

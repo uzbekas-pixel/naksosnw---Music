@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
+import { useT } from '@/lib/i18n'
 import { useLocalTracks } from '@/store/localTracks'
 
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
 
 export function DropOverlay() {
+  const t = useT()
   const [active, setActive] = useState(false)
 
   useEffect(() => {
@@ -51,8 +53,8 @@ export function DropOverlay() {
     <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-[70] grid place-items-center bg-base/85 backdrop-blur-sm">
       <div className="grid h-[min(60vh,28rem)] w-[min(90vw,40rem)] place-items-center rounded-md border border-dashed border-accent/70">
         <div className="text-center">
-          <p className="font-mono text-xs uppercase tracking-[0.22em] text-accent">Drop to add</p>
-          <p className="mt-2 text-sm text-dim">MP3, M4A, WAV or OGG · stored on this device</p>
+          <p className="font-mono text-xs uppercase tracking-[0.22em] text-accent">{t('drop.title')}</p>
+          <p className="mt-2 text-sm text-dim">{t('drop.subtitle')}</p>
         </div>
       </div>
     </div>

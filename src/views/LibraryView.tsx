@@ -6,8 +6,10 @@ import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { useFilteredTracks, useLibrary } from '@/store/library'
 import type { QueueContext } from '@/data/types'
 import { AddTracksButton } from '@/components/import/AddTracksButton'
+import { tCount, useT } from '@/lib/i18n'
 
 export function LibraryView() {
+  const t = useT()
   const status = useLibrary((s) => s.status)
   const query = useLibrary((s) => s.query)
   const total = useLibrary((s) => s.tracks.length)
@@ -23,27 +25,25 @@ export function LibraryView() {
 
   let content
   if (status === 'error') {
-    content = (
-      <EmptyState title="Couldn’t load your library" body="Check that library.json exists and uses version 2." />
-    )
+    content = <EmptyState title={t('library.error.title')} body={t('library.error.body')} />
   } else if (status !== 'ready') {
-    content = <EmptyState title="Loading library…" />
+    content = <EmptyState title={t('library.loading')} />
   } else if (total === 0) {
     content = (
       <div>
-        <EmptyState title="Your library is empty" body="Drop audio files anywhere, or import them from this device." />
+        <EmptyState title={t('library.empty.title')} body={t('library.empty.body')} />
         <div className="-mt-8 pb-16">
           <AddTracksButton variant="full" />
         </div>
       </div>
     )
   } else if (filtered.length === 0) {
-    content = <EmptyState title="No matches" body={`Nothing found for “${trimmed}”.`} />
+    content = <EmptyState title={t('library.noMatches.title')} body={t('library.noMatches.body', { query: trimmed })} />
   } else {
     content = (
       <>
         <TrackListHeader
-          label={trimmed ? `${filtered.length} of ${total}` : `${total} ${total === 1 ? 'track' : 'tracks'}`}
+          label={trimmed ? t('library.filtered', { shown: filtered.length, total }) : tCount('count.track', total)}
           tracks={filtered}
           context={context}
         />

@@ -5,12 +5,14 @@ import { useLibrary } from '@/store/library'
 interface Props {
   trackIds: string[]
   name: string
+  /** User-chosen cover (data URL). Takes priority over the derived track artwork. */
+  artwork?: string
   className?: string
 }
 
-/** First available track/album artwork, otherwise a generative cover seeded by the playlist name. */
-export function PlaylistCover({ trackIds, name, className = '' }: Props) {
-  const src = useLibrary((s) => {
+/** A custom cover if set, else the first available track/album artwork, else a generative cover. */
+export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props) {
+  const trackArt = useLibrary((s) => {
     for (const id of trackIds) {
       const track = s.tracksById[id]
       const art = track?.artwork ?? (track?.albumId ? s.albumsById[track.albumId]?.artwork : undefined)
@@ -18,6 +20,7 @@ export function PlaylistCover({ trackIds, name, className = '' }: Props) {
     }
     return undefined
   })
+  const src = artwork || trackArt
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const showImage = Boolean(src) && failedSrc !== src
 

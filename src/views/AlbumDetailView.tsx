@@ -1,6 +1,7 @@
 import { useParams } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
+import { tCount, useT } from '@/lib/i18n'
 import { EmptyState } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
@@ -9,6 +10,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import type { QueueContext } from '@/data/types'
 
 export function AlbumDetailView() {
+  const t = useT()
   const { id } = useParams<{ id: string }>()
   const albums = useLibrary((s) => s.albumsById)
   const getAlbumTracks = useLibrary((s) => s.getAlbumTracks)
@@ -19,7 +21,7 @@ export function AlbumDetailView() {
   const tracks = album ? getAlbumTracks(album.id) : []
 
   if (!album) {
-    return <EmptyState title="Album not found" body="The album you're looking for doesn't exist." />
+    return <EmptyState title={t('album.notFound')} body={t('album.notFound.body')} />
   }
 
   const context: QueueContext = { type: 'album', id: album.id }
@@ -62,11 +64,11 @@ export function AlbumDetailView() {
             <h1 className="text-2xl font-medium text-fg sm:text-3xl">{album.title}</h1>
             <p className="mt-1 text-sm text-dim">{album.artist}</p>
             {album.year && <p className="mt-1 text-xs text-dim">{album.year}</p>}
-            <p className="mt-2 text-xs text-dim">{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}</p>
+            <p className="mt-2 text-xs text-dim">{tCount('count.track', tracks.length)}</p>
 
             <div className="mt-4 flex gap-2">
               <IconButton
-                label="Play all"
+                label={t('action.playAll')}
                 size="lg"
                 onClick={handlePlayAll}
                 disabled={tracks.length === 0}
@@ -74,7 +76,7 @@ export function AlbumDetailView() {
                 <PlayIcon size={24} />
               </IconButton>
               <IconButton
-                label="Shuffle"
+                label={t('action.shuffle')}
                 size="lg"
                 onClick={handleShuffle}
                 disabled={tracks.length === 0}
@@ -89,14 +91,14 @@ export function AlbumDetailView() {
       {tracks.length > 0 ? (
         <>
           <TrackListHeader
-            label={`${tracks.length} tracks`}
+            label={tCount('count.track', tracks.length)}
             tracks={tracks}
             context={context}
           />
           <TrackList tracks={tracks} context={context} />
         </>
       ) : (
-        <EmptyState title="No tracks" body="This album has no tracks yet." />
+        <EmptyState title={t('tracks.empty.title')} body={t('album.noTracks')} />
       )}
     </section>
   )
