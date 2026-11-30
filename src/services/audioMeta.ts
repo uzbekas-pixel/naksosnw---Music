@@ -1,6 +1,48 @@
 import { t } from '@/lib/i18n'
 
-export const FILE_ACCEPT = '.mp3,.m4a,.wav,.ogg,.aac,.flac,.opus,audio/*'
+/**
+ * Explicit containers only. The wildcard `audio/*` makes Android pop its "Voice Recorder"
+ * intent chooser; listing real extensions routes straight to the file/music picker.
+ */
+export const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.aac', '.opus']
+
+export const FILE_ACCEPT = AUDIO_EXTENSIONS.join(',')
+
+/** Minimal shape of the File System Access API we rely on (absent from the default DOM lib). */
+interface FilePickerType {
+  description?: string
+  accept: Record<string, string[]>
+}
+
+interface FilePickerOptions {
+  multiple?: boolean
+  types?: FilePickerType[]
+}
+
+interface FilePickerHandle {
+  getFile: () => Promise<File>
+}
+
+type OpenFilePicker = (options?: FilePickerOptions) => Promise<FilePickerHandle[]>
+
+/**
+ * Open the system file browser via the File System Access API when the browser has it (Chrome on
+ * desktop and Android). Returns `undefined` when the API is missing or the pick is cancelled, so
+ * callers can fall back cleanly to a plain `<input type="file">`.
+ */
+export async function pickAudioFiles(): Promise<File[] | undefined> {
+  const pick = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker
+  if (typeof pick !== 'function') return undefined
+  try {
+    const handles = await pick({
+      multiple: true,
+      types: [{ description: 'Audio files', accept: { 'audio/*': AUDIO_EXTENSIONS } }],
+    })
+    return await Promise.all(handles.map((handle) => handle.getFile()))
+  } catch {
+    return undefined // cancelled, or the API refused — let the caller use the input fallback
+  }
+}
 
 const EXT_MIME: Record<string, string> = {
   mp3: 'audio/mpeg',

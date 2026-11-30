@@ -120,9 +120,12 @@ const en = {
 
   'onboarding.welcomeTitle': 'Welcome to naksosnw - Music',
   'onboarding.welcomeBody': 'Pick your language to get started.',
-  'onboarding.guideTitle': 'Welcome to naksosnw - Music!',
-  'onboarding.guideBody': 'Tap the “+” button at the top right to add your first tracks and start listening.',
-  'onboarding.gotIt': 'Got it',
+  'onboarding.addTitle': 'Add your music',
+  'onboarding.addBody': 'Tap the “+” button in the bottom right to import tracks from your device and start listening.',
+  'onboarding.profileTitle': 'Make it yours',
+  'onboarding.profileBody': 'Open your profile from the top right to set a name and avatar, and to see your listening stats.',
+  'onboarding.next': 'Next',
+  'onboarding.done': 'Done',
 
   'repeat.off': 'off',
   'repeat.all': 'all',
@@ -477,9 +480,12 @@ const uz: Dict = {
 
   'onboarding.welcomeTitle': 'naksosnw - Music’ga xush kelibsiz',
   'onboarding.welcomeBody': 'Boshlash uchun tilni tanlang.',
-  'onboarding.guideTitle': 'naksosnw - Music’ga xush kelibsiz!',
-  'onboarding.guideBody': 'Birinchi treklaringizni qo‘shish va tinglashni boshlash uchun yuqoridagi “+” tugmasini bosing.',
-  'onboarding.gotIt': 'Tushunarli',
+  'onboarding.addTitle': 'Musiqangizni qo‘shing',
+  'onboarding.addBody': 'Qurilmangizdan trek import qilish va tinglashni boshlash uchun o‘ng pastdagi “+” tugmasini bosing.',
+  'onboarding.profileTitle': 'O‘zingizga moslashtiring',
+  'onboarding.profileBody': 'Ism va avatarni belgilash hamda tinglash statistikasini ko‘rish uchun o‘ng yuqoridagi profilingizni oching.',
+  'onboarding.next': 'Keyingi',
+  'onboarding.done': 'Tayyor',
 
   'repeat.off': 'o‘chiq',
   'repeat.all': 'hammasi',
@@ -833,9 +839,12 @@ const ru: Dict = {
 
   'onboarding.welcomeTitle': 'Добро пожаловать в naksosnw - Music',
   'onboarding.welcomeBody': 'Выберите язык, чтобы начать.',
-  'onboarding.guideTitle': 'Добро пожаловать в naksosnw - Music!',
-  'onboarding.guideBody': 'Нажмите на кнопку «+» вверху справа, чтобы добавить свои первые треки и начать прослушивание.',
-  'onboarding.gotIt': 'Понятно',
+  'onboarding.addTitle': 'Добавьте свою музыку',
+  'onboarding.addBody': 'Нажмите кнопку «+» внизу справа, чтобы импортировать треки с устройства и начать прослушивание.',
+  'onboarding.profileTitle': 'Настройте под себя',
+  'onboarding.profileBody': 'Откройте профиль вверху справа, чтобы задать имя и аватар и посмотреть статистику прослушиваний.',
+  'onboarding.next': 'Далее',
+  'onboarding.done': 'Готово',
 
   'repeat.off': 'выкл',
   'repeat.all': 'все',

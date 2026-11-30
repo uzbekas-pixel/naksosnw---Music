@@ -1,15 +1,46 @@
 import { useEffect, useRef, useState } from 'react'
-import { LANGUAGES, useT } from '@/lib/i18n'
+import { useLocation } from 'react-router-dom'
+import { LANGUAGES, useT, type TKey } from '@/lib/i18n'
 import { useSettings, type Language } from '@/store/settings'
 
 /** Set once the language has been picked, so the welcome screen never returns. */
 const LANG_KEY = 'monolith_lang_chosen'
-/** Set once the guide has been dismissed. */
+/** Set once the tour has been finished. */
 const ONBOARD_KEY = 'monolith_onboarded'
-/** Marks the floating "+" button, which the guide spotlights. */
-const TARGET = '[data-onboard="add-tracks"]'
 
 type Step = 'language' | 'guide' | 'done'
+
+interface TourStep {
+  /** `data-onboard` marker on the element to spotlight. */
+  target: string
+  title: TKey
+  body: TKey
+  /** Tooltip box, anchored to the spotlight. */
+  panel: string
+  /** Little arrow that points back at the target. */
+  arrow: string
+}
+
+/**
+ * The two-step tour, in order: the floating "+" button (bottom-right, so its tooltip opens
+ * upward), then the header avatar (top-right, so its tooltip opens downward).
+ */
+const TOUR: TourStep[] = [
+  {
+    target: 'add-tracks',
+    title: 'onboarding.addTitle',
+    body: 'onboarding.addBody',
+    panel: 'bottom-full mb-3',
+    arrow: 'absolute -bottom-1 right-4 h-2 w-2 rotate-45 border-b border-r border-white/15 bg-raised',
+  },
+  {
+    target: 'profile',
+    title: 'onboarding.profileTitle',
+    body: 'onboarding.profileBody',
+    panel: 'top-full mt-3',
+    arrow: 'absolute -top-1 right-4 h-2 w-2 rotate-45 border-l border-t border-white/15 bg-raised',
+  },
+]
 
 /** Offered on first launch, in the order they are shown. */
 const OFFERED: Language[] = ['uz', 'ru', 'en']
@@ -39,29 +70,41 @@ function initialStep(): Step {
 const nativeName = (lang: Language) => LANGUAGES.find((item) => item.value === lang)?.label ?? lang
 
 /**
- * First-run flow: pick a language, then a one-off spotlight tutorial pointing at
- * the floating "+" (Add Track) button. Both steps are persisted to localStorage
- * and never shown again.
+ * First-run flow: pick a language, then a two-step spotlight tour pointing at the "+" button that
+ * imports music and the profile avatar. Both steps are persisted to localStorage and never
+ * shown again.
  */
 export function Onboarding() {
   const t = useT()
+  const { pathname } = useLocation()
   const [step, setStep] = useState<Step>(initialStep)
+  const [tourIndex, setTourIndex] = useState(0)
+  const rootRef = useRef<HTMLDivElement>(null)
   const spotRef = useRef<HTMLDivElement>(null)
+  const tour = TOUR[tourIndex]
+  const last = tourIndex === TOUR.length - 1
 
-  // Glue the spotlight to the "+" button, following resizes and any scrolling.
+  // Glue the spotlight to the current target, following resizes and any scrolling. Re-runs on
+  // navigation, because the floating "+" is only mounted on the two primary tabs.
   useEffect(() => {
     if (step !== 'guide') return
-    const target = document.querySelector<HTMLElement>(TARGET)
+    const root = rootRef.current
     const spot = spotRef.current
-    if (!target || !spot) return
+    if (!root || !spot) return
 
-    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable. The
-    // button is already fixed-positioned, so raising its z-index is enough — do not touch
-    // `position`, that would pull it back into the document flow.
-    target.style.zIndex = '90'
+    const node = document.querySelector<HTMLElement>(`[data-onboard="${tour.target}"]`)
+    // Nothing to point at on this route (for example a reload straight into Settings): stay out
+    // of the way rather than stranding the user behind a scrim with no way to dismiss it.
+    root.style.display = node ? '' : 'none'
+    if (!node) return
+
+    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable. The "+"
+    // is already fixed-positioned; the avatar sits in normal flow, so it needs `relative` first.
+    if (window.getComputedStyle(node).position === 'static') node.style.position = 'relative'
+    node.style.zIndex = '90'
 
     const place = () => {
-      const box = target.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
       const pad = 6
       spot.style.top = `${box.top - pad}px`
       spot.style.left = `${box.left - pad}px`
@@ -74,9 +117,10 @@ export function Onboarding() {
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
-      target.style.zIndex = ''
+      node.style.position = ''
+      node.style.zIndex = ''
     }
-  }, [step])
+  }, [step, tour, pathname])
 
   if (step === 'done') return null
 
@@ -116,38 +160,41 @@ export function Onboarding() {
 
   return (
     <div
+      ref={rootRef}
       role="dialog"
       aria-modal="true"
-      aria-label={t('onboarding.guideTitle')}
+      aria-label={t(tour.title)}
       className="animate-fade fixed inset-0 z-[80] bg-black/75 backdrop-blur-md"
     >
-      {/* Positioned over the "+" button by the effect above. */}
+      {/* Positioned over the target by the effect above. */}
       <div
         ref={spotRef}
         className="pointer-events-none absolute rounded-full transition-[top,left,width,height] duration-300 ease-out motion-reduce:transition-none"
       >
-        {/* Bright, pulsing halo that pulls the eye to the "+" button. */}
+        {/* Bright, pulsing halo that pulls the eye to the target. */}
         <span
           aria-hidden="true"
           className="absolute inset-0 animate-pulse rounded-full ring-2 ring-[#3B82F6] shadow-[0_0_0_6px_rgba(59,130,246,0.35),0_0_28px_8px_rgba(59,130,246,0.55)] motion-reduce:animate-none"
         />
-        {/* Opens upward: the button now sits in the bottom-right corner. */}
-        <div className="pointer-events-auto absolute bottom-full right-0 mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/15 bg-raised p-4 shadow-[0_8px_32px_rgba(0,0,0,0.6),0_0_28px_-4px_rgba(59,130,246,0.5)]">
-          <span
-            aria-hidden="true"
-            className="absolute -bottom-1 right-4 h-2 w-2 rotate-45 border-b border-r border-white/15 bg-raised"
-          />
-          <p className="text-sm font-medium text-fg">{t('onboarding.guideTitle')}</p>
-          <p className="mt-1.5 text-xs leading-relaxed text-dim">{t('onboarding.guideBody')}</p>
+        <div
+          className={`pointer-events-auto absolute right-0 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/15 bg-raised p-4 shadow-[0_8px_32px_rgba(0,0,0,0.6),0_0_28px_-4px_rgba(59,130,246,0.5)] ${tour.panel}`}
+        >
+          <span aria-hidden="true" className={tour.arrow} />
+          <p className="text-sm font-medium text-fg">{t(tour.title)}</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-dim">{t(tour.body)}</p>
           <button
             type="button"
             onClick={() => {
+              if (!last) {
+                setTourIndex(tourIndex + 1)
+                return
+              }
               writeFlag(ONBOARD_KEY)
               setStep('done')
             }}
-            className="mt-4 h-9 w-full rounded-sm bg-accent px-4 text-sm font-medium text-on-accent"
+            className="mt-4 h-9 w-full rounded-sm bg-accent px-4 text-sm font-medium text-on-accent transition-opacity hover:opacity-90"
           >
-            {t('onboarding.gotIt')}
+            {last ? t('onboarding.done') : t('onboarding.next')}
           </button>
         </div>
       </div>

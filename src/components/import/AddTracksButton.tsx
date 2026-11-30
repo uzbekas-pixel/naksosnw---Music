@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { PlusIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
-import { FILE_ACCEPT } from '@/services/audioMeta'
+import { FILE_ACCEPT, pickAudioFiles } from '@/services/audioMeta'
 import { useLocalTracks } from '@/store/localTracks'
 
 interface Props {
@@ -15,6 +15,19 @@ export function AddTracksButton({ variant = 'full' }: Props) {
   const supported = useLocalTracks((s) => s.supported)
   const busy = useLocalTracks((s) => s.importing !== null)
   if (!supported) return null
+
+  /**
+   * Prefer the File System Access API (no Android "Voice Recorder" intent chooser). Anything else —
+   * unsupported browser, cancellation — drops back to the hidden `<input type="file">`.
+   */
+  const pick = async () => {
+    const files = await pickAudioFiles()
+    if (files && files.length > 0) {
+      void useLocalTracks.getState().importFiles(files)
+      return
+    }
+    inputRef.current?.click()
+  }
 
   const style =
     variant === 'fab'
@@ -39,7 +52,9 @@ export function AddTracksButton({ variant = 'full' }: Props) {
         type="button"
         aria-label={t('action.addTracks')}
         disabled={busy}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => {
+          void pick()
+        }}
         className={`inline-flex items-center justify-center transition duration-200 ease-out disabled:opacity-40 ${style}`}
       >
         <PlusIcon size={variant === 'fab' ? 22 : 14} />

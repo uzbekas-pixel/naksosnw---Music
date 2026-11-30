@@ -45,6 +45,7 @@ export function Header() {
           <div className="flex items-center gap-3">
             <button
               type="button"
+              data-onboard="profile"
               onClick={() => useUi.getState().openProfile()}
               aria-label={t('profile.open')}
               title={t('profile.open')}
