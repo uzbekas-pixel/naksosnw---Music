@@ -196,11 +196,8 @@ export function HomeView() {
         <MeshAura src={artworkSrc} active={status === 'playing'} />
       </div>
 
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold text-fg">{t('home.title')}</h1>
-          <p className="mt-1 text-sm text-dim">{t('home.subtitle')}</p>
-        </div>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="min-w-0 text-2xl font-semibold text-fg">{t('home.title')}</h1>
         <button
           type="button"
           onClick={openLibrary}

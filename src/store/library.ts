@@ -40,6 +40,33 @@ export function normalize(s: string): string {
     .trim()
 }
 
+/**
+ * Cyrillic -> Latin, so search matches across scripts: "Bojalar" finds "Божалар" and vice versa.
+ * Two readings are emitted because Cyrillic romanises differently per convention: ж is "j" in
+ * Uzbek/Latin titles but "zh" in Russian transliteration. Latin letters pass through both maps.
+ */
+const CYRILLIC_UZ: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'h', ц: 's', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya',
+  ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+}
+const CYRILLIC_RU: Record<string, string> = {
+  ...CYRILLIC_UZ,
+  ж: 'zh', х: 'kh', ц: 'ts', щ: 'shch', ы: 'y', ё: 'e', э: 'e',
+}
+
+function transliterate(s: string, map: Record<string, string>): string {
+  let out = ''
+  for (const ch of s) out += map[ch] ?? ch
+  return out
+}
+
+/** Every spelling a normalized string should be findable under (original + Cyrillic->Latin readings). */
+function searchVariants(normalized: string): string[] {
+  return [...new Set([normalized, transliterate(normalized, CYRILLIC_UZ), transliterate(normalized, CYRILLIC_RU)])]
+}
+
 function parseLibrary(raw: unknown): Library {
   const r = raw as Partial<Library> | null
   if (!r || r.version !== 2 || !Array.isArray(r.tracks)) {
@@ -67,7 +94,7 @@ function derive(local: Track[], remote: Track[], albumsById: Record<string, Albu
   for (const t of tracks) {
     tracksById[t.id] = t
     const album = t.albumId ? (albumsById[t.albumId]?.title ?? '') : ''
-    searchIndex[t.id] = normalize(`${t.title} ${t.artist} ${album}`)
+    searchIndex[t.id] = searchVariants(normalize(`${t.title} ${t.artist} ${album}`)).join(' ')
   }
   return { tracks, tracksById, searchIndex }
 }
@@ -142,11 +169,14 @@ export const useLibrary = create<LibraryState>((set, get) => ({
 }))
 
 export function filterTracks(tracks: Track[], index: Record<string, string>, query: string): Track[] {
-  const tokens = normalize(query).split(/\s+/).filter(Boolean)
-  if (tokens.length === 0) return tracks
+  const words = query.split(/\s+/).map(normalize).filter(Boolean)
+  if (words.length === 0) return tracks
+  // Each word matches if any of its spellings (original + Cyrillic/Latin readings) is a substring,
+  // so a hit does not depend on the script the user typed in.
+  const perWord = words.map(searchVariants)
   return tracks.filter((t) => {
     const hay = index[t.id] ?? ''
-    return tokens.every((tok) => hay.includes(tok))
+    return perWord.every((variants) => variants.some((v) => hay.includes(v)))
   })
 }
 

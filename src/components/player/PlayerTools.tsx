@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { ChevronDownIcon } from '@/components/icons'
-import { CheckIcon, EqualizerIcon, MoonIcon, QualityIcon } from '@/components/icons-extra'
+import { CheckIcon, EqualizerIcon, GaugeIcon, MoonIcon, QualityIcon } from '@/components/icons-extra'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
 import { useSettings, type AudioQuality } from '@/store/settings'
@@ -114,14 +114,17 @@ export function PlayerToolRow({
   onOpenEq,
   onOpenQuality,
   onOpenSleep,
+  onOpenSpeed,
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
+  onOpenSpeed: () => void
 }) {
   const t = useT()
   const quality = useSettings((s) => s.quality)
   const eqPreset = useSettings((s) => s.eqPreset)
+  const vibePreset = useSettings((s) => s.vibePreset)
   const sleepPreset = useSleepTimer((s) => s.preset)
 
   const qualityBadge = t(QUALITY_OPTIONS.find((o) => o.value === quality)?.badgeKey ?? 'quality.badge.high')
@@ -133,6 +136,12 @@ export function PlayerToolRow({
         ariaLabel={t('eq.title')}
         active={eqPreset !== 'flat'}
         onClick={onOpenEq}
+      />
+      <ToolButton
+        icon={<GaugeIcon size={22} />}
+        ariaLabel={t('speed.open')}
+        active={vibePreset !== 'normal'}
+        onClick={onOpenSpeed}
       />
       <ToolButton
         icon={<QualityIcon size={22} />}

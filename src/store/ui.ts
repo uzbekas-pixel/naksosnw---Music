@@ -13,6 +13,10 @@ interface UiState {
   gameOpen: boolean
   openGame: () => void
   closeGame: () => void
+  /** The keyboard-shortcuts cheatsheet, toggled with "?". */
+  shortcutsOpen: boolean
+  openShortcuts: () => void
+  closeShortcuts: () => void
 }
 
 /** Small cross-component UI state that is not worth lifting into a view's props. */
@@ -26,4 +30,7 @@ export const useUi = create<UiState>((set) => ({
   gameOpen: false,
   openGame: () => set({ gameOpen: true }),
   closeGame: () => set({ gameOpen: false }),
+  shortcutsOpen: false,
+  openShortcuts: () => set({ shortcutsOpen: true }),
+  closeShortcuts: () => set({ shortcutsOpen: false }),
 }))

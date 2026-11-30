@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { ListIcon } from '@/components/icons'
 import { EqualizerPanel } from '@/components/settings/EqualizerPanel'
+import { SpeedPanel } from '@/components/settings/SpeedPanel'
 import { IconButton } from '@/components/ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
@@ -33,12 +34,14 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const openNowPlaying = useUi((s) => s.openNowPlaying)
   const [queueOpen, setQueueOpen] = useState(false)
   const [eqOpen, setEqOpen] = useState(false)
+  const [speedOpen, setSpeedOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
   const [sleepOpen, setSleepOpen] = useState(false)
   const close = useCallback(() => {
     useUi.getState().closeNowPlaying()
     setQueueOpen(false)
     setEqOpen(false)
+    setSpeedOpen(false)
     setQualityOpen(false)
     setSleepOpen(false)
   }, [])
@@ -127,9 +130,13 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         onOpenEq={() => setEqOpen(true)}
         onOpenQuality={() => setQualityOpen(true)}
         onOpenSleep={() => setSleepOpen(true)}
+        onOpenSpeed={() => setSpeedOpen(true)}
       />
       <ToolSheet open={eqOpen} onClose={() => setEqOpen(false)} title={t('eq.title')}>
         <EqualizerPanel />
+      </ToolSheet>
+      <ToolSheet open={speedOpen} onClose={() => setSpeedOpen(false)} title={t('speed.title')}>
+        <SpeedPanel />
       </ToolSheet>
       <ToolSheet open={qualityOpen} onClose={() => setQualityOpen(false)} title={t('quality.title')}>
         <QualityOptions onPick={() => setQualityOpen(false)} />

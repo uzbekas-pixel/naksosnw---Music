@@ -62,7 +62,9 @@ export function LibraryDrawer() {
   }
 
   return (
-    <div className={`fixed inset-0 z-[60] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    // z-[45]: above the mini-bar (z-30) and toast (z-40) but below the full-screen player (z-50),
+    // so opening the player from a row never leaves this drawer covering it.
+    <div className={`fixed inset-0 z-[45] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
       {/* Backdrop fades with the sheet. */}
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${

@@ -15,6 +15,9 @@ const ERROR_MESSAGES: Record<number, string> = {
 class AudioEngine {
   readonly el: HTMLAudioElement
   private switching = false
+  // Re-applied on every load, since the load algorithm resets playbackRate to defaultPlaybackRate.
+  private rate = 1
+  private preservePitch = true
 
   constructor() {
     const el = document.createElement('audio')
@@ -33,6 +36,9 @@ class AudioEngine {
     this.switching = true
     this.el.src = src
     this.el.load()
+    // The element keeps our speed / pitch across track changes rather than snapping back to 1×.
+    this.applyRate()
+    this.applyPitch()
   }
 
   /** Never throws. 'blocked' = autoplay policy refused, 'aborted' = superseded or failed (error event handles it). */
@@ -57,6 +63,38 @@ class AudioEngine {
   setMuted(m: boolean) { this.el.muted = m }
   /** Native looping is more reliable than manual restart when the screen is locked. */
   setLoop(loop: boolean) { this.el.loop = loop }
+
+  /** Speed only; kept on the element so it survives source swaps (see `load`). */
+  setPlaybackRate(v: number) {
+    // HTMLMediaElement clamps this to its own supported range anyway; keep it finite here.
+    this.rate = Number.isFinite(v) ? v : 1
+    this.applyRate()
+  }
+
+  /** When false the pitch shifts with the speed (vinyl/tape feel); when true the pitch is locked. */
+  setPreservesPitch(preserve: boolean) {
+    this.preservePitch = preserve
+    this.applyPitch()
+  }
+
+  private applyRate() {
+    try {
+      // defaultPlaybackRate is what the load algorithm restores playbackRate to; keep both in sync.
+      this.el.defaultPlaybackRate = this.rate
+    } catch { /* older browsers may not expose it */ }
+    this.el.playbackRate = this.rate
+  }
+
+  private applyPitch() {
+    const el = this.el as HTMLAudioElement & {
+      webkitPreservesPitch?: boolean
+      mozPreservesPitch?: boolean
+    }
+    el.preservesPitch = this.preservePitch
+    // Older Safari/WebKit/Firefox builds only expose a prefixed flag; best-effort mirror it.
+    if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = this.preservePitch
+    if ('mozPreservesPitch' in el) el.mozPreservesPitch = this.preservePitch
+  }
 
   get currentTime() { return this.el.currentTime }
   get duration() { return Number.isFinite(this.el.duration) ? this.el.duration : 0 }

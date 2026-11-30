@@ -9,17 +9,50 @@ export const EQ_MAX_DB = 12
 /** Set to false to never attach an analyser (the visualizer then falls back to CSS bars). */
 const ENABLE_ANALYSER = true
 
+/** Length of the synthesized reverb tail, in seconds. */
+const REVERB_SECONDS = 2.2
+
 let ctx: AudioContext | null = null
 let bands: BiquadFilterNode[] = []
 let mainGain: GainNode | null = null
 let crossGain: GainNode | null = null
 let fadeGain: GainNode | null = null
 let analyser: AnalyserNode | null = null
+let reverbDry: GainNode | null = null
+let reverbWet: GainNode | null = null
 let setup: Promise<boolean> | null = null
+/**
+ * True once `createMediaElementSource` has taken ownership of the element. That call may only ever
+ * happen once per element, so from that point on the graph can never be rebuilt or retried.
+ */
+let graphLocked = false
 let pendingGains: number[] = EQ_FREQUENCIES.map(() => 0)
+/** Persisted between graph rebuilds: the wet amount, 0 (dry) .. 1 (fully wet). */
+let pendingReverb = 0
 
 const spectrum = new Uint8Array(32) // fftSize 64 -> 32 bins
 let fadePrevVolume: number | null = null
+
+/**
+ * Synthesize a short, warm stereo impulse response: decaying noise that is gently low-passed so
+ * the tail reads as reverb rather than as hiss. Generating it avoids shipping an audio asset.
+ * Shared by the live graph and the offline export so both sound identical.
+ */
+export function createReverbImpulse(context: BaseAudioContext, seconds = REVERB_SECONDS): AudioBuffer {
+  const rate = context.sampleRate
+  const length = Math.max(1, Math.floor(rate * seconds))
+  const buffer = context.createBuffer(2, length, rate)
+  for (let channel = 0; channel < 2; channel++) {
+    const data = buffer.getChannelData(channel)
+    let smoothed = 0
+    for (let i = 0; i < length; i++) {
+      const decay = (1 - i / length) ** 2.6
+      smoothed = smoothed * 0.72 + (Math.random() * 2 - 1) * 0.28
+      data[i] = smoothed * decay
+    }
+  }
+  return buffer
+}
 
 /** Listeners for AudioContext state transitions; see `onContextStateChange`. */
 const stateListeners = new Set<(state: string) => void>()
@@ -55,9 +88,13 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
   if (setup) return setup
   if (!allowed || typeof AudioContext === 'undefined') return Promise.resolve(false)
 
+  // Tracked outside the try so a half-built context can be closed if setup fails early.
+  let opened: AudioContext | null = null
+
   setup = (async () => {
     try {
       const context = new AudioContext()
+      opened = context
       if (context.state !== 'running') await context.resume().catch(() => undefined)
       if (context.state !== 'running') {
         // Connecting a suspended context would silence the audio. Back off and retry on a gesture.
@@ -66,13 +103,13 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
         return false
       }
 
-      const source = context.createMediaElementSource(engine.el)
-      // The mix bus: the primary element and the crossfade element both feed the EQ bands.
+      // Build every node BEFORE taking ownership of the element: `createMediaElementSource` may
+      // only be called once per element, so it must be the last fallible step. Creating nodes first
+      // means a failure here is cleanly retryable and never leaves the element routed to a dead graph.
       const main = context.createGain()
       main.gain.value = 1
-      source.connect(main)
 
-      bands = EQ_FREQUENCIES.map((freq, i) => {
+      const createdBands = EQ_FREQUENCIES.map((freq, i) => {
         const band = context.createBiquadFilter()
         band.type = 'peaking'
         band.frequency.value = freq
@@ -83,27 +120,52 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       const gain = context.createGain()
       gain.gain.value = 1
 
+      // Reverb: split the EQ output into a dry path and a convolver-driven wet path that recombine
+      // at the fade gain, so the visualizer and sleep-timer fade keep seeing one summed signal.
+      const dry = context.createGain()
+      dry.gain.value = 1 - pendingReverb
+      const convolver = context.createConvolver()
+      convolver.buffer = createReverbImpulse(context)
+      const wet = context.createGain()
+      wet.gain.value = pendingReverb
+
+      let analyserNode: AnalyserNode | null = null
+      if (ENABLE_ANALYSER && isDesktopClass()) {
+        analyserNode = context.createAnalyser()
+        analyserNode.fftSize = 64
+        analyserNode.smoothingTimeConstant = 0.82
+      }
+
+      // Past this line the element belongs to this context for the rest of the page's life.
+      const source = context.createMediaElementSource(engine.el)
+      graphLocked = true
+
+      source.connect(main)
       let node: AudioNode = main
-      for (const band of bands) {
+      for (const band of createdBands) {
         node.connect(band)
         node = band
       }
-      node.connect(gain)
+      node.connect(dry)
+      dry.connect(gain)
+      node.connect(convolver)
+      convolver.connect(wet)
+      wet.connect(gain)
 
       let tail: AudioNode = gain
-      if (ENABLE_ANALYSER && isDesktopClass()) {
-        const analyserNode = context.createAnalyser()
-        analyserNode.fftSize = 64
-        analyserNode.smoothingTimeConstant = 0.82
+      if (analyserNode) {
         gain.connect(analyserNode)
-        analyser = analyserNode
         tail = analyserNode
       }
       tail.connect(context.destination)
 
+      bands = createdBands
       ctx = context
       mainGain = main
       fadeGain = gain
+      reverbDry = dry
+      reverbWet = wet
+      analyser = analyserNode
 
       context.onstatechange = () => {
         for (const listener of stateListeners) listener(context.state)
@@ -116,7 +178,12 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       document.addEventListener('visibilitychange', wake)
       return true
     } catch {
-      setup = null
+      // Before the source is created, tear the half-built context down and allow a later retry.
+      // Afterwards the graph is permanently locked to this element, so just report failure once.
+      if (!graphLocked) {
+        if (opened) void opened.close().catch(() => undefined)
+        setup = null
+      }
       return false
     }
   })()
@@ -161,6 +228,22 @@ export function setEqGains(gains: number[]): void {
   })
 }
 
+/** Apply the reverb wet amount (0 = dry, 1 = fully wet). Safe before the graph exists: remembered for attach. */
+export function setReverbMix(amount: number): void {
+  pendingReverb = Math.min(1, Math.max(0, amount))
+  if (!ctx || !reverbDry || !reverbWet) return
+  const now = ctx.currentTime
+  try {
+    reverbDry.gain.cancelScheduledValues(now)
+    reverbDry.gain.setTargetAtTime(1 - pendingReverb, now, 0.02)
+    reverbWet.gain.cancelScheduledValues(now)
+    reverbWet.gain.setTargetAtTime(pendingReverb, now, 0.02)
+  } catch {
+    reverbDry.gain.value = 1 - pendingReverb
+    reverbWet.gain.value = pendingReverb
+  }
+}
+
 /** Fills `out` with 0..1 levels (low to mid frequencies). Returns false if no analyser is attached. */
 export function readLevels(out: number[]): boolean {
   if (!analyser) return false
@@ -179,8 +262,12 @@ export function readLevels(out: number[]): boolean {
 
 const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
+// Bumped on every fade (and on reset), so an in-flight element-volume fade can tell it was cancelled.
+let fadeToken = 0
+
 /** Ramp the output to silence over `seconds`, using the graph gain node when available. */
 export async function fadeOutAudio(seconds: number): Promise<void> {
+  const my = ++fadeToken
   if (fadeGain && ctx) {
     const now = ctx.currentTime
     try {
@@ -195,17 +282,21 @@ export async function fadeOutAudio(seconds: number): Promise<void> {
   }
   // No graph (cross-origin audio, unsupported browser or a suspended context): ramp the element volume.
   const el = engine.el
-  fadePrevVolume = el.volume
+  const from = el.volume
+  fadePrevVolume = from
   const steps = Math.max(1, Math.round(seconds * 20))
   for (let i = 1; i <= steps; i++) {
-    el.volume = Math.max(0, fadePrevVolume * (1 - i / steps))
+    if (my !== fadeToken) return // cancelled (resetAudioGain bumped the token): stop touching the volume
+    el.volume = Math.max(0, from * (1 - i / steps))
     await wait((seconds * 1000) / steps)
   }
+  if (my !== fadeToken) return
   el.volume = 0
 }
 
 /** Restore full output after a fade (also used when the timer is cancelled mid-fade). */
 export function resetAudioGain(): void {
+  fadeToken++ // abort any in-flight element-volume fade so it can't keep lowering the volume
   if (fadeGain && ctx) {
     const now = ctx.currentTime
     try {

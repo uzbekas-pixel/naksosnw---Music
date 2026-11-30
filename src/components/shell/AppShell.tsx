@@ -12,6 +12,7 @@ import { DropOverlay } from '@/components/import/DropOverlay'
 import { ImportToast } from '@/components/import/ImportToast'
 import { GuessGame } from '@/components/game/GuessGame'
 import { Onboarding } from '@/components/onboarding/Onboarding'
+import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
 
 // Horizontal order of the two primary tabs, matching the header segmented control.
@@ -22,7 +23,6 @@ export function AppShell() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   useGlobalShortcuts()
-  initDurations()
 
   // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
   const onHeroRoute = pathname === '/'
@@ -67,6 +67,7 @@ export function AppShell() {
       <DropOverlay />
       <GuessGame />
       <Onboarding />
+      <KeyboardShortcuts />
       <ImportToast />
     </div>
   )

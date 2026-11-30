@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains } from '@/audio/graph'
+import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains, setReverbMix } from '@/audio/graph'
+import { engine } from '@/audio/engine'
 import type { TKey } from '@/lib/i18n'
 
 export type ThemeKey = 'obsidian' | 'carbon' | 'midnight' | 'light'
@@ -9,6 +10,21 @@ export type AudioQuality = 'normal' | 'high' | 'lossless'
 export type Language = 'en' | 'uz' | 'ru'
 
 export type EqPreset = 'flat' | 'bassBoost' | 'vocal' | 'pop' | 'rock' | 'electronic' | 'custom'
+
+/** Speed/vibe presets. Anything tweaked by hand becomes 'custom'. */
+export type VibePreset = 'normal' | 'slowed' | 'nightcore' | 'custom'
+
+/** Playback-speed slider bounds. */
+export const SPEED_MIN = 0.5
+export const SPEED_MAX = 1.5
+export const SPEED_STEP = 0.05
+
+/** The three one-tap vibes: speed, pitch behaviour and reverb wet amount. */
+export const VIBE_MODES: Record<Exclude<VibePreset, 'custom'>, { rate: number; preservePitch: boolean; reverbMix: number }> = {
+  normal: { rate: 1, preservePitch: true, reverbMix: 0 },
+  slowed: { rate: 0.85, preservePitch: false, reverbMix: 0.35 },
+  nightcore: { rate: 1.2, preservePitch: false, reverbMix: 0 },
+}
 
 /** Per-band gains in dB, ordered low → high (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz). */
 export const EQ_PRESETS: Record<Exclude<EqPreset, 'custom'>, readonly number[]> = {
@@ -22,6 +38,11 @@ export const EQ_PRESETS: Record<Exclude<EqPreset, 'custom'>, readonly number[]> 
 
 const DEFAULT_EQ_PRESET: EqPreset = 'flat'
 const DEFAULT_EQ_GAINS: number[] = [...EQ_PRESETS.flat]
+
+const DEFAULT_VIBE: VibePreset = 'normal'
+const DEFAULT_PLAYBACK_RATE = VIBE_MODES.normal.rate
+const DEFAULT_PRESERVES_PITCH = VIBE_MODES.normal.preservePitch
+const DEFAULT_REVERB_MIX = VIBE_MODES.normal.reverbMix
 
 interface ThemePalette {
   label: string
@@ -107,6 +128,14 @@ interface SettingsState {
   eqPreset: EqPreset
   /** Per-band gain in dB (low → high). */
   eqGains: number[]
+  /** Playback speed multiplier (0.5–1.5). */
+  playbackRate: number
+  /** When false, changing the speed shifts pitch (vinyl/tape feel); true keeps the pitch locked. */
+  preservesPitch: boolean
+  /** Reverb wet amount, 0 (dry) – 1 (fully wet). */
+  reverbMix: number
+  /** The active quick vibe, or 'custom' once a control is tweaked by hand. */
+  vibePreset: VibePreset
   setTheme: (theme: ThemeKey) => void
   setAccent: (accent: string) => void
   setQuality: (quality: AudioQuality) => void
@@ -114,12 +143,25 @@ interface SettingsState {
   setLanguage: (language: Language) => void
   setEqPreset: (preset: EqPreset) => void
   setEqGain: (index: number, db: number) => void
+  setVibePreset: (preset: Exclude<VibePreset, 'custom'>) => void
+  setPlaybackRate: (rate: number) => void
+  setPreservesPitch: (preserve: boolean) => void
+  setReverbMix: (mix: number) => void
 }
 
 /** Push the curve into the Web Audio graph, building it on first use. */
 function syncEqualizer(gains: number[]): void {
   setEqGains(gains)
   void activateAudioGraph()
+}
+
+/** Apply speed / pitch to the element and the reverb wet mix to the graph. */
+function syncVibe(rate: number, preservePitch: boolean, reverbMix: number): void {
+  engine.setPlaybackRate(rate)
+  engine.setPreservesPitch(preservePitch)
+  setReverbMix(reverbMix)
+  // The reverb lives in the shared graph; build it on first use just like the equalizer.
+  if (reverbMix > 0) void activateAudioGraph()
 }
 
 /** Override the design tokens the Tailwind utilities read from. */
@@ -153,6 +195,10 @@ export const useSettings = create<SettingsState>()(
       language: DEFAULT_LANGUAGE,
       eqPreset: DEFAULT_EQ_PRESET,
       eqGains: [...DEFAULT_EQ_GAINS],
+      playbackRate: DEFAULT_PLAYBACK_RATE,
+      preservesPitch: DEFAULT_PRESERVES_PITCH,
+      reverbMix: DEFAULT_REVERB_MIX,
+      vibePreset: DEFAULT_VIBE,
 
       setTheme: (theme) => {
         set({ theme })
@@ -180,6 +226,25 @@ export const useSettings = create<SettingsState>()(
         set({ eqPreset: 'custom', eqGains: gains })
         syncEqualizer(gains)
       },
+      setVibePreset: (preset) => {
+        const mode = VIBE_MODES[preset]
+        set({ vibePreset: preset, playbackRate: mode.rate, preservesPitch: mode.preservePitch, reverbMix: mode.reverbMix })
+        syncVibe(mode.rate, mode.preservePitch, mode.reverbMix)
+      },
+      setPlaybackRate: (rate) => {
+        const clamped = Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(rate / SPEED_STEP) * SPEED_STEP))
+        set({ playbackRate: clamped, vibePreset: 'custom' })
+        syncVibe(clamped, get().preservesPitch, get().reverbMix)
+      },
+      setPreservesPitch: (preserve) => {
+        set({ preservesPitch: preserve, vibePreset: 'custom' })
+        syncVibe(get().playbackRate, preserve, get().reverbMix)
+      },
+      setReverbMix: (mix) => {
+        const clamped = Math.min(1, Math.max(0, mix))
+        set({ reverbMix: clamped, vibePreset: 'custom' })
+        syncVibe(get().playbackRate, get().preservesPitch, clamped)
+      },
     }),
     {
       name: STORAGE_KEY,
@@ -189,6 +254,8 @@ export const useSettings = create<SettingsState>()(
         applyLanguage(state?.language ?? DEFAULT_LANGUAGE)
         // Seed the saved curve; the graph itself is built on the first playback gesture.
         setEqGains(state?.eqGains ?? DEFAULT_EQ_GAINS)
+        // Restore the saved speed / pitch / reverb on the audio element and the graph.
+        syncVibe(state?.playbackRate ?? DEFAULT_PLAYBACK_RATE, state?.preservesPitch ?? DEFAULT_PRESERVES_PITCH, state?.reverbMix ?? DEFAULT_REVERB_MIX)
       },
     },
   ),

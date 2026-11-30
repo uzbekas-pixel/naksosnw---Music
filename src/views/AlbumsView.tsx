@@ -89,13 +89,13 @@ export function AlbumsView() {
         </div>
       </section>
 
-      {/* New playlist modal */}
+      {/* New playlist modal. z-[55]: above the drawer (z-[45]) and full-screen player (z-50), below the sheets (z-[60]). */}
       {creating && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={t('playlist.new')}
-          className="animate-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          className="animate-fade fixed inset-0 z-[55] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <button
             type="button"

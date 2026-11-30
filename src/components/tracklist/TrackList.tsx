@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import { usePlayer } from '@/store/player'
+import { useUi } from '@/store/ui'
 import type { QueueContext, Track } from '@/data/types'
 import { TrackRow } from './TrackRow'
 
@@ -16,7 +17,20 @@ interface TrackListProps {
 export function TrackList({ tracks, context, playlistId, onRemoveTrack }: TrackListProps) {
   const currentId = usePlayer((s) => s.current?.id ?? null)
 
-  const handlePlay = useCallback(
+  // Row body: select the track (if needed) and open the full-screen player.
+  const handleOpen = useCallback(
+    (index: number) => {
+      const player = usePlayer.getState()
+      if (player.current?.id !== tracks[index]?.id) player.playQueue(tracks, index, context)
+      // Dismiss the library drawer (if it is what hosted the row) so it does not cover the player.
+      useUi.getState().closeLibrary()
+      useUi.getState().openNowPlaying()
+    },
+    [tracks, context],
+  )
+
+  // Cover-art overlay: instant play/pause without leaving the list.
+  const handleToggle = useCallback(
     (index: number) => {
       const player = usePlayer.getState()
       // Clicking the current track toggles play/pause instead of restarting it.
@@ -36,7 +50,8 @@ export function TrackList({ tracks, context, playlistId, onRemoveTrack }: TrackL
             track={track}
             index={i}
             isCurrent={isCurrent}
-            onPlay={handlePlay}
+            onOpen={handleOpen}
+            onToggle={handleToggle}
             playlistId={playlistId}
             onRemove={onRemoveTrack}
           />

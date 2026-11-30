@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { HeartIcon } from '@/components/icons'
-import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, PencilIcon, PlusIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, TrashIcon } from '@/components/icons-extra'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
 import { useT } from '@/lib/i18n'
@@ -9,6 +9,7 @@ import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useLocalTracks } from '@/store/localTracks'
 import { useIsLiked, useLikes } from '@/store/likes'
+import { useStats } from '@/store/stats'
 
 type View = 'main' | 'add' | 'new'
 
@@ -22,9 +23,18 @@ interface Props {
   track: Track
   /** Set when the list being shown is a user playlist; enables "Remove from playlist". */
   playlistId?: string
+  /** Trigger glyph: horizontal ⋯ for list rows, vertical ⋮ for the full-screen player. */
+  triggerIcon?: 'horizontal' | 'vertical'
+  /** Trigger size; `lg` matches the full-screen player's large controls. */
+  triggerSize?: 'md' | 'lg'
 }
 
-export function TrackMenu({ track, playlistId }: Props) {
+const TRIGGERS = {
+  md: { button: 'h-8 w-8', icon: 18, idle: 'bg-fg/[0.06] text-fg/70' },
+  lg: { button: 'h-12 w-12', icon: 20, idle: 'text-dim' },
+} as const
+
+export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', triggerSize = 'md' }: Props) {
   const t = useT()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('main')
@@ -36,6 +46,7 @@ export function TrackMenu({ track, playlistId }: Props) {
   const playlists = useUserPlaylists((s) => s.playlists)
   const liked = useIsLiked(track.id)
   const toggleLike = useLikes((s) => s.toggle)
+  const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   const close = useCallback(() => {
     setOpen(false)
@@ -101,13 +112,17 @@ export function TrackMenu({ track, playlistId }: Props) {
           openMenu()
         }}
         // Always visible so the per-track actions (including delete) are discoverable.
-        className={`grid h-8 w-8 shrink-0 place-items-center rounded-sm transition-colors ${
+        className={`grid ${TRIGGERS[triggerSize].button} shrink-0 place-items-center rounded-sm transition-colors ${
           open
             ? 'bg-fg/[0.12] text-fg'
-            : 'bg-fg/[0.06] text-fg/70 hover:bg-fg/[0.12] hover:text-fg'
+            : `${TRIGGERS[triggerSize].idle} hover:bg-fg/[0.12] hover:text-fg`
         }`}
       >
-        <DotsIcon size={18} />
+        {triggerIcon === 'vertical' ? (
+          <MoreVerticalIcon size={TRIGGERS[triggerSize].icon} />
+        ) : (
+          <DotsIcon size={TRIGGERS[triggerSize].icon} />
+        )}
       </button>
 
       {open &&
@@ -135,6 +150,11 @@ export function TrackMenu({ track, playlistId }: Props) {
               {view === 'main' && (
                 <>
                   <p className="truncate border-b border-line px-4 py-2 text-xs text-dim md:hidden">{track.title}</p>
+                  {plays > 0 && (
+                    <p className="tnum border-b border-line px-4 py-1.5 font-mono text-xs text-dim">
+                      {t('stats.playCount', { n: plays })}
+                    </p>
+                  )}
                   <button
                     role="menuitem"
                     type="button"

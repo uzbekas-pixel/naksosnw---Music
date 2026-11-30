@@ -8,6 +8,7 @@ import { useTrackDuration } from '@/store/durations' // [5]
 import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
+import { useStats } from '@/store/stats'
 import type { Track } from '@/data/types'
 import { TrackMenu } from './TrackMenu' // [5]
 
@@ -15,7 +16,10 @@ interface TrackRowProps {
   track: Track
   index: number
   isCurrent: boolean
-  onPlay: (index: number) => void
+  /** Primary row action: select the track and open the full-screen player. */
+  onOpen: (index: number) => void
+  /** Dedicated instant play/pause trigger (the cover-art overlay button). */
+  onToggle: (index: number) => void
   playlistId?: string // [5]
   /** Set inside user playlists: the row's swipe action removes the track from that playlist. */
   onRemove?: (trackId: string) => void
@@ -28,10 +32,26 @@ function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean 
   return <span className="tnum text-right font-mono text-xs text-dim">{seconds ? formatTime(seconds) : '–:––'}</span>
 }
 
-export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay, playlistId, onRemove }: TrackRowProps) {
+/** Muted play count, revealed next to the duration on hover so the row stays uncluttered. */
+function TrackPlays({ plays }: { plays: number }) {
+  const t = useT()
+  if (plays <= 0) return null
+  return (
+    <span
+      title={t('stats.playCount', { n: plays })}
+      className="tnum hidden font-mono text-[11px] text-dim/70 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:inline"
+    >
+      {plays}×
+    </span>
+  )
+}
+
+export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen, onToggle, playlistId, onRemove }: TrackRowProps) {
   const t = useT()
   // Only the active row reacts to play/pause so the rest stay memo-stable.
   const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
+  // Primitive selector: the row only re-renders when its own count changes.
+  const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   // Deleting is only offered where it is actually possible: a playlist row drops the entry, an
   // imported file deletes the local copy. Everything else just plays.
@@ -45,23 +65,29 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
       role="button"
       tabIndex={0}
       aria-current={isCurrent || undefined}
-      onClick={() => onPlay(index)}
+      onClick={() => onOpen(index)}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault()
-          onPlay(index)
+          onOpen(index)
         }
       }}
       // [5] one extra 2rem column at the end for the ⋯ menu
-      className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_3rem_2rem] items-center gap-3 border-b border-line px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
+      className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto_2rem] items-center gap-3 border-b border-line px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
         isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
       }`}
     >
-      {/* Cover art doubles as the play/pause status indicator. */}
+      {/* Cover art doubles as the play/pause status indicator and an instant play/pause trigger. */}
       <span className="relative h-10 w-10 shrink-0">
         <Artwork track={track} className="h-10 w-10" />
-        <span
-          className={`pointer-events-none absolute inset-0 grid place-items-center rounded-sm bg-black/55 transition-opacity duration-200 ${
+        <button
+          type="button"
+          aria-label={isCurrent && isPlaying ? t('action.pause') : t('action.play')}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggle(index)
+          }}
+          className={`absolute inset-0 grid place-items-center rounded-sm bg-black/55 transition-opacity duration-200 hover:bg-black/70 focus-visible:opacity-100 ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
         >
@@ -74,7 +100,7 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
           ) : (
             <PlayIcon size={16} className="text-white" />
           )}
-        </span>
+        </button>
       </span>
 
       <span className="min-w-0">
@@ -87,7 +113,10 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onPlay
         </span>
       </span>
 
-      <TrackDuration track={track} isCurrent={isCurrent} />
+      <span className="flex items-center justify-end gap-2.5">
+        <TrackPlays plays={plays} />
+        <TrackDuration track={track} isCurrent={isCurrent} />
+      </span>
       <TrackMenu track={track} playlistId={playlistId} />
     </div>
   )

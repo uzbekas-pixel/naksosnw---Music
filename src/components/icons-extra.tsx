@@ -30,6 +30,13 @@ export const DotsIcon = (p: IconProps) => (
     <circle cx="19" cy="12" r="1.4" fill="currentColor" />
   </Svg>
 )
+export const MoreVerticalIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="5" r="1.4" fill="currentColor" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+    <circle cx="12" cy="19" r="1.4" fill="currentColor" />
+  </Svg>
+)
 export const PlusIcon = (p: IconProps) => (<Svg {...p}><path d="M12 5v14" /><path d="M5 12h14" /></Svg>)
 export const GamepadIcon = (p: IconProps) => (
   <Svg {...p}>
@@ -89,5 +96,19 @@ export const StatsIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M3 3v18h18" />
     <path d="M8 16v-4" /><path d="M13 16V8" /><path d="M18 16v-7" />
+  </Svg>
+)
+export const GaugeIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.5 18a9 9 0 1 1 17 0" />
+    <path d="M12 14.5 16 9" />
+    <circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none" />
+  </Svg>
+)
+export const DownloadIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3v12" />
+    <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+    <path d="M4 19h16" />
   </Svg>
 )

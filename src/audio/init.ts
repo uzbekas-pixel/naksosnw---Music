@@ -4,6 +4,7 @@ import { initCrossfade } from '@/audio/crossfade'
 import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
+import { useHistory } from '@/store/history'
 import { engineHandlers, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
@@ -105,4 +106,9 @@ export function initAudio() {
 
   // 10. Pause when the audio output disappears (headphones unplugged, Bluetooth dropped).
   startOutputGuard()
+
+  // 11. Session listening history: remember every track heard this session (cleared on restart).
+  usePlayer.subscribe((state, prev) => {
+    if (state.current && state.current !== prev.current) useHistory.getState().push(state.current)
+  })
 }

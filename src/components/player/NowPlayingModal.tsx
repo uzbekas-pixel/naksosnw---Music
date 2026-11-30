@@ -13,6 +13,7 @@ import { MeshAura } from './MeshAura'
 import { PlayerToolRow } from './PlayerTools'
 import { ProgressBar } from './ProgressBar'
 import { TransportControls } from './TransportControls'
+import { TrackMenu } from '@/components/tracklist/TrackMenu'
 
 function contextLabel(
   ctx: QueueContext | null,
@@ -47,6 +48,7 @@ export function NowPlayingModal({
   onOpenEq,
   onOpenQuality,
   onOpenSleep,
+  onOpenSpeed,
 }: {
   open: boolean
   onClose: () => void
@@ -54,6 +56,7 @@ export function NowPlayingModal({
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
+  onOpenSpeed: () => void
 }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
@@ -161,7 +164,10 @@ export function NowPlayingModal({
                     <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
                     <p className="truncate text-dim">{current.artist}</p>
                   </div>
-                  <LikeButton trackId={current.id} size="lg" />
+                  <div className="flex shrink-0 items-center gap-2">
+                    <LikeButton trackId={current.id} size="lg" />
+                    <TrackMenu track={current} triggerIcon="vertical" triggerSize="lg" />
+                  </div>
                 </div>
 
                 <ProgressBar />
@@ -175,7 +181,12 @@ export function NowPlayingModal({
             {/* Audio tools sit just below the playback controls, with a steady gap and enough
                 bottom padding to clear the home indicator on phones. */}
             <div className="mx-auto mt-8 w-full max-w-4xl pb-[max(1.5rem,env(safe-area-inset-bottom))] md:mt-10">
-              <PlayerToolRow onOpenEq={onOpenEq} onOpenQuality={onOpenQuality} onOpenSleep={onOpenSleep} />
+              <PlayerToolRow
+                onOpenEq={onOpenEq}
+                onOpenQuality={onOpenQuality}
+                onOpenSleep={onOpenSleep}
+                onOpenSpeed={onOpenSpeed}
+              />
             </div>
           </div>
         </div>

@@ -1,10 +1,10 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
+import { useHistory } from '@/store/history'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import { ChevronDownIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
-import { SwipeToDelete } from '@/components/ui/SwipeToDelete'
 import { Artwork } from './Artwork'
 import type { Track } from '@/data/types'
 
@@ -15,44 +15,21 @@ interface QueueSheetProps {
 
 export function QueueSheet({ open, onClose }: QueueSheetProps) {
   const t = useT()
-  const { queue, order, pos, current, playQueue, status } = usePlayer()
+  const current = usePlayer((s) => s.current)
+  const status = usePlayer((s) => s.status)
+  const entries = useHistory((s) => s.entries)
+  const clearHistory = useHistory((s) => s.clear)
 
-  const handleTrackClick = useCallback(
-    (index: number) => {
-      playQueue(queue, index, usePlayer.getState().context ?? undefined)
-    },
-    [queue, playQueue],
-  )
+  const playTrack = useCallback((track: Track) => {
+    usePlayer.getState().playQueue([track], 0, { type: 'library' })
+  }, [])
 
-  const handleRemoveTrack = useCallback(
-    (queueIndex: number) => {
-      // Only allow removing upcoming tracks (not currently playing)
-      const currentIndex = pos >= 0 ? order[pos] : -1
-      if (queueIndex <= currentIndex) return
-
-      const newQueue = queue.filter((_, i) => i !== queueIndex)
-      const shuffle = usePlayer.getState().shuffle
-      const context = usePlayer.getState().context
-      // Rebuild queue with updated order
-      playQueue(newQueue, pos, context ?? undefined)
-      // Restore shuffle state
-      usePlayer.setState({ shuffle })
-    },
-    [queue, pos, order, playQueue],
-  )
-
-  const handleClearUpcoming = useCallback(() => {
-    if (!current) return
-    const context = usePlayer.getState().context
-    const shuffle = usePlayer.getState().shuffle
-    // Keep only the current track
-    playQueue([current], 0, context ?? undefined)
-    usePlayer.setState({ shuffle })
-  }, [current, playQueue])
-
-  const currentIndex = pos >= 0 ? order[pos] : -1
-  const nowPlaying = currentIndex >= 0 ? queue[currentIndex] : null
-  const upcoming = order.slice(pos + 1).map((i) => queue[i]).filter((t): t is Track => Boolean(t))
+  // Session history, newest first, dropping the entry for the track playing right now.
+  const history = useMemo(() => {
+    const list = [...entries].reverse()
+    if (current && list[0]?.id === current.id) list.shift()
+    return list
+  }, [entries, current])
 
   return (
     <div className={`fixed inset-0 z-[60] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
@@ -81,59 +58,43 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          {queue.length === 0 ? (
-            <div className="flex h-32 items-center justify-center text-sm text-dim">
-              {t('queue.empty')}
-            </div>
+          {!current && history.length === 0 ? (
+            <div className="flex h-32 items-center justify-center text-sm text-dim">{t('queue.empty')}</div>
           ) : (
             <>
               {/* Now Playing */}
-              {nowPlaying && (
+              {current && (
                 <div className="border-b border-line">
                   <div className="px-4 py-2 text-xs font-medium uppercase tracking-wider text-dim">
                     {t('queue.nowPlaying')}
                   </div>
                   <QueueTrackItem
-                    track={nowPlaying}
+                    track={current}
                     isCurrent
                     isPlaying={status === 'playing'}
-                    onClick={() => handleTrackClick(currentIndex)}
+                    onClick={() => usePlayer.getState().togglePlay()}
                   />
                 </div>
               )}
 
-              {/* Up Next */}
-              {upcoming.length > 0 && (
+              {/* Session history: tracks heard since the app was opened. */}
+              {history.length > 0 && (
                 <div>
                   <div className="flex items-center justify-between px-4 py-2">
                     <span className="text-xs font-medium uppercase tracking-wider text-dim">
-                      {t('queue.upNext', { n: upcoming.length })}
+                      {t('queue.history', { n: history.length })}
                     </span>
                     <button
                       type="button"
-                      onClick={handleClearUpcoming}
-                      className="text-xs text-dim hover:text-accent transition-colors"
+                      onClick={clearHistory}
+                      className="text-xs text-dim transition-colors hover:text-accent"
                     >
                       {t('action.clear')}
                     </button>
                   </div>
-                  {upcoming.map((track, i) => {
-                    const originalIndex = order[pos + 1 + i]
-                    return (
-                      <QueueTrackItem
-                        key={track.id}
-                        track={track}
-                        onClick={() => handleTrackClick(originalIndex)}
-                        onRemove={() => handleRemoveTrack(originalIndex)}
-                      />
-                    )
-                  })}
-                </div>
-              )}
-
-              {upcoming.length === 0 && nowPlaying && (
-                <div className="flex h-20 items-center justify-center text-sm text-dim">
-                  {t('queue.noUpcoming')}
+                  {history.map((track, i) => (
+                    <QueueTrackItem key={`${track.id}-${i}`} track={track} onClick={() => playTrack(track)} />
+                  ))}
                 </div>
               )}
             </>
@@ -149,12 +110,10 @@ interface QueueTrackItemProps {
   isCurrent?: boolean
   isPlaying?: boolean
   onClick: () => void
-  onRemove?: () => void
 }
 
-function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: QueueTrackItemProps) {
-  const t = useT()
-  const row = (
+function QueueTrackItem({ track, isCurrent, isPlaying, onClick }: QueueTrackItemProps) {
+  return (
     <button
       type="button"
       onClick={onClick}
@@ -180,23 +139,10 @@ function QueueTrackItem({ track, isCurrent, isPlaying, onClick, onRemove }: Queu
         </span>
       </span>
       <div className="min-w-0 flex-1">
-        <p className={`truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>
-          {track.title}
-        </p>
+        <p className={`truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>{track.title}</p>
         <p className="truncate text-xs text-dim">{track.artist}</p>
       </div>
-      {track.duration && (
-        <span className="tnum text-xs text-dim">{formatTime(track.duration)}</span>
-      )}
+      {track.duration && <span className="tnum text-xs text-dim">{formatTime(track.duration)}</span>}
     </button>
-  )
-
-  // Only upcoming rows can be dropped from the queue, so only they get the swipe action.
-  if (!onRemove) return row
-
-  return (
-    <SwipeToDelete label={t('queue.remove')} onDelete={onRemove}>
-      {row}
-    </SwipeToDelete>
   )
 }
