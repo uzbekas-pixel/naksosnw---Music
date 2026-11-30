@@ -11,6 +11,7 @@ import { tCount, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
+import { useProfile } from '@/store/profile'
 import { useUi } from '@/store/ui'
 
 const LIBRARY_CONTEXT: QueueContext = { type: 'library' }
@@ -186,6 +187,7 @@ export function HomeView() {
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
+  const profileName = useProfile((s) => s.name)
 
   // The whole page is tinted by the cover of whatever is playing right now.
   const artworkSrc = current?.artwork ?? (current?.albumId ? albums[current.albumId]?.artwork : undefined)
@@ -197,7 +199,11 @@ export function HomeView() {
       </div>
 
       <div className="flex items-center justify-between gap-4">
-        <h1 className="min-w-0 text-2xl font-semibold text-fg">{t('home.title')}</h1>
+        <div className="min-w-0">
+          {/* Only greets once a nickname exists, so a fresh install stays neutral. */}
+          {profileName && <p className="text-sm text-dim">{t('profile.welcome', { name: profileName })}</p>}
+          <h1 className="min-w-0 text-2xl font-semibold text-fg">{t('home.title')}</h1>
+        </div>
         <button
           type="button"
           onClick={openLibrary}

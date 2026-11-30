@@ -101,7 +101,7 @@ export function initAudio() {
   // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.
   initCrossfade()
 
-  // 9. Local listening metrics for "Monolith Wrapped".
+  // 9. Local listening metrics for "naksosnw - Music Wrapped".
   startStatsTracking()
 
   // 10. Pause when the audio output disappears (headphones unplugged, Bluetooth dropped).

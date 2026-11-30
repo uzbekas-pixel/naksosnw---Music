@@ -17,6 +17,10 @@ interface UiState {
   shortcutsOpen: boolean
   openShortcuts: () => void
   closeShortcuts: () => void
+  /** The local profile drawer, opened from the header avatar. */
+  profileOpen: boolean
+  openProfile: () => void
+  closeProfile: () => void
 }
 
 /** Small cross-component UI state that is not worth lifting into a view's props. */
@@ -33,4 +37,7 @@ export const useUi = create<UiState>((set) => ({
   shortcutsOpen: false,
   openShortcuts: () => set({ shortcutsOpen: true }),
   closeShortcuts: () => set({ shortcutsOpen: false }),
+  profileOpen: false,
+  openProfile: () => set({ profileOpen: true }),
+  closeProfile: () => set({ profileOpen: false }),
 }))

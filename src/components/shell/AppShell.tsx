@@ -9,9 +9,11 @@ import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
 import { useSwipe } from '@/hooks/useSwipe'
 import { initDurations } from '@/store/durations'
 import { DropOverlay } from '@/components/import/DropOverlay'
+import { AddTracksFab } from '@/components/import/AddTracksFab'
 import { ImportToast } from '@/components/import/ImportToast'
 import { GuessGame } from '@/components/game/GuessGame'
 import { Onboarding } from '@/components/onboarding/Onboarding'
+import { ProfileSheet } from '@/components/profile/ProfileSheet'
 import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
 
@@ -63,11 +65,13 @@ export function AppShell() {
         </div>
       </main>
       <PlayerBar hidden={!showPlayerBar} />
+      <AddTracksFab raised={showPlayerBar} />
       <LibraryDrawer />
       <DropOverlay />
       <GuessGame />
       <Onboarding />
       <KeyboardShortcuts />
+      <ProfileSheet />
       <ImportToast />
     </div>
   )

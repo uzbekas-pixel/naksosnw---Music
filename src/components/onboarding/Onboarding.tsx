@@ -6,7 +6,7 @@ import { useSettings, type Language } from '@/store/settings'
 const LANG_KEY = 'monolith_lang_chosen'
 /** Set once the guide has been dismissed. */
 const ONBOARD_KEY = 'monolith_onboarded'
-/** Marks the header's "+" button, which the guide spotlights. */
+/** Marks the floating "+" button, which the guide spotlights. */
 const TARGET = '[data-onboard="add-tracks"]'
 
 type Step = 'language' | 'guide' | 'done'
@@ -40,7 +40,7 @@ const nativeName = (lang: Language) => LANGUAGES.find((item) => item.value === l
 
 /**
  * First-run flow: pick a language, then a one-off spotlight tutorial pointing at
- * the header's "+" (Add Track) button. Both steps are persisted to localStorage
+ * the floating "+" (Add Track) button. Both steps are persisted to localStorage
  * and never shown again.
  */
 export function Onboarding() {
@@ -55,8 +55,9 @@ export function Onboarding() {
     const spot = spotRef.current
     if (!target || !spot) return
 
-    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable.
-    target.style.position = 'relative'
+    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable. The
+    // button is already fixed-positioned, so raising its z-index is enough — do not touch
+    // `position`, that would pull it back into the document flow.
     target.style.zIndex = '90'
 
     const place = () => {
@@ -73,7 +74,6 @@ export function Onboarding() {
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
-      target.style.position = ''
       target.style.zIndex = ''
     }
   }, [step])
@@ -90,7 +90,7 @@ export function Onboarding() {
       >
         <div className="w-full max-w-xs text-center">
           <span aria-hidden="true" className="mx-auto mb-5 block h-2 w-2 bg-accent" />
-          <p className="font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg">Monolith</p>
+          <p className="font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg">naksosnw - Music</p>
           <h1 className="mt-4 text-lg font-medium text-fg">{t('onboarding.welcomeTitle')}</h1>
           <p className="mt-2 text-sm text-dim">{t('onboarding.welcomeBody')}</p>
           <div className="mt-6 flex flex-col gap-2">
@@ -124,17 +124,18 @@ export function Onboarding() {
       {/* Positioned over the "+" button by the effect above. */}
       <div
         ref={spotRef}
-        className="pointer-events-none absolute rounded-sm transition-[top,left,width,height] duration-300 ease-out motion-reduce:transition-none"
+        className="pointer-events-none absolute rounded-full transition-[top,left,width,height] duration-300 ease-out motion-reduce:transition-none"
       >
         {/* Bright, pulsing halo that pulls the eye to the "+" button. */}
         <span
           aria-hidden="true"
-          className="absolute inset-0 animate-pulse rounded-sm ring-2 ring-[#3B82F6] shadow-[0_0_0_6px_rgba(59,130,246,0.35),0_0_28px_8px_rgba(59,130,246,0.55)] motion-reduce:animate-none"
+          className="absolute inset-0 animate-pulse rounded-full ring-2 ring-[#3B82F6] shadow-[0_0_0_6px_rgba(59,130,246,0.35),0_0_28px_8px_rgba(59,130,246,0.55)] motion-reduce:animate-none"
         />
-        <div className="pointer-events-auto absolute right-0 top-full mt-3 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/15 bg-raised p-4 shadow-[0_8px_32px_rgba(0,0,0,0.6),0_0_28px_-4px_rgba(59,130,246,0.5)]">
+        {/* Opens upward: the button now sits in the bottom-right corner. */}
+        <div className="pointer-events-auto absolute bottom-full right-0 mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/15 bg-raised p-4 shadow-[0_8px_32px_rgba(0,0,0,0.6),0_0_28px_-4px_rgba(59,130,246,0.5)]">
           <span
             aria-hidden="true"
-            className="absolute -top-1 right-4 h-2 w-2 rotate-45 border-l border-t border-white/15 bg-raised"
+            className="absolute -bottom-1 right-4 h-2 w-2 rotate-45 border-b border-r border-white/15 bg-raised"
           />
           <p className="text-sm font-medium text-fg">{t('onboarding.guideTitle')}</p>
           <p className="mt-1.5 text-xs leading-relaxed text-dim">{t('onboarding.guideBody')}</p>

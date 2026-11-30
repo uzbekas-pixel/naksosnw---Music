@@ -14,8 +14,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       manifest: {
         id: '/',
-        name: 'Monolith',
-        short_name: 'Monolith',
+        name: 'naksosnw - Music',
+        short_name: 'naksosnw - Music',
         description: 'Personal music player',
         start_url: '/',
         scope: '/',
@@ -36,7 +36,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         // Audio is intentionally NOT precached (large + Range requests).
         // Offline audio gets its own strategy in a later step.
-        globIgnores: ['**/audio/**'],
+        // app-icon.png is the large master kept only for re-exports; the sized variants ship instead.
+        globIgnores: ['**/audio/**', '**/icons/app-icon.png'],
         runtimeCaching: [
           {
             urlPattern: ({ request }) => request.destination === 'image',

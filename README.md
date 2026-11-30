@@ -1,4 +1,4 @@
-# Monolith
+# naksosnw - Music
 
 A personal music player built with React, TypeScript, and Vite.
 

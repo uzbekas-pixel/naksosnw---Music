@@ -2,9 +2,10 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { CONTAINER } from './layout'
 import { GamepadIcon } from '@/components/icons-extra'
-import { AddTracksButton } from '@/components/import/AddTracksButton'
-import { tCount, useT } from '@/lib/i18n'
+import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
+import { useT } from '@/lib/i18n'
 import { useLocalTracks } from '@/store/localTracks'
+import { useProfile } from '@/store/profile'
 import { useUi } from '@/store/ui'
 
 // iOS-style segmented control: a dark pill wrapper with a raised highlight on the active tab.
@@ -21,6 +22,9 @@ export function Header() {
   const location = useLocation()
   const navigate = useNavigate()
   const onSettings = location.pathname === '/settings'
+  const profileName = useProfile((s) => s.name)
+  const avatarId = useProfile((s) => s.avatarId)
+  const avatarImage = useProfile((s) => s.avatarImage)
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
@@ -36,13 +40,24 @@ export function Header() {
             }`}
           >
             <span aria-hidden="true" className="h-2 w-2 bg-accent" />
-            Monolith
+            naksosnw
           </button>
           <div className="flex items-center gap-3">
-            <p className="tnum font-mono text-xs text-dim">{tCount('count.track', total)}</p>
-            <div data-onboard="add-tracks" className="flex items-center">
-              <AddTracksButton />
-            </div>
+            <button
+              type="button"
+              onClick={() => useUi.getState().openProfile()}
+              aria-label={t('profile.open')}
+              title={t('profile.open')}
+              className="hairline grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full text-dim transition-colors hover:border-line-strong"
+            >
+              <ProfileAvatar
+                name={profileName}
+                avatarId={avatarId}
+                avatarImage={avatarImage}
+                className="h-full w-full"
+                iconSize={16}
+              />
+            </button>
           </div>
         </div>
         <div className="mb-3 flex items-center justify-between gap-3">

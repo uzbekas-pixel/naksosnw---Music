@@ -28,7 +28,7 @@ interface StatsState {
   reset: () => void
 }
 
-/** Local listening metrics ("Monolith Wrapped"), persisted on this device only. */
+/** Local listening metrics ("naksosnw - Music Wrapped"), persisted on this device only. */
 export const useStats = create<StatsState>()(
   persist(
     (set) => ({

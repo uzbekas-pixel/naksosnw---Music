@@ -5,11 +5,11 @@ import { FILE_ACCEPT } from '@/services/audioMeta'
 import { useLocalTracks } from '@/store/localTracks'
 
 interface Props {
-  /** compact: hairline button for the header (icon-only on phones). full: amber call to action. */
-  variant?: 'compact' | 'full'
+  /** full: amber call to action. fab: circular frosted floating button (icon only). */
+  variant?: 'full' | 'fab'
 }
 
-export function AddTracksButton({ variant = 'compact' }: Props) {
+export function AddTracksButton({ variant = 'full' }: Props) {
   const t = useT()
   const inputRef = useRef<HTMLInputElement>(null)
   const supported = useLocalTracks((s) => s.supported)
@@ -17,9 +17,9 @@ export function AddTracksButton({ variant = 'compact' }: Props) {
   if (!supported) return null
 
   const style =
-    variant === 'full'
-      ? 'h-10 gap-2 bg-accent px-4 text-sm font-medium text-on-accent hover:opacity-90'
-      : 'hairline h-8 gap-1.5 px-2.5 text-xs text-fg hover:bg-raised-2'
+    variant === 'fab'
+      ? 'h-14 w-14 rounded-full border border-accent/40 bg-raised/60 text-accent shadow-[0_8px_28px_rgba(0,0,0,0.5),0_0_22px_-4px_var(--color-accent)] backdrop-blur-md hover:scale-105 hover:border-accent hover:bg-raised/80 active:scale-95'
+      : 'h-10 gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent hover:opacity-90'
 
   return (
     <>
@@ -40,10 +40,10 @@ export function AddTracksButton({ variant = 'compact' }: Props) {
         aria-label={t('action.addTracks')}
         disabled={busy}
         onClick={() => inputRef.current?.click()}
-        className={`inline-flex items-center rounded-sm transition-colors disabled:opacity-40 ${style}`}
+        className={`inline-flex items-center justify-center transition duration-200 ease-out disabled:opacity-40 ${style}`}
       >
-        <PlusIcon size={14} />
-        <span className={variant === 'compact' ? 'hidden sm:inline' : ''}>{t('action.addTracks')}</span>
+        <PlusIcon size={variant === 'fab' ? 22 : 14} />
+        {variant !== 'fab' && t('action.addTracks')}
       </button>
     </>
   )

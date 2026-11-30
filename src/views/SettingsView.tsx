@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { BackIcon, CheckIcon, PlusIcon, StatsIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, ArrowUpRightIcon, CheckIcon, PlusIcon, StatsIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, THEMES, useSettings, type Language, type ThemeKey } from '@/store/settings'
 
-const APP_VERSION = 'Monolith v1.0'
+const APP_VERSION = 'naksosnw - Music v1.0'
 
 /** Best-effort cleanup of temporary browser storage: runtime caches + per-session state. */
 async function cleanCache(): Promise<number> {
@@ -251,9 +251,27 @@ export function SettingsView() {
       </Section>
 
       <Section title={t('settings.about')}>
-        <Row label={APP_VERSION} hint={t('settings.aboutHint')}>
-          <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">Obsidian</span>
-        </Row>
+        <div className="p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-sm text-fg">{APP_VERSION}</p>
+              <p className="mt-0.5 text-xs text-dim">{t('settings.aboutHint')}</p>
+            </div>
+            <span className="shrink-0 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">Obsidian</span>
+          </div>
+
+          {/* Contact action: same box as the "clear cache" button, with a Telegram-branded hover. */}
+          <a
+            href="https://t.me/naksosnw"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hairline group mt-4 inline-flex h-9 items-center gap-2 rounded-sm px-3 text-xs text-fg transition-colors hover:border-[#2AABEE] hover:bg-raised-2 active:bg-raised-2"
+          >
+            <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-[#2AABEE]" />
+            {t('settings.telegram')}
+            <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-[#2AABEE]" />
+          </a>
+        </div>
       </Section>
 
       {toast && (

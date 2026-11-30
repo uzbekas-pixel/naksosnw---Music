@@ -23,7 +23,7 @@ function Highlight({ label, primary, secondary }: { label: string; primary: stri
   )
 }
 
-/** "Monolith Wrapped": local listening metrics, persisted on this device. */
+/** "naksosnw - Music Wrapped": local listening metrics, persisted on this device. */
 export function StatsView() {
   const t = useT()
   const seconds = useStats((s) => s.seconds)
