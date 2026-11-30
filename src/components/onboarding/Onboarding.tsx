@@ -19,6 +19,8 @@ interface TourStep {
   panel: string
   /** Little arrow that points back at the target. */
   arrow: string
+  /** Corner the spotlight parks in when the target isn't mounted on the current route. */
+  fallback: { corner: 'bottom-right' | 'top-right'; size: number }
 }
 
 /**
@@ -32,6 +34,7 @@ const TOUR: TourStep[] = [
     body: 'onboarding.addBody',
     panel: 'bottom-full mb-3',
     arrow: 'absolute -bottom-1 right-4 h-2 w-2 rotate-45 border-b border-r border-white/15 bg-raised',
+    fallback: { corner: 'bottom-right', size: 56 },
   },
   {
     target: 'profile',
@@ -39,6 +42,7 @@ const TOUR: TourStep[] = [
     body: 'onboarding.profileBody',
     panel: 'top-full mt-3',
     arrow: 'absolute -top-1 right-4 h-2 w-2 rotate-45 border-l border-t border-white/15 bg-raised',
+    fallback: { corner: 'top-right', size: 32 },
   },
 ]
 
@@ -79,7 +83,6 @@ export function Onboarding() {
   const { pathname } = useLocation()
   const [step, setStep] = useState<Step>(initialStep)
   const [tourIndex, setTourIndex] = useState(0)
-  const rootRef = useRef<HTMLDivElement>(null)
   const spotRef = useRef<HTMLDivElement>(null)
   const tour = TOUR[tourIndex]
   const last = tourIndex === TOUR.length - 1
@@ -88,28 +91,40 @@ export function Onboarding() {
   // navigation, because the floating "+" is only mounted on the two primary tabs.
   useEffect(() => {
     if (step !== 'guide') return
-    const root = rootRef.current
     const spot = spotRef.current
-    if (!root || !spot) return
+    if (!spot) return
 
     const node = document.querySelector<HTMLElement>(`[data-onboard="${tour.target}"]`)
-    // Nothing to point at on this route (for example a reload straight into Settings): stay out
-    // of the way rather than stranding the user behind a scrim with no way to dismiss it.
-    root.style.display = node ? '' : 'none'
-    if (!node) return
 
     // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable. The "+"
     // is already fixed-positioned; the avatar sits in normal flow, so it needs `relative` first.
-    if (window.getComputedStyle(node).position === 'static') node.style.position = 'relative'
-    node.style.zIndex = '90'
+    if (node) {
+      if (window.getComputedStyle(node).position === 'static') node.style.position = 'relative'
+      node.style.zIndex = '90'
+    }
+
+    const measure = () => {
+      if (node) {
+        const box = node.getBoundingClientRect()
+        const pad = 6
+        return { top: box.top - pad, left: box.left - pad, width: box.width + pad * 2, height: box.height + pad * 2 }
+      }
+      // The target isn't mounted on this route: park the spotlight in a step-appropriate corner so
+      // the tooltip and its button stay reachable. The tour must never vanish before "Готово".
+      const { corner, size } = tour.fallback
+      const width = window.innerWidth
+      const height = window.innerHeight
+      return corner === 'bottom-right'
+        ? { top: height - size - 40, left: width - size - 24, width: size, height: size }
+        : { top: 20, left: width - size - 20, width: size, height: size }
+    }
 
     const place = () => {
-      const box = node.getBoundingClientRect()
-      const pad = 6
-      spot.style.top = `${box.top - pad}px`
-      spot.style.left = `${box.left - pad}px`
-      spot.style.width = `${box.width + pad * 2}px`
-      spot.style.height = `${box.height + pad * 2}px`
+      const box = measure()
+      spot.style.top = `${box.top}px`
+      spot.style.left = `${box.left}px`
+      spot.style.width = `${box.width}px`
+      spot.style.height = `${box.height}px`
     }
     place()
     window.addEventListener('resize', place)
@@ -117,8 +132,10 @@ export function Onboarding() {
     return () => {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
-      node.style.position = ''
-      node.style.zIndex = ''
+      if (node) {
+        node.style.position = ''
+        node.style.zIndex = ''
+      }
     }
   }, [step, tour, pathname])
 
@@ -160,7 +177,6 @@ export function Onboarding() {
 
   return (
     <div
-      ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label={t(tour.title)}
