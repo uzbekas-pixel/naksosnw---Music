@@ -118,6 +118,18 @@ export const MicIcon = (p: IconProps) => (
   </Svg>
 )
 
+/** Lyrics: three stacked text lines on the left, a single music note on the right. */
+export const LyricsIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 8h9" />
+    <path d="M3 12h10.5" />
+    <path d="M3 16h8" />
+    <path d="M19 5.5V16" />
+    <path d="M19 5.5c1.5.8 2.3 1.9 2.3 3.3" />
+    <circle cx="16.8" cy="16" r="2.2" />
+  </Svg>
+)
+
 export const CloseIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M18 6 6 18" />

@@ -1,23 +1,21 @@
 import { useMemo } from 'react'
 import type { ReactNode } from 'react'
+import { useSettings } from '@/store/settings'
 
 type Rng = () => number
 interface Palette { bg: string; fg: string; accent: string }
 type Pattern = (rng: Rng, p: Palette) => ReactNode[]
 
-/** Fallback tint for the generated covers; callers can override it (see the `accent` prop). */
-const DEFAULT_ACCENT = '#3B82F6'
-
 /**
- * Palettes stay strictly within the blue / white / dark monochrome family. Each is a function of
- * the accent, so a cover can be tinted with the active theme accent instead of the built-in blue.
+ * Palettes stay within the theme's neutral family; each is a function of the accent, so every
+ * cover is tinted with the active theme accent — no hardcoded colour lives in the generator.
  */
 const PALETTES: readonly ((accent: string) => Palette)[] = [
   (accent) => ({ bg: '#18181B', fg: '#F4F4F5', accent }),
   (accent) => ({ bg: '#F4F4F5', fg: '#0E0E10', accent }),
   (accent) => ({ bg: accent, fg: '#0E0E10', accent: '#F4F4F5' }),
   (accent) => ({ bg: '#0E0E10', fg: '#A1A1AA', accent }),
-  () => ({ bg: '#26262B', fg: '#F4F4F5', accent: '#A1A1AA' }),
+  (accent) => ({ bg: '#26262B', fg: '#F4F4F5', accent }),
 ]
 
 // FNV-1a string hash -> mulberry32 PRNG: same seed, same artwork, forever.
@@ -164,20 +162,22 @@ const PATTERNS: readonly Pattern[] = [dots, rings, wave, tiles, stripes, dial]
 
 export function CoverArt({
   seed,
-  accent = DEFAULT_ACCENT,
+  accent,
   className = '',
 }: {
   seed: string
-  /** Accent tint for the generated artwork; defaults to the built-in blue. */
+  /** Explicit accent tint. Falls back to the live theme accent so covers follow Settings. */
   accent?: string
   className?: string
 }) {
+  const themeAccent = useSettings((s) => s.accent)
+  const tint = accent ?? themeAccent
   const art = useMemo(() => {
     const rng = mulberry32(hash(seed || 'monolith'))
-    const palette = pick(rng, PALETTES)(accent)
+    const palette = pick(rng, PALETTES)(tint)
     const pattern = pick(rng, PATTERNS)
     return { palette, nodes: pattern(rng, palette) }
-  }, [seed, accent])
+  }, [seed, tint])
 
   return (
     <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className={`block ${className}`}>

@@ -1,12 +1,13 @@
 import { t } from '@/lib/i18n'
 
 /**
- * Explicit containers only. The wildcard `audio/*` makes Android pop its "Voice Recorder"
- * intent chooser; listing real extensions routes straight to the file/music picker.
+ * MP3 only. The `audio/*` wildcard makes Android pop its "Voice Recorder" intent chooser; naming
+ * the one real type and container routes straight to the file/music picker with its Audio filter.
  */
-export const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.aac', '.opus']
+export const FILE_ACCEPT = '.mp3,audio/mpeg'
 
-export const FILE_ACCEPT = AUDIO_EXTENSIONS.join(',')
+/** What the File System Access picker limits itself to — a single MIME type. */
+const PICKER_ACCEPT: Record<string, string[]> = { 'audio/mpeg': ['.mp3'] }
 
 /** Minimal shape of the File System Access API we rely on (absent from the default DOM lib). */
 interface FilePickerType {
@@ -36,7 +37,7 @@ export async function pickAudioFiles(): Promise<File[] | undefined> {
   try {
     const handles = await pick({
       multiple: true,
-      types: [{ description: 'Audio files', accept: { 'audio/*': AUDIO_EXTENSIONS } }],
+      types: [{ description: 'MP3 audio', accept: PICKER_ACCEPT }],
     })
     return await Promise.all(handles.map((handle) => handle.getFile()))
   } catch {
@@ -60,8 +61,9 @@ function extensionOf(name: string): string {
   return i >= 0 ? name.slice(i + 1).toLowerCase() : ''
 }
 
-export function isAudioFile(file: File): boolean {
-  return file.type.startsWith('audio/') || extensionOf(file.name) in EXT_MIME
+/** Strict: MP3 only — an `.mp3` name (case-insensitive) or the canonical `audio/mpeg` MIME. */
+export function isMp3File(file: File): boolean {
+  return file.name.toLowerCase().endsWith('.mp3') || file.type === 'audio/mpeg'
 }
 
 export function mimeFor(file: File): string {
@@ -79,19 +81,56 @@ export function unsupportedReason(file: File): string | null {
   return null
 }
 
+// --- metadata cleanup ---------------------------------------------------------------------------
+
+/** Bracketed release noise: (Official Audio), [320kbps], (Lyric Video), (Prod. by …), (Remix)… */
+const NOISE =
+  /official|lyric|audio|video|visuali[sz]er|remaster|music video|\bmv\b|\bhd\b|\bhq\b|\b4k\b|kbps|\bprod\.?\b|\bremix\b|\bft\.?\b|\bfeat\.?\b|\bfeaturing\b/i
+const BITRATE_ONLY = /^[([]?\s*\d{2,4}\s*kbps\s*[)\]]?$/i
+const BRACKETS = /\([^()]*\)|\[[^[\]]*\]/g
+const BRACKETED_YEAR = /[([{]\s*(?:19|20)\d{2}\s*[)\]}]/g
+const AUDIO_EXT = /\.(?:mp3|m4a|wav|flac|ogg|opus|aac)$/i
 const SITE_TAG = /\s*[([][^)\]]*\.(?:net|com|ru|uz|org|info|me)[^)\]]*[)\]]\s*$/i
 const LEADING_NUMBER = /^\s*\d{1,3}\s*[.\-)]\s+/
+/** Trailing credit: "ft. Someone" / "feat. Someone" / "(featuring Someone)". */
+const FEAT_TAIL = /[\s\-–—(_[]*(?:\bfeat(?:uring)?\b|\bft\b)\.?\s*.*$/i
+const TRAILING_YEAR = /[\s\-–—]*(?:19|20)\d{2}\s*$/i
+const ARTIST_TITLE = /^(.+?)\s+[-–—]\s+(.+)$/
 const JUNK = /(www\.|https?:|\.(?:net|com|ru|uz|org)\b)/i
 
+/**
+ * Normalise raw track text — a file name or a sloppy ID3 tag — into something worth storing.
+ * `Artist – Song (Official Audio) [320kbps].mp3` loses its extension, its bracketed release noise,
+ * any `ft.`/`prod.` credit and a trailing year, while meaningful brackets are left untouched.
+ */
+export function cleanName(raw: string): string {
+  return raw
+    .replace(AUDIO_EXT, ' ')
+    .replace(BRACKETS, (token) => (NOISE.test(token) || BITRATE_ONLY.test(token) ? ' ' : token))
+    .replace(BRACKETED_YEAR, ' ')
+    .replace(FEAT_TAIL, ' ')
+    .replace(TRAILING_YEAR, '')
+    .replace(/_+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** "Artist - Title" / "Artist – Title" / "Artist — Title" → `{ artist, title }`. */
 export function parseFileName(fileName: string): { title: string; artist: string } {
-  let base = fileName.replace(/\.[^.]+$/, '')
-  base = base.replace(/_+/g, ' ')
+  let base = fileName.replace(AUDIO_EXT, ' ')
   base = base.replace(SITE_TAG, '')
   base = base.replace(LEADING_NUMBER, '')
   base = base.replace(/\s+/g, ' ').trim()
-  const match = base.match(/^(.+?)\s+[-–—]\s+(.+)$/) // "Artist - Title"
-  if (match) return { artist: match[1].trim(), title: match[2].trim() }
-  return { title: base || fileName, artist: t('meta.unknownArtist') }
+
+  const match = base.match(ARTIST_TITLE)
+  if (match) {
+    const artist = cleanName(match[1])
+    const title = cleanName(match[2])
+    if (title) return { artist: artist || t('meta.unknownArtist'), title }
+  }
+
+  const cleaned = cleanName(base)
+  return { title: cleaned || base || fileName, artist: t('meta.unknownArtist') }
 }
 
 const usable = (value: string | undefined): value is string => Boolean(value && value.trim() && !JUNK.test(value))
@@ -232,9 +271,14 @@ export async function extractMetadata(file: File): Promise<ExtractedMetadata> {
 
   if (!(duration > 0)) duration = await probeDuration(file)
 
+  // Tags win over the filename, but they are cleaned the same way first — and a tag that is nothing
+  // but noise falls through to the (already cleaned) filename instead of being stored raw.
+  const title = usable(tagTitle) ? cleanName(tagTitle) : ''
+  const artist = usable(tagArtist) ? cleanName(tagArtist) : ''
+
   return {
-    title: usable(tagTitle) ? tagTitle.trim() : fromName.title,
-    artist: usable(tagArtist) ? tagArtist.trim() : fromName.artist,
+    title: title || fromName.title,
+    artist: artist || fromName.artist,
     duration,
     cover,
   }

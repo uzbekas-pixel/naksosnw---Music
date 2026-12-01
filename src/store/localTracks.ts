@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { blobToDataUrl, extractMetadata, isAudioFile, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
+import { blobToDataUrl, extractMetadata, isMp3File, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
 import { t, tCount } from '@/lib/i18n'
 import {
   deleteLocalTrack,
@@ -198,7 +198,9 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       const skipped: { name: string; reason: string }[] = []
       const candidates: File[] = []
       for (const file of files) {
-        if (!isAudioFile(file)) skipped.push({ name: file.name, reason: t('import.notAudio') })
+        // Strict MP3-only filter: voice memos and every other container are dropped here, and the
+        // toast below explains why — so a mis-picked file never reaches the library.
+        if (!isMp3File(file)) skipped.push({ name: file.name, reason: t('import.notMp3') })
         else candidates.push(file)
       }
 

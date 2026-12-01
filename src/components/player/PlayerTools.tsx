@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ChevronDownIcon } from '@/components/icons'
+import { ChevronDownIcon, LyricsIcon } from '@/components/icons'
 import { CheckIcon, EqualizerIcon, GaugeIcon, MoonIcon, QualityIcon } from '@/components/icons-extra'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
@@ -115,11 +115,15 @@ export function PlayerToolRow({
   onOpenQuality,
   onOpenSleep,
   onOpenSpeed,
+  lyricsOpen,
+  onToggleLyrics,
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
   onOpenSpeed: () => void
+  lyricsOpen: boolean
+  onToggleLyrics: () => void
 }) {
   const t = useT()
   const quality = useSettings((s) => s.quality)
@@ -130,30 +134,42 @@ export function PlayerToolRow({
   const qualityBadge = t(QUALITY_OPTIONS.find((o) => o.value === quality)?.badgeKey ?? 'quality.badge.high')
 
   return (
-    <div className="mx-auto flex w-full max-w-md items-stretch gap-1 px-2 py-1">
-      <ToolButton
-        icon={<EqualizerIcon size={22} />}
-        ariaLabel={t('eq.title')}
-        active={eqPreset !== 'flat'}
-        onClick={onOpenEq}
-      />
-      <ToolButton
-        icon={<GaugeIcon size={22} />}
-        ariaLabel={t('speed.open')}
-        active={vibePreset !== 'normal'}
-        onClick={onOpenSpeed}
-      />
-      <ToolButton
-        icon={<QualityIcon size={22} />}
-        ariaLabel={`${t('quality.title')}: ${qualityBadge}`}
-        onClick={onOpenQuality}
-      />
-      <ToolButton
-        icon={<MoonIcon size={22} />}
-        ariaLabel={t('sleep.open')}
-        active={sleepPreset !== 'off'}
-        onClick={onOpenSleep}
-      />
+    <div className="mx-auto flex w-full max-w-md flex-col gap-1 px-2 py-1">
+      {/* Row 1 — the three primary tools. */}
+      <div className="flex items-stretch gap-1">
+        <ToolButton
+          icon={<EqualizerIcon size={22} />}
+          ariaLabel={t('eq.title')}
+          active={eqPreset !== 'flat'}
+          onClick={onOpenEq}
+        />
+        <ToolButton
+          icon={<LyricsIcon size={22} />}
+          ariaLabel={t('lyrics.toggle')}
+          active={lyricsOpen}
+          onClick={onToggleLyrics}
+        />
+        <ToolButton
+          icon={<GaugeIcon size={22} />}
+          ariaLabel={t('speed.open')}
+          active={vibePreset !== 'normal'}
+          onClick={onOpenSpeed}
+        />
+      </div>
+      {/* Row 2 — two secondary tools, centred and the same width as the row above. */}
+      <div className="mx-auto flex w-2/3 items-stretch gap-1">
+        <ToolButton
+          icon={<QualityIcon size={22} />}
+          ariaLabel={`${t('quality.title')}: ${qualityBadge}`}
+          onClick={onOpenQuality}
+        />
+        <ToolButton
+          icon={<MoonIcon size={22} />}
+          ariaLabel={t('sleep.open')}
+          active={sleepPreset !== 'off'}
+          onClick={onOpenSleep}
+        />
+      </div>
     </div>
   )
 }

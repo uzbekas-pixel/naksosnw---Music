@@ -30,7 +30,8 @@ let pendingGains: number[] = EQ_FREQUENCIES.map(() => 0)
 /** Persisted between graph rebuilds: the wet amount, 0 (dry) .. 1 (fully wet). */
 let pendingReverb = 0
 
-const spectrum = new Uint8Array(32) // fftSize 64 -> 32 bins
+/** Reused FFT scratch buffer; sized to the analyser's bin count the moment it is attached. */
+let spectrum = new Uint8Array(0)
 let fadePrevVolume: number | null = null
 
 /**
@@ -93,7 +94,9 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
 
   setup = (async () => {
     try {
-      const context = new AudioContext()
+      // 'playback' trades interactive latency for larger internal buffers: the EQ, reverb and
+      // analyser all run on the audio thread, and this is what keeps that chain from underrunning.
+      const context = new AudioContext({ latencyHint: 'playback' })
       opened = context
       if (context.state !== 'running') await context.resume().catch(() => undefined)
       if (context.state !== 'running') {
@@ -166,6 +169,9 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       reverbDry = dry
       reverbWet = wet
       analyser = analyserNode
+      // Allocate once, to the exact bin count, so the visualizer loop never reallocates or reads
+      // past the end of its scratch buffer.
+      spectrum = new Uint8Array(analyserNode ? analyserNode.frequencyBinCount : 0)
 
       context.onstatechange = () => {
         for (const listener of stateListeners) listener(context.state)
@@ -246,7 +252,7 @@ export function setReverbMix(amount: number): void {
 
 /** Fills `out` with 0..1 levels (low to mid frequencies). Returns false if no analyser is attached. */
 export function readLevels(out: number[]): boolean {
-  if (!analyser) return false
+  if (!analyser || spectrum.length === 0) return false
   analyser.getByteFrequencyData(spectrum)
   const usable = Math.floor(spectrum.length * 0.7) // top bins are mostly empty
   const per = usable / out.length

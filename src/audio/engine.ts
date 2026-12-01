@@ -18,10 +18,16 @@ class AudioEngine {
   // Re-applied on every load, since the load algorithm resets playbackRate to defaultPlaybackRate.
   private rate = 1
   private preservePitch = true
+  /**
+   * The active media URL, held strongly for as long as it plays. Keeping our own reference means a
+   * GC pass between `load()` and the first decoded frame can never drop the stream — a freshly
+   * created `blob:` source is otherwise referenced only by the element's own attribute.
+   */
+  private currentSrc: string | null = null
 
   constructor() {
     const el = document.createElement('audio')
-    el.preload = 'auto'
+    el.preload = 'auto' // buffer ahead for gapless advance; the app always plays a known next track
     el.setAttribute('playsinline', '')
     el.hidden = true
     // Attached to the DOM so browsers treat it as a regular media element.
@@ -31,11 +37,19 @@ class AudioEngine {
     this.el = el
   }
 
-  /** Swap the source on the SAME element (keeps iOS background-playback permission). */
+  /**
+   * Swap the source on the SAME element (keeps iOS background-playback permission). Assigning `src`
+   * already runs the load algorithm, so `load()` is only called when the URL is unchanged (a replay
+   * or a retry) — the old double-load aborted the in-flight fetch and could stall the first frames.
+   */
   load(src: string) {
     this.switching = true
-    this.el.src = src
-    this.el.load()
+    if (this.currentSrc !== src) {
+      this.currentSrc = src
+      this.el.src = src
+    } else {
+      this.el.load()
+    }
     // The element keeps our speed / pitch across track changes rather than snapping back to 1×.
     this.applyRate()
     this.applyPitch()
@@ -125,6 +139,7 @@ class AudioEngine {
     this.el.pause()
     this.el.removeAttribute('src')
     this.el.load()
+    this.currentSrc = null
     this.el.remove()
   }
 }

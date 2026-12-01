@@ -140,6 +140,13 @@ const en = {
   'nowPlaying.album': 'Playing from {name}',
   'nowPlaying.playlist': 'Playing from {name}',
   'nowPlaying.playing': 'Playing',
+
+  'lyrics.toggle': 'Lyrics',
+  'lyrics.title': 'Lyrics',
+  'lyrics.loading': 'Loading lyrics…',
+  'lyrics.none': 'Lyrics not found',
+  'lyrics.retry': 'Try again',
+
   'common.album': 'album',
   'common.playlist': 'playlist',
   'common.off': 'Off',
@@ -189,11 +196,12 @@ const en = {
   'search.voiceError': 'Didn’t catch that. Please try again.',
 
   'drop.title': 'Drop to add',
-  'drop.subtitle': 'MP3, M4A, WAV or OGG · stored on this device',
+  'drop.subtitle': 'MP3 only · stored on this device',
 
   'import.adding': 'Adding {done} / {total}',
   'import.alreadyRunning': 'An import is already running',
   'import.notAudio': 'Not an audio file',
+  'import.notMp3': 'Only .mp3 files are supported',
   'import.duplicate': 'Already added',
   'import.noSpace': 'Not enough storage space',
   'import.failed': 'Import failed',
@@ -500,6 +508,13 @@ const uz: Dict = {
   'nowPlaying.album': '“{name}” dan ijro etilmoqda',
   'nowPlaying.playlist': '“{name}” dan ijro etilmoqda',
   'nowPlaying.playing': 'Ijro etilmoqda',
+
+  'lyrics.toggle': 'Qo‘shiq matni',
+  'lyrics.title': 'Qo‘shiq matni',
+  'lyrics.loading': 'Matn yuklanmoqda…',
+  'lyrics.none': 'Qo‘shiq matni topilmadi',
+  'lyrics.retry': 'Qayta urinish',
+
   'common.album': 'albom',
   'common.playlist': 'playlist',
   'common.off': 'O‘chiq',
@@ -549,11 +564,12 @@ const uz: Dict = {
   'search.voiceError': 'Eshitilmadi. Qaytadan urinib ko‘ring.',
 
   'drop.title': 'Qo‘shish uchun tashlang',
-  'drop.subtitle': 'MP3, M4A, WAV yoki OGG · shu qurilmada saqlanadi',
+  'drop.subtitle': 'Faqat MP3 · shu qurilmada saqlanadi',
 
   'import.adding': 'Qo‘shilmoqda {done} / {total}',
   'import.alreadyRunning': 'Import allaqachon davom etmoqda',
   'import.notAudio': 'Audio fayl emas',
+  'import.notMp3': 'Faqat .mp3 fayllar qo‘llab-quvvatlanadi',
   'import.duplicate': 'Allaqachon qo‘shilgan',
   'import.noSpace': 'Xotira yetarli emas',
   'import.failed': 'Import amalga oshmadi',
@@ -859,6 +875,13 @@ const ru: Dict = {
   'nowPlaying.album': 'Играет из «{name}»',
   'nowPlaying.playlist': 'Играет из «{name}»',
   'nowPlaying.playing': 'Играет',
+
+  'lyrics.toggle': 'Текст песни',
+  'lyrics.title': 'Текст песни',
+  'lyrics.loading': 'Загрузка текста…',
+  'lyrics.none': 'Текст песни не найден',
+  'lyrics.retry': 'Повторить',
+
   'common.album': 'альбом',
   'common.playlist': 'плейлист',
   'common.off': 'Выкл',
@@ -908,11 +931,12 @@ const ru: Dict = {
   'search.voiceError': 'Не расслышал. Попробуйте ещё раз.',
 
   'drop.title': 'Перетащите, чтобы добавить',
-  'drop.subtitle': 'MP3, M4A, WAV или OGG · хранится на этом устройстве',
+  'drop.subtitle': 'Только MP3 · хранится на этом устройстве',
 
   'import.adding': 'Добавление {done} / {total}',
   'import.alreadyRunning': 'Импорт уже выполняется',
   'import.notAudio': 'Не аудиофайл',
+  'import.notMp3': 'Поддерживаются только файлы .mp3',
   'import.duplicate': 'Уже добавлен',
   'import.noSpace': 'Недостаточно места',
   'import.failed': 'Не удалось импортировать',

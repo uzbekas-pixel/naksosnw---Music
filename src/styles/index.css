@@ -16,8 +16,8 @@
 
   /* Single accent: warm amber */
   --color-accent:  #FFB020;
-  /* Dark ink that stays legible on top of any accent fill (buttons, pills). */
-  --color-on-accent: #0E0E10;
+  /* Ink over an accent fill; `applyAppearance` recomputes this from the accent's luminance. */
+  --color-on-accent: #09090B;
 
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;

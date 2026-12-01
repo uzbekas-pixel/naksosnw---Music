@@ -164,6 +164,38 @@ function syncVibe(rate: number, preservePitch: boolean, reverbMix: number): void
   if (reverbMix > 0) void activateAudioGraph()
 }
 
+/** Contrast-safe inks for accent-filled surfaces. */
+const ON_ACCENT_LIGHT = '#FFFFFF'
+const ON_ACCENT_DARK = '#09090B'
+
+/** Parse `#RGB` / `#RRGGBB` into an sRGB triple; `undefined` when the value isn't a plain hex. */
+function hexToRgb(hex: string): [number, number, number] | undefined {
+  const value = hex.trim().replace(/^#/, '')
+  const full = value.length === 3 ? value.replace(/./g, (c) => c + c) : value
+  if (!/^[0-9a-f]{6}$/i.test(full)) return undefined
+  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)]
+}
+
+/** WCAG 2.1 relative luminance: 0 = black, 1 = white. */
+export function relativeLuminance(hex: string): number | undefined {
+  const rgb = hexToRgb(hex)
+  if (!rgb) return undefined
+  const [r, g, b] = rgb.map((v) => {
+    const c = v / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/**
+ * Ink colour that stays legible on top of an accent fill: crisp white on dark / medium-dark
+ * accents (violet, indigo, crimson), near-black only on genuinely bright ones (amber, cyan).
+ */
+export function onAccentFor(accent: string): string {
+  const luminance = relativeLuminance(accent)
+  return luminance !== undefined && luminance <= 0.5 ? ON_ACCENT_LIGHT : ON_ACCENT_DARK
+}
+
 /** Override the design tokens the Tailwind utilities read from. */
 export function applyAppearance(theme: ThemeKey, accent: string): void {
   if (typeof document === 'undefined') return
@@ -177,6 +209,7 @@ export function applyAppearance(theme: ThemeKey, accent: string): void {
   root.style.setProperty('--color-line', palette.line)
   root.style.setProperty('--color-line-strong', palette.lineStrong)
   root.style.setProperty('--color-accent', accent)
+  root.style.setProperty('--color-on-accent', onAccentFor(accent))
 }
 
 /** Keep the document language in sync for screen readers and hyphenation. */
