@@ -22,6 +22,9 @@ export function Header() {
   const location = useLocation()
   const navigate = useNavigate()
   const onSettings = location.pathname === '/settings'
+  // The Home/Albums tabs are a top-level affordance: shown on those two routes only, so detail
+  // views (artist, album, playlist, settings…) keep a quiet header with just the brand and profile.
+  const showTabs = location.pathname === '/' || location.pathname === '/albums'
   const profileName = useProfile((s) => s.name)
   const avatarId = useProfile((s) => s.avatarId)
   const avatarImage = useProfile((s) => s.avatarImage)
@@ -61,34 +64,36 @@ export function Header() {
             </button>
           </div>
         </div>
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <nav
-            aria-label={t('nav.primary')}
-            className="inline-flex w-fit items-center gap-1 rounded-full border border-line bg-raised p-1"
-          >
-            <NavLink to="/" end className={({ isActive }) => seg(isActive)}>
-              {t('nav.home')}
-            </NavLink>
-            <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
-              {t('nav.albums')}
-            </NavLink>
-          </nav>
-          <button
-            type="button"
-            aria-label={t('game.open')}
-            title={t('game.open')}
-            onClick={() => {
-              if (total < 4) {
-                useLocalTracks.getState().notify('warn', t('game.needTracks'))
-                return
-              }
-              useUi.getState().openGame()
-            }}
-            className="hairline grid h-8 w-8 place-items-center rounded-sm text-dim transition-colors hover:bg-raised-2 hover:text-accent"
-          >
-            <GamepadIcon size={16} />
-          </button>
-        </div>
+        {showTabs && (
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <nav
+              aria-label={t('nav.primary')}
+              className="inline-flex w-fit items-center gap-1 rounded-full border border-line bg-raised p-1"
+            >
+              <NavLink to="/" end className={({ isActive }) => seg(isActive)}>
+                {t('nav.home')}
+              </NavLink>
+              <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
+                {t('nav.albums')}
+              </NavLink>
+            </nav>
+            <button
+              type="button"
+              aria-label={t('game.open')}
+              title={t('game.open')}
+              onClick={() => {
+                if (total < 4) {
+                  useLocalTracks.getState().notify('warn', t('game.needTracks'))
+                  return
+                }
+                useUi.getState().openGame()
+              }}
+              className="hairline grid h-8 w-8 place-items-center rounded-sm text-dim transition-colors hover:bg-raised-2 hover:text-accent"
+            >
+              <GamepadIcon size={16} />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   )

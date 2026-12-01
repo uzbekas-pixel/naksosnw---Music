@@ -1,13 +1,21 @@
 import { t } from '@/lib/i18n'
 
 /**
- * MP3 only. The `audio/*` wildcard makes Android pop its "Voice Recorder" intent chooser; naming
- * the one real type and container routes straight to the file/music picker with its Audio filter.
+ * Every audio container the app imports, plus the `audio/*` wildcard. The explicit extensions stop
+ * Android's file/music picker from hiding tracks in folders like Mi Music, Download or Music, while
+ * the wildcard catches anything the named types miss.
  */
-export const FILE_ACCEPT = '.mp3,audio/mpeg'
+export const FILE_ACCEPT = 'audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg,.oga,.opus'
 
-/** What the File System Access picker limits itself to — a single MIME type. */
-const PICKER_ACCEPT: Record<string, string[]> = { 'audio/mpeg': ['.mp3'] }
+/** What the File System Access picker offers — one entry per accepted MIME type. */
+const PICKER_ACCEPT: Record<string, string[]> = {
+  'audio/mpeg': ['.mp3'],
+  'audio/mp4': ['.m4a'],
+  'audio/wav': ['.wav'],
+  'audio/flac': ['.flac'],
+  'audio/aac': ['.aac'],
+  'audio/ogg': ['.ogg', '.oga', '.opus'],
+}
 
 /** Minimal shape of the File System Access API we rely on (absent from the default DOM lib). */
 interface FilePickerType {
@@ -37,7 +45,7 @@ export async function pickAudioFiles(): Promise<File[] | undefined> {
   try {
     const handles = await pick({
       multiple: true,
-      types: [{ description: 'MP3 audio', accept: PICKER_ACCEPT }],
+      types: [{ description: 'Audio', accept: PICKER_ACCEPT }],
     })
     return await Promise.all(handles.map((handle) => handle.getFile()))
   } catch {
@@ -61,9 +69,9 @@ function extensionOf(name: string): string {
   return i >= 0 ? name.slice(i + 1).toLowerCase() : ''
 }
 
-/** Strict: MP3 only — an `.mp3` name (case-insensitive) or the canonical `audio/mpeg` MIME. */
-export function isMp3File(file: File): boolean {
-  return file.name.toLowerCase().endsWith('.mp3') || file.type === 'audio/mpeg'
+/** A file worth importing: a known audio extension (case-insensitive) or any `audio/*` MIME. */
+export function isAudioFile(file: File): boolean {
+  return EXT_MIME[extensionOf(file.name)] !== undefined || file.type.startsWith('audio/')
 }
 
 export function mimeFor(file: File): string {

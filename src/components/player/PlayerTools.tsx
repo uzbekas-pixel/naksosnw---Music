@@ -109,7 +109,18 @@ function ToolButton({
   )
 }
 
-/** Quick-access utilities pinned under the transport controls in the full-screen player. */
+/** Shared state behind the quick-access tools: the active flags and the quality badge label. */
+function useToolState() {
+  const t = useT()
+  const quality = useSettings((s) => s.quality)
+  const eqPreset = useSettings((s) => s.eqPreset)
+  const vibePreset = useSettings((s) => s.vibePreset)
+  const sleepPreset = useSleepTimer((s) => s.preset)
+  const qualityBadge = t(QUALITY_OPTIONS.find((o) => o.value === quality)?.badgeKey ?? 'quality.badge.high')
+  return { t, eqPreset, vibePreset, sleepPreset, qualityBadge }
+}
+
+/** Quick-access utilities pinned under the transport controls in the full-screen player (mobile). */
 export function PlayerToolRow({
   onOpenEq,
   onOpenQuality,
@@ -125,13 +136,7 @@ export function PlayerToolRow({
   lyricsOpen: boolean
   onToggleLyrics: () => void
 }) {
-  const t = useT()
-  const quality = useSettings((s) => s.quality)
-  const eqPreset = useSettings((s) => s.eqPreset)
-  const vibePreset = useSettings((s) => s.vibePreset)
-  const sleepPreset = useSleepTimer((s) => s.preset)
-
-  const qualityBadge = t(QUALITY_OPTIONS.find((o) => o.value === quality)?.badgeKey ?? 'quality.badge.high')
+  const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-1 px-2 py-1">
@@ -170,6 +175,55 @@ export function PlayerToolRow({
           onClick={onOpenSleep}
         />
       </div>
+    </div>
+  )
+}
+
+/**
+ * Desktop-only: the same secondary tools, but revealed by hovering the album artwork instead of
+ * sitting under the transport controls — so the sheet's bottom edge stays clear on laptops.
+ * Laid out as a single glassmorphic pill bar so it reads as one tidy control rather than a
+ * loose cluster of buttons. No lyrics button here: on desktop that toggle lives next to the
+ * track title, always visible.
+ */
+export function PlayerCoverTools({
+  onOpenEq,
+  onOpenQuality,
+  onOpenSleep,
+  onOpenSpeed,
+}: {
+  onOpenEq: () => void
+  onOpenQuality: () => void
+  onOpenSleep: () => void
+  onOpenSpeed: () => void
+}) {
+  const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
+
+  const tools = [
+    { icon: <EqualizerIcon size={20} />, label: t('eq.title'), active: eqPreset !== 'flat', onClick: onOpenEq },
+    { icon: <GaugeIcon size={20} />, label: t('speed.open'), active: vibePreset !== 'normal', onClick: onOpenSpeed },
+    { icon: <QualityIcon size={20} />, label: `${t('quality.title')}: ${qualityBadge}`, active: false, onClick: onOpenQuality },
+    { icon: <MoonIcon size={20} />, label: t('sleep.open'), active: sleepPreset !== 'off', onClick: onOpenSleep },
+  ]
+
+  return (
+    <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-sm">
+      {tools.map((tool) => (
+        <button
+          key={tool.label}
+          type="button"
+          onClick={tool.onClick}
+          aria-label={tool.label}
+          title={tool.label}
+          className={`grid h-11 w-11 place-items-center rounded-full border transition-all duration-200 ease-out motion-reduce:transition-none ${
+            tool.active
+              ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_rgba(255,176,32,0.35)]'
+              : 'border-white/10 bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
+          }`}
+        >
+          {tool.icon}
+        </button>
+      ))}
     </div>
   )
 }

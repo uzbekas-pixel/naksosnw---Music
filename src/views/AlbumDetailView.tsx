@@ -1,8 +1,10 @@
-import { useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { tCount, useT } from '@/lib/i18n'
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { navigateBack } from '@/lib/nav'
+import { BackIcon } from '@/components/icons-extra'
+import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { PlayIcon, ShuffleIcon } from '@/components/icons'
@@ -12,7 +14,10 @@ import type { QueueContext } from '@/data/types'
 export function AlbumDetailView() {
   const t = useT()
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
+  const location = useLocation()
   const albums = useLibrary((s) => s.albumsById)
+  const status = useLibrary((s) => s.status)
   const getAlbumTracks = useLibrary((s) => s.getAlbumTracks)
   const playQueue = usePlayer((s) => s.playQueue)
   const shufflePlay = usePlayer((s) => s.shufflePlay)
@@ -20,7 +25,17 @@ export function AlbumDetailView() {
   const album = id ? albums[id] : null
   const tracks = album ? getAlbumTracks(album.id) : []
 
+  // The album lookup is empty on the frame a cold start mounts this view, so an unfinished load
+  // gets a spinner instead of the not-found state — which would otherwise flash before the data
+  // arrives (and would be plain wrong for a perfectly valid album).
   if (!album) {
+    if (status !== 'ready') {
+      return (
+        <section className="pt-5">
+          <LibraryPending status={status} />
+        </section>
+      )
+    }
     return <EmptyState title={t('album.notFound')} body={t('album.notFound.body')} />
   }
 
@@ -36,7 +51,18 @@ export function AlbumDetailView() {
 
   return (
     <section className="pt-5">
-      <div className="px-4 mb-6">
+      {/* Returns to the view the album was opened from (`location.state.from`) — Home's shelf, say —
+          stepping back through history otherwise, so a deep link still lands somewhere sensible. */}
+      <button
+        type="button"
+        onClick={() => navigateBack(navigate, location, '/albums')}
+        className="inline-flex items-center gap-2 text-sm text-dim hover:text-fg"
+      >
+        <BackIcon size={16} />
+        {t('action.back')}
+      </button>
+
+      <div className="mt-5 px-4 mb-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
           {/* Artwork */}
           <div className="shrink-0">

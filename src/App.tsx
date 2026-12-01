@@ -4,6 +4,7 @@ import { HomeView } from '@/views/HomeView'
 import { LikedView } from '@/views/LikedView'
 import { AlbumsView } from '@/views/AlbumsView'
 import { AlbumDetailView } from '@/views/AlbumDetailView'
+import { ArtistView } from '@/views/ArtistView'
 import { PlaylistDetailView } from '@/views/PlaylistDetailView'
 import { MyPlaylistsView } from '@/views/MyPlaylistsView'
 import { MyPlaylistView } from '@/views/MyPlaylistView'
@@ -19,6 +20,7 @@ export default function App() {
           <Route index element={<HomeView />} />
           <Route path="albums" element={<AlbumsView />} />
           <Route path="albums/:id" element={<AlbumDetailView />} />
+          <Route path="artists/:name" element={<ArtistView />} />
           <Route path="playlists/:id" element={<PlaylistDetailView />} />
           <Route path="liked" element={<LikedView />} />
           <Route path="*" element={<Navigate to="/" replace />} />

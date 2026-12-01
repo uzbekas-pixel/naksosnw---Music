@@ -29,6 +29,9 @@ export function AppShell() {
   // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
   const onHeroRoute = pathname === '/'
   const showPlayerBar = hasTrack && !onHeroRoute
+  // The artist page is a full-bleed hero: the navbar is hidden so the banner reaches the top edge,
+  // and the floating back button inside ArtistView handles navigation instead.
+  const onArtistRoute = pathname.startsWith('/artists/')
 
   // Swipe between Library and Albums only while one of them is showing; `navigate` keeps the
   // URL and the header tabs in sync, and view data lives in the stores so nothing is lost.
@@ -51,7 +54,7 @@ export function AppShell() {
   }, [])
   return (
     <div className="flex h-dvh flex-col">
-      <Header />
+      {!onArtistRoute && <Header />}
       {/* Only the content scrolls; header and player bar stay put. */}
       <main
         onTouchStart={tabSwipe.onTouchStart}

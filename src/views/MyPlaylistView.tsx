@@ -1,13 +1,14 @@
 import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { BackIcon, CameraIcon, PencilIcon, ResetIcon, TrashIcon } from '@/components/icons-extra'
 import { PlayIcon, ShuffleIcon } from '@/components/icons'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { t as translate, tCount, useT } from '@/lib/i18n'
+import { navigateBack } from '@/lib/nav'
 import { useDurations } from '@/store/durations'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
@@ -26,6 +27,7 @@ export function MyPlaylistView() {
   const t = useT()
   const { id = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const location = useLocation()
   const status = useLibrary((s) => s.status)
   const tracksById = useLibrary((s) => s.tracksById)
   const playlist = useUserPlaylists((s) => s.playlists.find((p) => p.id === id))
@@ -52,10 +54,19 @@ export function MyPlaylistView() {
     return sum
   }, [tracks, measured])
 
+  // A playlist this device never saved (deleted, or a stale link) is "not found"; an unfinished
+  // library load is not, and gets a spinner so neither state flashes for a frame.
   if (!playlist) {
+    if (status !== 'ready') {
+      return (
+        <section className="pt-5">
+          <LibraryPending status={status} />
+        </section>
+      )
+    }
     return (
       <section className="pt-5">
-        <EmptyState title={status === 'ready' ? t('playlist.notFound') : t('library.loading')} />
+        <EmptyState title={t('playlist.notFound')} />
         <Link to="/my-playlists" className="text-sm text-accent">{t('playlist.backToPlaylists')}</Link>
       </section>
     )
@@ -83,12 +94,21 @@ export function MyPlaylistView() {
     .filter(Boolean)
     .join(' · ')
 
+  // Prefer the origin recorded in `location.state` (Home, the Albums tab, another view…); otherwise
+  // step back one history entry. Falls back to the playlists index only when there is nothing to
+  // return to — a cold start or a directly-opened URL.
+  const goBack = () => navigateBack(navigate, location, '/my-playlists')
+
   return (
     <section className="pt-5">
-      <Link to="/my-playlists" className="inline-flex items-center gap-2 text-sm text-dim hover:text-fg">
+      <button
+        type="button"
+        onClick={goBack}
+        className="inline-flex items-center gap-2 text-sm text-dim hover:text-fg"
+      >
         <BackIcon size={16} />
-        {t('section.playlists')}
-      </Link>
+        {t('action.back')}
+      </button>
 
       <div className="mt-5 flex flex-col gap-6 sm:flex-row sm:items-end">
         <div className="relative h-44 w-44 shrink-0 sm:h-52 sm:w-52">
@@ -179,7 +199,11 @@ export function MyPlaylistView() {
       </div>
 
       <div className="mt-6">
-        {tracks.length === 0 ? (
+        {/* The playlist itself is stored locally, but its tracks come from the library: until that
+            resolves the list would simply look empty, so hold the spinner instead. */}
+        {status !== 'ready' ? (
+          <LibraryPending status={status} />
+        ) : tracks.length === 0 ? (
           <EmptyState title={t('playlist.empty.title')} body={t('playlist.empty.body')} />
         ) : (
           <TrackList tracks={tracks} context={context} playlistId={playlist.id} onRemoveTrack={handleRemoveTrack} />

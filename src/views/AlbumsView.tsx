@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PlusIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
@@ -21,6 +21,7 @@ export function AlbumsView() {
   const playlists = useUserPlaylists((s) => s.playlists)
   const liked = useLikedTracks()
   const navigate = useNavigate()
+  const location = useLocation()
   const [creating, setCreating] = useState(false)
 
   return (
@@ -44,7 +45,7 @@ export function AlbumsView() {
 
             {playlists.map((p) => (
               <li key={p.id}>
-                <Link to={`/my-playlists/${p.id}`} className="group block">
+                <Link to={`/my-playlists/${p.id}`} state={{ from: location.pathname }} className="group block">
                   <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
                     <PlaylistCover trackIds={p.trackIds} name={p.name} artwork={p.artwork} className="aspect-square w-full" />
                     <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
@@ -112,7 +113,7 @@ export function AlbumsView() {
               onSubmit={(name) => {
                 const id = useUserPlaylists.getState().create(name)
                 setCreating(false)
-                navigate(`/my-playlists/${id}`)
+                navigate(`/my-playlists/${id}`, { state: { from: location.pathname } })
               }}
               onCancel={() => setCreating(false)}
             />

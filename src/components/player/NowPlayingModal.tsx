@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDownIcon, ListIcon } from '@/components/icons'
+import { ChevronDownIcon, ListIcon, LyricsIcon } from '@/components/icons'
+import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { t as translate, useT } from '@/lib/i18n'
@@ -11,7 +12,7 @@ import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
 import { LyricsView } from './LyricsView'
 import { MeshAura } from './MeshAura'
-import { PlayerToolRow } from './PlayerTools'
+import { PlayerCoverTools, PlayerToolRow } from './PlayerTools'
 import { ProgressBar } from './ProgressBar'
 import { TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
@@ -37,6 +38,8 @@ function contextLabel(
       return translate('nowPlaying.smart', {
         name: isSmartPlaylistId(ctx.id) ? translate(SMART_PLAYLIST_TITLE[ctx.id]) : translate('common.playlist'),
       })
+    case 'artist':
+      return translate('nowPlaying.artist', { name: ctx.name })
     case 'autoplay':
       return translate('nowPlaying.autoplay')
   }
@@ -150,88 +153,122 @@ export function NowPlayingModal({
               middle of the sheet instead of stretching apart. The group scrolls when short. */}
           <div className="my-auto flex w-full shrink-0 flex-col">
             <div
-              className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:py-10 ${
-                lyricsOpen ? 'md:max-w-5xl md:items-stretch md:gap-10' : 'md:max-w-4xl md:items-center md:gap-14'
+              className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:items-center md:py-10 ${
+                lyricsOpen ? 'md:max-w-6xl md:justify-center md:gap-12' : 'md:max-w-4xl md:gap-14'
               }`}
             >
-              {/* Player column. On mobile it stacks; on desktop the cover sits beside the info. Opening
-                  lyrics turns the desktop column vertical so the panel can take the right half. */}
+              {/* Player card. On mobile it stacks; on desktop the cover sits beside the info. Opening
+                  lyrics turns the desktop column vertical so the panel can take the right half. The
+                  secondary tools no longer sit below this column — on desktop they live in the cover's
+                  hover overlay, so nothing is clipped at the bottom of the viewport. */}
               <div
-                className={`flex min-w-0 flex-col gap-4 ${
-                  lyricsOpen ? 'md:w-[min(24rem,40vw)] md:shrink-0' : 'md:flex-1 md:flex-row md:items-center md:gap-14'
+                className={`flex min-w-0 flex-col ${
+                  lyricsOpen ? 'md:w-[min(24rem,40vw)] md:shrink-0 md:justify-center' : 'md:flex-1'
                 }`}
               >
                 <div
-                  onTouchStart={coverSwipe.onTouchStart}
-                  onTouchEnd={coverSwipe.onTouchEnd}
-                  className={`relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:max-w-none ${
-                    lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
+                  className={`flex min-w-0 flex-col gap-4 ${
+                    lyricsOpen ? '' : 'md:flex-row md:items-center md:gap-14'
                   }`}
                 >
                   <div
-                    className={`absolute inset-0 transition-opacity duration-300 motion-reduce:transition-none ${
-                      lyricsOpen ? 'max-md:pointer-events-none max-md:opacity-0' : 'opacity-100'
+                    onTouchStart={coverSwipe.onTouchStart}
+                    onTouchEnd={coverSwipe.onTouchEnd}
+                    className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:max-w-none ${
+                      lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
                     }`}
                   >
-                    <Artwork track={current} className="h-full w-full" />
+                    <div
+                      className={`absolute inset-0 transition-opacity duration-300 motion-reduce:transition-none ${
+                        lyricsOpen ? 'max-md:pointer-events-none max-md:opacity-0' : 'opacity-100'
+                      }`}
+                    >
+                      <Artwork track={current} className="h-full w-full" />
+                    </div>
+                    {/* Mobile: the lyrics take over the artwork's square — borderless, so they blend
+                        straight into the sheet instead of reading as a boxed panel. */}
+                    {lyricsOpen && (
+                      <div className="absolute inset-0 md:hidden">
+                        <div className="h-full w-full animate-fade overflow-hidden">
+                          <LyricsView key={current.id} track={current} />
+                        </div>
+                      </div>
+                    )}
+                    {/* Desktop: hovering the cover barely dims and softly blurs it, then reveals the
+                        secondary audio tools — the artwork stays clearly recognisable underneath.
+                        Focus within opens it too, so the tools stay reachable by keyboard. */}
+                    <div className="absolute inset-0 hidden items-center justify-center rounded-sm bg-black/35 opacity-0 backdrop-blur-sm transition-opacity duration-300 ease-out group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none md:flex">
+                      <PlayerCoverTools
+                        onOpenEq={onOpenEq}
+                        onOpenQuality={onOpenQuality}
+                        onOpenSleep={onOpenSleep}
+                        onOpenSpeed={onOpenSpeed}
+                      />
+                    </div>
                   </div>
-                  {/* Mobile: the lyrics take over the artwork's square, same rounded card shape. */}
-                  {lyricsOpen && (
-                    <div className="absolute inset-0 md:hidden">
-                      <div className="hairline h-full w-full animate-fade overflow-hidden rounded-sm bg-raised">
-                        <LyricsView key={current.id} track={current} />
+
+                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'md:flex-none' : 'flex-1'}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
+                        <ArtistLink artist={current.artist} />
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {/* Desktop: the lyrics toggle stays visible next to the title, so it never
+                            depends on hovering the cover. Mobile keeps it in the bottom tool bar. */}
+                        <div className="hidden md:block">
+                          <IconButton
+                            label={t('lyrics.toggle')}
+                            active={lyricsOpen}
+                            aria-pressed={lyricsOpen}
+                            onClick={() => setLyricsOpen((v) => !v)}
+                          >
+                            <LyricsIcon size={20} />
+                          </IconButton>
+                        </div>
+                        <LikeButton trackId={current.id} size="lg" />
+                        <TrackMenu track={current} triggerIcon="vertical" triggerSize="lg" />
                       </div>
                     </div>
-                  )}
+
+                    <ProgressBar />
+
+                    <div className="flex justify-center">
+                      <TransportControls size="lg" />
+                    </div>
+                  </div>
                 </div>
 
-                <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'md:flex-none' : 'flex-1'}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
-                      <p className="truncate text-dim">{current.artist}</p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <LikeButton trackId={current.id} size="lg" />
-                      <TrackMenu track={current} triggerIcon="vertical" triggerSize="lg" />
-                    </div>
-                  </div>
-
-                  <ProgressBar />
-
-                  <div className="flex justify-center">
-                    <TransportControls size="lg" />
-                  </div>
+                {/* Mobile only: the 2-row tool bar stays under the playback controls, with enough
+                    padding to clear the home indicator. On desktop these tools move into the cover's
+                    hover overlay, so the sheet no longer overflows a standard laptop screen. */}
+                <div className="mt-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden">
+                  <PlayerToolRow
+                    onOpenEq={onOpenEq}
+                    onOpenQuality={onOpenQuality}
+                    onOpenSleep={onOpenSleep}
+                    onOpenSpeed={onOpenSpeed}
+                    lyricsOpen={lyricsOpen}
+                    onToggleLyrics={() => setLyricsOpen((v) => !v)}
+                  />
                 </div>
               </div>
 
-              {/* Desktop: the lyrics panel unfolds to the right of the player. */}
+              {/* Desktop: the lyrics panel unfolds to the right of the player. It takes a fixed
+                  height (the same box the left column centres within) so both sides share one vertical
+                  axis instead of the panel drifting or sagging. Borderless and unfilled, so it reads
+                  as part of the sheet. */}
               <div
-                className={`hidden overflow-hidden transition-[max-width,opacity] duration-300 ease-out motion-reduce:transition-none md:flex md:min-w-0 md:flex-1 md:items-center ${
+                className={`hidden overflow-hidden transition-[max-width,opacity] duration-300 ease-out motion-reduce:transition-none md:flex md:min-w-0 md:flex-1 md:flex-col md:justify-center ${
                   lyricsOpen ? 'md:max-w-[46rem] md:opacity-100' : 'md:max-w-0 md:opacity-0'
                 }`}
               >
                 {lyricsOpen && (
-                  // Matches the player column's height but never grows taller than 70vh, so the panel
-                  // stays proportionate on tall monitors; the list scrolls inside it.
-                  <div className="hairline flex h-full max-h-[min(34rem,70vh)] w-full flex-col overflow-hidden rounded-sm bg-raised">
+                  <div className="flex h-[min(36rem,78vh)] w-full flex-col overflow-hidden">
                     <LyricsView key={current.id} track={current} />
                   </div>
                 )}
               </div>
-            </div>
-
-            {/* Audio tools sit just below the playback controls, with a steady gap and enough
-                bottom padding to clear the home indicator on phones. */}
-            <div className="mx-auto mt-8 w-full max-w-4xl pb-[max(1.5rem,env(safe-area-inset-bottom))] md:mt-10">
-              <PlayerToolRow
-                onOpenEq={onOpenEq}
-                onOpenQuality={onOpenQuality}
-                onOpenSleep={onOpenSleep}
-                onOpenSpeed={onOpenSpeed}
-                lyricsOpen={lyricsOpen}
-                onToggleLyrics={() => setLyricsOpen((v) => !v)}
-              />
             </div>
           </div>
         </div>

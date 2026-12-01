@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PlusIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
@@ -12,6 +12,7 @@ export function MyPlaylistsView() {
   const playlists = useUserPlaylists((s) => s.playlists)
   const [creating, setCreating] = useState(false)
   const navigate = useNavigate()
+  const location = useLocation()
 
   return (
     <section className="pt-5">
@@ -35,7 +36,7 @@ export function MyPlaylistsView() {
             submitLabel={t('action.create')}
             onSubmit={(name) => {
               const id = useUserPlaylists.getState().create(name)
-              navigate(`/my-playlists/${id}`)
+              navigate(`/my-playlists/${id}`, { state: { from: location.pathname } })
             }}
             onCancel={() => setCreating(false)}
           />
@@ -48,7 +49,7 @@ export function MyPlaylistsView() {
         <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
           {playlists.map((p) => (
             <li key={p.id}>
-              <Link to={`/my-playlists/${p.id}`} className="group block">
+              <Link to={`/my-playlists/${p.id}`} state={{ from: location.pathname }} className="group block">
                 <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
                   <PlaylistCover trackIds={p.trackIds} name={p.name} artwork={p.artwork} className="aspect-square w-full" />
                   <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />

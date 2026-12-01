@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { BackIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { tCount, useT } from '@/lib/i18n'
@@ -62,7 +62,7 @@ export function SmartPlaylistView() {
 
       <div className="mt-6">
         {status !== 'ready' ? (
-          <EmptyState title={t('library.loading')} />
+          <LibraryPending status={status} />
         ) : tracks.length === 0 ? (
           <EmptyState title={t(SMART_PLAYLIST_TITLE[smartId])} body={t(SMART_PLAYLIST_EMPTY[smartId])} />
         ) : (

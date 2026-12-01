@@ -72,6 +72,12 @@ const en = {
   'album.notFound.body': "The album you're looking for doesn't exist.",
   'album.noTracks': 'This album has no tracks yet.',
 
+  'artist.label': 'Artist',
+  'artist.notFound': 'Artist not found',
+  'artist.notFound.body': 'No tracks by this artist are in your library.',
+  'artist.choose': 'Choose an artist',
+  'artist.open': 'Open artist',
+
   'tracks.empty.title': 'No tracks',
 
   'action.play': 'Play',
@@ -139,6 +145,7 @@ const en = {
   'nowPlaying.search': 'Playing from search "{query}"',
   'nowPlaying.album': 'Playing from {name}',
   'nowPlaying.playlist': 'Playing from {name}',
+  'nowPlaying.artist': 'Playing from {name}',
   'nowPlaying.playing': 'Playing',
 
   'lyrics.toggle': 'Lyrics',
@@ -196,12 +203,11 @@ const en = {
   'search.voiceError': 'Didn’t catch that. Please try again.',
 
   'drop.title': 'Drop to add',
-  'drop.subtitle': 'MP3 only · stored on this device',
+  'drop.subtitle': 'Audio files · stored on this device',
 
   'import.adding': 'Adding {done} / {total}',
   'import.alreadyRunning': 'An import is already running',
   'import.notAudio': 'Not an audio file',
-  'import.notMp3': 'Only .mp3 files are supported',
   'import.duplicate': 'Already added',
   'import.noSpace': 'Not enough storage space',
   'import.failed': 'Import failed',
@@ -440,6 +446,12 @@ const uz: Dict = {
   'album.notFound.body': 'Siz izlagan albom mavjud emas.',
   'album.noTracks': 'Bu albomda hozircha trek yo‘q.',
 
+  'artist.label': 'Ijrochi',
+  'artist.notFound': 'Ijrochi topilmadi',
+  'artist.notFound.body': 'Kutubxonangizda bu ijrochining treklari yo‘q.',
+  'artist.choose': 'Ijrochini tanlang',
+  'artist.open': 'Ijrochini ochish',
+
   'tracks.empty.title': 'Trek yo‘q',
 
   'action.play': 'Ijro etish',
@@ -507,6 +519,7 @@ const uz: Dict = {
   'nowPlaying.search': '“{query}” qidiruvidan ijro etilmoqda',
   'nowPlaying.album': '“{name}” dan ijro etilmoqda',
   'nowPlaying.playlist': '“{name}” dan ijro etilmoqda',
+  'nowPlaying.artist': '“{name}” dan ijro etilmoqda',
   'nowPlaying.playing': 'Ijro etilmoqda',
 
   'lyrics.toggle': 'Qo‘shiq matni',
@@ -564,12 +577,11 @@ const uz: Dict = {
   'search.voiceError': 'Eshitilmadi. Qaytadan urinib ko‘ring.',
 
   'drop.title': 'Qo‘shish uchun tashlang',
-  'drop.subtitle': 'Faqat MP3 · shu qurilmada saqlanadi',
+  'drop.subtitle': 'Audio fayllar · shu qurilmada saqlanadi',
 
   'import.adding': 'Qo‘shilmoqda {done} / {total}',
   'import.alreadyRunning': 'Import allaqachon davom etmoqda',
   'import.notAudio': 'Audio fayl emas',
-  'import.notMp3': 'Faqat .mp3 fayllar qo‘llab-quvvatlanadi',
   'import.duplicate': 'Allaqachon qo‘shilgan',
   'import.noSpace': 'Xotira yetarli emas',
   'import.failed': 'Import amalga oshmadi',
@@ -807,6 +819,12 @@ const ru: Dict = {
   'album.notFound.body': 'Альбом, который вы ищете, не существует.',
   'album.noTracks': 'В этом альбоме пока нет треков.',
 
+  'artist.label': 'Исполнитель',
+  'artist.notFound': 'Исполнитель не найден',
+  'artist.notFound.body': 'В вашей библиотеке нет треков этого исполнителя.',
+  'artist.choose': 'Выберите исполнителя',
+  'artist.open': 'Открыть исполнителя',
+
   'tracks.empty.title': 'Нет треков',
 
   'action.play': 'Воспроизвести',
@@ -874,6 +892,7 @@ const ru: Dict = {
   'nowPlaying.search': 'Играет из поиска «{query}»',
   'nowPlaying.album': 'Играет из «{name}»',
   'nowPlaying.playlist': 'Играет из «{name}»',
+  'nowPlaying.artist': 'Играет из «{name}»',
   'nowPlaying.playing': 'Играет',
 
   'lyrics.toggle': 'Текст песни',
@@ -931,12 +950,11 @@ const ru: Dict = {
   'search.voiceError': 'Не расслышал. Попробуйте ещё раз.',
 
   'drop.title': 'Перетащите, чтобы добавить',
-  'drop.subtitle': 'Только MP3 · хранится на этом устройстве',
+  'drop.subtitle': 'Аудиофайлы · хранятся на этом устройстве',
 
   'import.adding': 'Добавление {done} / {total}',
   'import.alreadyRunning': 'Импорт уже выполняется',
   'import.notAudio': 'Не аудиофайл',
-  'import.notMp3': 'Поддерживаются только файлы .mp3',
   'import.duplicate': 'Уже добавлен',
   'import.noSpace': 'Недостаточно места',
   'import.failed': 'Не удалось импортировать',

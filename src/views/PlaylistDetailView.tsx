@@ -1,8 +1,10 @@
-import { useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { tCount, useT } from '@/lib/i18n'
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { navigateBack } from '@/lib/nav'
+import { BackIcon } from '@/components/icons-extra'
+import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { PlayIcon, ShuffleIcon } from '@/components/icons'
@@ -12,7 +14,10 @@ import type { QueueContext } from '@/data/types'
 export function PlaylistDetailView() {
   const t = useT()
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
+  const location = useLocation()
   const playlists = useLibrary((s) => s.playlistsById)
+  const status = useLibrary((s) => s.status)
   const getPlaylistTracks = useLibrary((s) => s.getPlaylistTracks)
   const playQueue = usePlayer((s) => s.playQueue)
   const shufflePlay = usePlayer((s) => s.shufflePlay)
@@ -20,7 +25,16 @@ export function PlaylistDetailView() {
   const playlist = id ? playlists[id] : null
   const tracks = playlist ? getPlaylistTracks(playlist.id) : []
 
+  // Same first-frame hazard as the album detail: the lookup table is empty until library.json
+  // resolves, so an unfinished load shows a spinner rather than a not-found flash.
   if (!playlist) {
+    if (status !== 'ready') {
+      return (
+        <section className="pt-5">
+          <LibraryPending status={status} />
+        </section>
+      )
+    }
     return <EmptyState title={t('playlist.notFound')} body={t('playlist.notFound.body')} />
   }
 
@@ -36,7 +50,18 @@ export function PlaylistDetailView() {
 
   return (
     <section className="pt-5">
-      <div className="px-4 mb-6">
+      {/* Returns to the view the playlist was opened from (`location.state.from`), stepping back
+          through history otherwise; the Albums tab is the fallback when there is no earlier view. */}
+      <button
+        type="button"
+        onClick={() => navigateBack(navigate, location, '/albums')}
+        className="inline-flex items-center gap-2 text-sm text-dim hover:text-fg"
+      >
+        <BackIcon size={16} />
+        {t('action.back')}
+      </button>
+
+      <div className="mt-5 px-4 mb-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
           {/* Artwork */}
           <div className="shrink-0">

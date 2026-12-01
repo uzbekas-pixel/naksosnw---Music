@@ -25,10 +25,62 @@ const FADE_MASK =
 
 /**
  * Half a panel of breathing room above and below the list, so the very first and very last line can
- * still reach the middle of the panel when they are active. The mobile panel is a square, so `50%`
- * of its width is exactly half its height; the desktop panel is capped at 70vh, so 35vh is half.
+ * still reach the middle of the panel when they are active. Both values stay at or above half the
+ * panel's height — the mobile panel is at most 40dvh tall, the desktop one is fixed at
+ * `h-[min(36rem,78vh)]` — so the active line always has room to sit dead centre instead of looking
+ * trapped against an edge.
  */
-const CENTERING_PAD = 'py-[50%] md:py-[35vh]'
+const CENTERING_PAD = 'py-[35vh] md:py-[40vh]'
+
+/** Seconds before the first line at which the intro dots hand over to the 3-2-1 countdown. */
+const COUNTDOWN_LEAD = 3
+
+/** Staggered delays that turn four identical dots into a left-to-right wave. */
+const DOT_DELAYS = [
+  '[animation-delay:0ms]',
+  '[animation-delay:150ms]',
+  '[animation-delay:300ms]',
+  '[animation-delay:450ms]',
+]
+
+/** Pulsing 4-dot wave shown through an instrumental intro, letting the user know vocals are coming. */
+function IntroDots() {
+  return (
+    <div className="flex items-center gap-2">
+      {DOT_DELAYS.map((delay) => (
+        <span
+          key={delay}
+          className={`h-2.5 w-2.5 rounded-full bg-fg animate-dot motion-reduce:animate-none ${delay}`}
+        />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Intro indicator sitting over the lyrics: the pulsing dots while the intro is long, then a 3-2-1
+ * countdown in the last seconds, fading out as soon as the first line becomes active. It stays
+ * mounted while hidden (`opacity-0`) so that hand-over is a smooth fade rather than a hard cut, and
+ * never takes pointer events away from the lyric lines.
+ */
+function IntroOverlay({ stage }: { stage: number }) {
+  return (
+    <div
+      aria-hidden={stage < 0}
+      className={`pointer-events-none absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+        stage >= 0 ? 'opacity-100' : 'opacity-0'
+      }`}
+    >
+      {stage > 0 ? (
+        <span key={stage} className="tnum animate-fade text-5xl font-semibold text-fg md:text-6xl">
+          {stage}
+        </span>
+      ) : (
+        <IntroDots />
+      )}
+    </div>
+  )
+}
 
 /** Index of the last line whose timestamp has been reached (-1 before the first line). */
 function activeLineIndex(lines: LyricLine[], time: number): number {
@@ -93,6 +145,16 @@ export function LyricsView({ track }: { track: Track }) {
 
   // Re-render only at line boundaries, not on every 4 Hz progress tick.
   const activeIndex = useProgress((s) => (lines ? activeLineIndex(lines, s.currentTime) : -1))
+
+  // Intro stage, derived so it only re-renders when the value flips: 0 = dots (still >3s out),
+  // 3/2/1 = countdown, -1 = first line reached (overlay hidden).
+  const firstTime = lines?.[0]?.time
+  const introStage = useProgress((s) => {
+    if (firstTime === undefined) return -1
+    const left = firstTime - s.currentTime
+    if (left <= 0) return -1
+    return left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
+  })
 
   const containerRef = useRef<HTMLDivElement>(null)
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -168,32 +230,37 @@ export function LyricsView({ track }: { track: Track }) {
 
   if (lines) {
     return (
-      // `relative` makes this the offset parent, so `offsetTop` below is measured from the panel
-      // itself rather than from some ancestor further up the sheet.
-      <div
-        ref={containerRef}
-        className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
-      >
-        <div className={`flex flex-col gap-4 px-3 ${CENTERING_PAD}`}>
-          {lines.map((line, i) => {
-            const active = i === activeIndex
-            return (
-              <button
-                key={`${line.time}-${i}`}
-                ref={(el) => {
-                  lineRefs.current[i] = el
-                }}
-                type="button"
-                onClick={() => seek(line.time)}
-                className={`block w-full origin-left text-left text-lg font-medium leading-snug transition-all duration-300 motion-reduce:transition-none ${
-                  active ? 'scale-105 font-bold text-accent' : 'text-fg opacity-40 hover:opacity-70'
-                }`}
-              >
-                {line.text || '\u00A0'}
-              </button>
-            )
-          })}
+      // The wrapper is the positioning context for the intro overlay; the scroller inside stays the
+      // offset parent, so `offsetTop` below is still measured from the panel itself.
+      <div className="relative h-full min-h-0 w-full">
+        <div
+          ref={containerRef}
+          className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
+        >
+          <div className={`flex flex-col gap-4 px-3 text-center ${CENTERING_PAD}`}>
+            {lines.map((line, i) => {
+              const active = i === activeIndex
+              return (
+                <button
+                  key={`${line.time}-${i}`}
+                  ref={(el) => {
+                    lineRefs.current[i] = el
+                  }}
+                  type="button"
+                  onClick={() => seek(line.time)}
+                  className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
+                    active
+                      ? 'scale-105 text-lg font-bold text-accent md:text-2xl lg:text-3xl'
+                      : 'text-lg font-medium text-fg opacity-40 hover:opacity-70 md:text-xl lg:text-2xl'
+                  }`}
+                >
+                  {line.text || '\u00A0'}
+                </button>
+              )
+            })}
+          </div>
         </div>
+        <IntroOverlay stage={introStage} />
       </div>
     )
   }
@@ -201,9 +268,9 @@ export function LyricsView({ track }: { track: Track }) {
   // Plain (untimed) lyrics: a clean, non-interactive scroll.
   return (
     <div className="relative h-full min-h-0 w-full overflow-y-auto overscroll-contain">
-      <div className="flex flex-col gap-4 px-3 py-6">
+      <div className="flex flex-col gap-4 px-3 py-6 text-center">
         {lyrics.plain.map((line, i) => (
-          <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80">
+          <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
             {line}
           </p>
         ))}

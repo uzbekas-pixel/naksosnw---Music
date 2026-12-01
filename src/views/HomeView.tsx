@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { ListIcon, ShuffleIcon } from '@/components/icons'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
@@ -160,6 +160,7 @@ function VibeRow() {
 /** Horizontal shelf of albums, so the home screen still works for discovery. */
 function AlbumRow() {
   const t = useT()
+  const location = useLocation()
   const albums = useLibrary((s) => s.albums)
   if (albums.length === 0) return null
 
@@ -169,7 +170,7 @@ function AlbumRow() {
       <ul data-no-swipe className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
         {albums.map((album) => (
           <li key={album.id} className="w-36 shrink-0 sm:w-40">
-            <Link to={`/albums/${album.id}`} className="group block">
+            <Link to={`/albums/${album.id}`} state={{ from: location.pathname }} className="group block">
               <PlaylistCover trackIds={NO_TRACK_IDS} name={album.title} artwork={album.artwork} className="aspect-square w-full" />
               <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{album.title}</p>
               <p className="truncate text-xs text-dim">{album.artist}</p>
