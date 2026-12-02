@@ -6,6 +6,7 @@ import { Artwork } from '@/components/player/Artwork'
 import { useT } from '@/lib/i18n'
 import type { Track } from '@/data/types'
 import { useLocalTracks } from '@/store/localTracks'
+import { useOnlineTracks } from '@/store/onlineTracks'
 
 const FIELD = 'w-full rounded-sm border border-line bg-base px-3 py-2 text-sm text-fg placeholder:text-dim'
 const LABEL = 'font-mono text-[11px] uppercase tracking-[0.18em] text-dim'
@@ -52,7 +53,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
     if (next) setCleared(false)
   }
 
-  // Preview reflects the pending edit: a new file, the regenerated cover, or the current artwork.
+  // Preview reflects the pending edit: a new file, or the current artwork.
   const previewTrack: Track = {
     ...track,
     title,
@@ -64,11 +65,21 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
   const save = async () => {
     setSaving(true)
     try {
-      await useLocalTracks.getState().updateTrackMetadata(track.id, {
-        title: title.trim(),
-        artist: artist.trim(),
-        coverBlob: cleared ? null : (file ?? undefined),
-      })
+      const coverBlob = cleared ? null : (file ?? undefined)
+      if (track.online) {
+        // Discovered tracks live in the online store (localStorage), so edit them there.
+        await useOnlineTracks.getState().updateMetadata(track.id, {
+          title: title.trim(),
+          artist: artist.trim(),
+          coverBlob,
+        })
+      } else {
+        await useLocalTracks.getState().updateTrackMetadata(track.id, {
+          title: title.trim(),
+          artist: artist.trim(),
+          coverBlob,
+        })
+      }
     } finally {
       setSaving(false)
       onClose()

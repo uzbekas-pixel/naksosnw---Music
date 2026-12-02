@@ -61,6 +61,9 @@ async function runCrossfade(): Promise<void> {
 
   // Keep playing the outgoing track's tail on the secondary element, from where the primary left off.
   try {
+    // Match the primary element's CORS mode: it is what keeps a cross-origin preview audible once
+    // it is routed through the shared Web Audio graph.
+    tail.crossOrigin = outgoing.online ? 'anonymous' : null
     tail.src = outgoing.src
     tail.currentTime = engine.currentTime
     tail.volume = engine.el.volume

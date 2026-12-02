@@ -8,6 +8,7 @@ import { useT } from '@/lib/i18n'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useLocalTracks } from '@/store/localTracks'
+import { useOnlineTracks } from '@/store/onlineTracks'
 import { useIsLiked, useLikes } from '@/store/likes'
 import { useStats } from '@/store/stats'
 
@@ -60,25 +61,16 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
     setOpen(true)
   }
 
-  // Dismiss on Escape / resize / outside scroll.
+  // Dismiss on Escape only. Scroll and resize listeners are intentionally omitted: a stray scroll
+  // (momentum swipe, programmatic scroll, mobile URL-bar resize) would otherwise close the menu the
+  // instant it opened. The menu stays until the user picks an option or clicks the backdrop.
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close()
     }
-    const dismiss = () => setOpen(false)
-    const onScroll = (e: Event) => {
-      if (panelRef.current?.contains(e.target as Node)) return
-      setOpen(false)
-    }
     window.addEventListener('keydown', onKey)
-    window.addEventListener('resize', dismiss)
-    document.addEventListener('scroll', onScroll, true)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', dismiss)
-      document.removeEventListener('scroll', onScroll, true)
-    }
+    return () => window.removeEventListener('keydown', onKey)
   }, [open, close])
 
   // Desktop: anchor under the trigger, flip upward near the bottom edge.
@@ -194,6 +186,20 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     >
                       <TrashIcon size={16} className="text-red-400" />
                       {t('menu.deleteLocal')}
+                    </button>
+                  )}
+                  {track.online && (
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={DESTRUCTIVE_ITEM}
+                      onClick={() => {
+                        close()
+                        useOnlineTracks.getState().remove(track.id)
+                      }}
+                    >
+                      <TrashIcon size={16} className="text-red-400" />
+                      {t('menu.removeOnline')}
                     </button>
                   )}
                   {playlistId && (

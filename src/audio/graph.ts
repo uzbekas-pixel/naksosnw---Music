@@ -69,9 +69,15 @@ function isDesktopClass(): boolean {
 
 const clampDb = (db: number) => Math.min(EQ_MAX_DB, Math.max(EQ_MIN_DB, db))
 
-/** Cross-origin audio is silenced when routed through Web Audio, so the graph is only safe when every track is local. */
+/**
+ * Cross-origin audio is silenced when routed through Web Audio *unless* the element fetched it in
+ * CORS mode. Discovered preview tracks are marked `online` (their CDN answers with
+ * `Access-Control-Allow-Origin: *`) and are loaded with `crossOrigin="anonymous"` (see
+ * `engine.load`), so they may pass through the graph too — everything else must be same-origin.
+ */
 export function audioGraphAllowed(): boolean {
   return useLibrary.getState().tracks.every((track) => {
+    if (track.online) return true
     try {
       return new URL(track.src, location.href).origin === location.origin
     } catch {

@@ -41,11 +41,16 @@ class AudioEngine {
    * Swap the source on the SAME element (keeps iOS background-playback permission). Assigning `src`
    * already runs the load algorithm, so `load()` is only called when the URL is unchanged (a replay
    * or a retry) — the old double-load aborted the in-flight fetch and could stall the first frames.
+   *
+   * `cors` requests the resource in CORS mode. Cross-origin previews are only audible through the
+   * Web Audio graph when they are loaded that way, so online tracks pass `true`; every same-origin
+   * source stays in the default (opaque) mode.
    */
-  load(src: string) {
+  load(src: string, cors = false) {
     this.switching = true
     if (this.currentSrc !== src) {
       this.currentSrc = src
+      this.el.crossOrigin = cors ? 'anonymous' : null
       this.el.src = src
     } else {
       this.el.load()
@@ -128,6 +133,15 @@ class AudioEngine {
   get errorMessage(): string | null {
     const err = this.el.error
     return err ? (ERROR_MESSAGES[err.code] ?? 'Playback error') : null
+  }
+
+  /**
+   * True when the element is sitting on a failed source — a network / CORS / decode error. A failed
+   * load also emits 'pause', so callers must not mistake that for a user pause (see the player's
+   * `pause` handler): the element is dead, not paused, and silently skipping from it would loop.
+   */
+  get failed(): boolean {
+    return this.el.error !== null
   }
 
   on(event: EngineEvent, fn: () => void): () => void {

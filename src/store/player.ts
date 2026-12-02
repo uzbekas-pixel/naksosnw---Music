@@ -18,6 +18,10 @@ interface PlayerState {
   status: PlayStatus
   loading: boolean          // buffering / loading a new source
   error: string | null
+  /** True once error handling gave up advancing: the rest of the queue looks unplayable. */
+  fatal: boolean
+  /** Bumped on every handled failure, so a listener can react without comparing error strings. */
+  errorSeq: number
   // settings (persisted)
   shuffle: boolean
   repeat: RepeatMode
@@ -44,6 +48,11 @@ interface PlayerState {
 }
 
 let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
+/**
+ * How many consecutive failed tracks the player will skip past before it gives up. Without this a
+ * broken queue (offline, every stream URL expired) would silently race through the entire library.
+ */
+const MAX_CONSECUTIVE_ERRORS = 3
 
 export const usePlayer = create<PlayerState>()(
   persist(
@@ -63,9 +72,10 @@ export const usePlayer = create<PlayerState>()(
           status: autoplay ? 'playing' : 'paused', // optimistic: UI flips instantly
           loading: true,
           error: null,
+          fatal: false,
         })
         useProgress.getState().reset(track.duration ?? 0)
-        engine.load(track.src)
+        engine.load(track.src, track.online === true)
         if (autoplay) void tryPlay()
       }
 
@@ -106,6 +116,8 @@ export const usePlayer = create<PlayerState>()(
         status: 'idle',
         loading: false,
         error: null,
+        fatal: false,
+        errorSeq: 0,
         shuffle: false,
         repeat: 'off',
         volume: 0.8,
@@ -113,6 +125,7 @@ export const usePlayer = create<PlayerState>()(
 
         playQueue: (tracks, startIndex = 0, context) => {
           if (tracks.length === 0) return
+          errorStreak = 0 // a fresh, user-chosen queue gets a fresh failure budget
           const { order, pos } = buildOrder(tracks.length, startIndex, get().shuffle)
           set({ queue: tracks, order, context: context ?? null })
           startAt(pos)
@@ -209,9 +222,13 @@ export const usePlayer = create<PlayerState>()(
 
         handleError: (message) => {
           errorStreak++
-          set({ status: 'error', loading: false, error: message })
+          // A short run of failures means the queue itself is unplayable (offline, a provider that
+          // went away, expired stream URLs). Give up rather than skipping through the whole library.
           const { pos, order, repeat } = get()
-          if (errorStreak >= order.length) return // everything failed, stop trying
+          const fatal = errorStreak >= MAX_CONSECUTIVE_ERRORS || order.length <= 1
+          // `errorSeq` bumps on every failure so the toast listener can react even to repeats.
+          set((s) => ({ status: 'error', loading: false, error: message, fatal, errorSeq: s.errorSeq + 1 }))
+          if (fatal) return
           const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
           if (p !== null) startAt(p)
         },
@@ -230,13 +247,14 @@ export const engineHandlers = {
   play: () => usePlayer.setState({ status: 'playing' }),
   playing: () => {
     errorStreak = 0
-    usePlayer.setState({ status: 'playing', loading: false, error: null })
+    usePlayer.setState({ status: 'playing', loading: false, error: null, fatal: false })
   },
   waiting: () => usePlayer.setState({ loading: true }),
   canplay: () => usePlayer.setState({ loading: false }),
   pause: () => {
-    // 'pause' also fires right before 'ended' and during source swaps; neither is a user pause.
-    if (engine.ended || engine.isSwitching) return
+    // 'pause' also fires right before 'ended', during source swaps, and when a source fails to load;
+    // none of those is a user pause.
+    if (engine.ended || engine.isSwitching || engine.failed) return
     usePlayer.setState({ status: 'paused', loading: false })
   },
   ended: () => usePlayer.getState().handleEnded(),

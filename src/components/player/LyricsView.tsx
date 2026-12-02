@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useT } from '@/lib/i18n'
 import { fetchLyrics, readCachedLyrics, writeCachedLyrics } from '@/services/lyrics'
 import type { LyricLine, Lyrics } from '@/services/lyrics'
@@ -23,17 +23,15 @@ const RESUME_MS = 4000
 const FADE_MASK =
   '[-webkit-mask-image:linear-gradient(to_bottom,transparent,black_14%,black_86%,transparent)] [mask-image:linear-gradient(to_bottom,transparent,black_14%,black_86%,transparent)]'
 
-/**
- * Half a panel of breathing room above and below the list, so the very first and very last line can
- * still reach the middle of the panel when they are active. Both values stay at or above half the
- * panel's height — the mobile panel is at most 40dvh tall, the desktop one is fixed at
- * `h-[min(36rem,78vh)]` — so the active line always has room to sit dead centre instead of looking
- * trapped against an edge.
- */
-const CENTERING_PAD = 'py-[35vh] md:py-[40vh]'
-
 /** Seconds before the first line at which the intro dots hand over to the 3-2-1 countdown. */
 const COUNTDOWN_LEAD = 3
+
+/**
+ * Fraction of the panel height the active line sits at. Well below 0.5 so the karaoke block reads
+ * as "upper middle": the intro dots and first lines start high up instead of dead centre, and there
+ * is more room below for the upcoming lines before the bottom fade.
+ */
+const ACTIVE_RATIO = 0.3
 
 /** Staggered delays that turn four identical dots into a left-to-right wave. */
 const DOT_DELAYS = [
@@ -58,19 +56,14 @@ function IntroDots() {
 }
 
 /**
- * Intro indicator sitting over the lyrics: the pulsing dots while the intro is long, then a 3-2-1
- * countdown in the last seconds, fading out as soon as the first line becomes active. It stays
- * mounted while hidden (`opacity-0`) so that hand-over is a smooth fade rather than a hard cut, and
- * never takes pointer events away from the lyric lines.
+ * Intro indicator: the pulsing dots while the intro is long, then a 3-2-1 countdown in the last
+ * seconds. It is a normal block in the lyrics flow, laid out above the first line rather than
+ * floating over the scrollport, so it can never overlap a lyric line at any scroll position or
+ * screen size. The caller unmounts it as soon as the first line becomes active.
  */
-function IntroOverlay({ stage }: { stage: number }) {
+function IntroIndicator({ stage }: { stage: number }) {
   return (
-    <div
-      aria-hidden={stage < 0}
-      className={`pointer-events-none absolute inset-0 grid place-items-center transition-opacity duration-500 ease-out motion-reduce:transition-none ${
-        stage >= 0 ? 'opacity-100' : 'opacity-0'
-      }`}
-    >
+    <div className="pointer-events-none mb-4 flex h-16 w-full items-center justify-center">
       {stage > 0 ? (
         <span key={stage} className="tnum animate-fade text-5xl font-semibold text-fg md:text-6xl">
           {stage}
@@ -162,12 +155,27 @@ export function LyricsView({ track }: { track: Track }) {
   const autoScroll = useRef(true)
   const resumeTimer = useRef<number>(0)
 
-  // Scroll the container itself (never the sheet behind it) so the active line sits mid-panel.
+  // Measured height of the scroller. It scales the top/bottom pad below (see `ACTIVE_RATIO`), so the
+  // first and last lines can still reach their resting position and the karaoke block never drifts
+  // or clips at the panel edges. Measured in a layout effect (before paint) and kept in sync on resize.
+  const [panelHeight, setPanelHeight] = useState(0)
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    // The scroller only exists once synced lines are rendered, so measure after that point.
+    if (!el || !lines) return
+    const measure = () => setPanelHeight(el.clientHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [lines])
+
+  // Scroll the container itself (never the sheet behind it) so the active line rests at `ACTIVE_RATIO`.
   const center = (index: number) => {
     const el = containerRef.current
     const line = lineRefs.current[index]
     if (!el || !line) return
-    el.scrollTo({ top: line.offsetTop - el.clientHeight / 2 + line.clientHeight / 2, behavior: 'smooth' })
+    el.scrollTo({ top: line.offsetTop + line.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO, behavior: 'smooth' })
   }
 
   // A manual scroll pauses auto-scroll, then it quietly snaps back to the active line.
@@ -196,9 +204,10 @@ export function LyricsView({ track }: { track: Track }) {
 
   useEffect(() => {
     activeRef.current = activeIndex
+    // Re-centre when the active line changes and also once the panel's height is measured/resized.
     if (activeIndex >= 0 && autoScroll.current) center(activeIndex)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIndex])
+  }, [activeIndex, panelHeight])
 
   if (status === 'loading') {
     return (
@@ -230,14 +239,20 @@ export function LyricsView({ track }: { track: Track }) {
 
   if (lines) {
     return (
-      // The wrapper is the positioning context for the intro overlay; the scroller inside stays the
-      // offset parent, so `offsetTop` below is still measured from the panel itself.
       <div className="relative h-full min-h-0 w-full">
         <div
           ref={containerRef}
           className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
         >
-          <div className={`flex flex-col gap-4 px-3 text-center ${CENTERING_PAD}`}>
+          <div
+            className="flex flex-col gap-4 px-3 text-center"
+            // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
+            // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
+            // the first child, in the flow above line 1, so the dots/countdown own their own slot and
+            // never overlap the lyrics.
+            style={{ paddingTop: panelHeight * ACTIVE_RATIO, paddingBottom: panelHeight * (1 - ACTIVE_RATIO) }}
+          >
+            {introStage >= 0 && <IntroIndicator stage={introStage} />}
             {lines.map((line, i) => {
               const active = i === activeIndex
               return (
@@ -260,7 +275,6 @@ export function LyricsView({ track }: { track: Track }) {
             })}
           </div>
         </div>
-        <IntroOverlay stage={introStage} />
       </div>
     )
   }

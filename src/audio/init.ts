@@ -4,7 +4,9 @@ import { initCrossfade } from '@/audio/crossfade'
 import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
+import { t } from '@/lib/i18n'
 import { useHistory } from '@/store/history'
+import { useLocalTracks } from '@/store/localTracks'
 import { engineHandlers, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
@@ -110,5 +112,19 @@ export function initAudio() {
   // 11. Session listening history: remember every track heard this session (cleared on restart).
   usePlayer.subscribe((state, prev) => {
     if (state.current && state.current !== prev.current) useHistory.getState().push(state.current)
+  })
+
+  // 12. Playback failures: turn a dead source into a visible toast instead of a silent skip. The
+  //     player store already caps how many times it auto-skips; `errorSeq` bumps on every handled
+  //     failure so repeats still surface, and `fatal` marks the point where it stopped advancing.
+  let seenErrorSeq = usePlayer.getState().errorSeq
+  usePlayer.subscribe((state) => {
+    if (state.errorSeq === seenErrorSeq) return
+    seenErrorSeq = state.errorSeq
+    const reason = state.error
+    const message = state.fatal
+      ? t('player.playbackStopped')
+      : t('player.playbackFailed', { title: state.current?.title ?? '' })
+    useLocalTracks.getState().notify('error', message, reason ? [reason] : [])
   })
 }

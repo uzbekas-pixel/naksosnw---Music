@@ -1,0 +1,451 @@
+/**
+ * Track discovery from public, key-less APIs. Three providers cooperate:
+ *
+ *  - Audius     — full-length streams, tried first for name / artist search.
+ *  - Deezer     — the 30-second preview CDN, kept as a search fallback and for the startup chart.
+ *  - Invidious / Piped — resolve a YouTube video id to a full-length audio stream, so pasted
+ *    `youtube.com` / `youtu.be` links play directly in the audio engine.
+ *
+ * Full-length providers are always preferred over Deezer previews: whenever a name search yields
+ * streamable Audius tracks the user hears the whole song, and only when that fails do the
+ * 30-second Deezer previews stand in.
+ *
+ * Every provider answers with `Access-Control-Allow-Origin: *` on its JSON API, and the stream
+ * URLs we keep are likewise CORS-enabled, so these tracks are marked `online`: the engine fetches
+ * them in CORS mode and the shared Web Audio graph stays usable (see `audio/graph.ts`).
+ */
+
+import type { Track } from '@/data/types'
+import { defaultCover } from '@/services/defaultCovers'
+
+const DEEZER_API = 'https://api.deezer.com'
+/** Audius discovery-node gateway: answers with the pool of hosts to talk to. */
+const AUDIUS_GATEWAY = 'https://api.audius.co'
+const AUDIUS_APP = 'Monolith'
+/**
+ * Public instances, tried in order. Invidious is preferred for YouTube links because its
+ * `local=true` stream URLs are proxied through the instance itself (CORS-enabled, full-length);
+ * Piped's `/streams/{id}` is the documented fallback.
+ */
+const INVIDIOUS_INSTANCES = [
+  'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+  'https://yewtu.be',
+]
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://api.piped.private.coffee',
+]
+const TIMEOUT_MS = 8000
+/** The local yt-dlp backend is slower than the JSON APIs, so it gets a longer budget. */
+const BACKEND_TIMEOUT_MS = 20_000
+/** Local audio backend (Vite middleware): same-origin, non-expiring stream URLs. See `server/musicApi.ts`. */
+export const API_BASE = '/api/music'
+/** How many tracks a chart or search pull returns by default. */
+const PAGE_LIMIT = 25
+/** When a provider is unreachable it is skipped for this long instead of stalling every search. */
+const PROVIDER_COOLDOWN_MS = 60_000
+
+/** What a resolved import produced: a label to report back and the tracks to add. */
+export interface ImportResult {
+  name: string
+  tracks: Track[]
+}
+
+/** GET + parse, with a hard timeout. Any failure — offline, CORS, an error payload — resolves null. */
+async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
+    if (!res.ok) return null
+    const data = (await res.json()) as (T & { error?: unknown }) | null
+    // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
+    if (!data || typeof data !== 'object' || 'error' in data) return null
+    return data
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/* ------------------------------------ Deezer (chart + previews) --------------------------------- */
+
+interface DeezerArtist {
+  name?: string
+}
+
+interface DeezerAlbum {
+  title?: string
+  cover_big?: string
+  cover_medium?: string
+}
+
+interface DeezerTrack {
+  id?: number
+  title?: string
+  preview?: string
+  artist?: DeezerArtist
+  album?: DeezerAlbum
+}
+
+interface DeezerTrackList {
+  data?: DeezerTrack[]
+}
+
+interface DeezerPlaylist {
+  title?: string
+  tracks?: DeezerTrackList
+}
+
+interface DeezerAlbumDetail extends DeezerTrackList {
+  title?: string
+  artist?: DeezerArtist
+}
+
+/** Deezer track -> our `Track`. Tracks without a preview can never be played, so they are dropped. */
+function toTrack(dz: DeezerTrack): Track | null {
+  if (!dz.id || !dz.title || !dz.preview) return null
+  const id = `dz-${dz.id}`
+  return {
+    id,
+    title: dz.title,
+    artist: dz.artist?.name ?? 'Unknown artist',
+    src: dz.preview,
+    artwork: dz.album?.cover_big ?? dz.album?.cover_medium ?? defaultCover(id),
+    online: true,
+  }
+}
+
+function mapAll(list: DeezerTrack[] | undefined): Track[] {
+  const out: Track[] = []
+  for (const dz of list ?? []) {
+    const track = toTrack(dz)
+    if (track) out.push(track)
+  }
+  return out
+}
+
+/** Deezer's global chart ("Top tracks worldwide") — what a fresh install seeds itself with. */
+export async function chartTracks(limit = PAGE_LIMIT): Promise<Track[]> {
+  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/chart/0/tracks?limit=${limit}`)
+  return mapAll(data?.data)
+}
+
+/** Free-text track search against Deezer's 30-second preview catalogue. */
+export async function searchTracks(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
+  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=${limit}`)
+  return mapAll(data?.data)
+}
+
+/* ------------------------------------ Audius (full-length search) ------------------------------- */
+
+interface AudiusUser {
+  name?: string
+  handle?: string
+}
+
+interface AudiusTrack {
+  id?: string
+  title?: string
+  duration?: number
+  is_streamable?: boolean
+  is_delete?: boolean
+  user?: AudiusUser
+  artwork?: Record<string, string> | null
+}
+
+interface AudiusSearchResponse {
+  data?: AudiusTrack[]
+}
+
+let audiusHost: string | null = null
+let audiusDownUntil = 0
+
+/** Resolve (and cache) the Audius discovery host the gateway hands out. */
+async function audiusOrigin(): Promise<string | null> {
+  if (audiusHost) return audiusHost
+  if (Date.now() < audiusDownUntil) return null
+  const data = await getJson<{ data?: string[] }>(AUDIUS_GATEWAY)
+  const host = data?.data?.find((h) => typeof h === 'string' && h.startsWith('https://'))
+  if (!host) {
+    audiusDownUntil = Date.now() + PROVIDER_COOLDOWN_MS
+    return null
+  }
+  audiusHost = host.replace(/\/$/, '')
+  return audiusHost
+}
+
+function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
+  if (!tr.id || !tr.title || tr.is_delete || tr.is_streamable === false) return null
+  const id = `au-${tr.id}`
+  return {
+    id,
+    title: tr.title,
+    artist: tr.user?.name ?? tr.user?.handle ?? 'Unknown artist',
+    // The stream endpoint redirects to the content node; the audio element follows it for us.
+    src: `${host}/v1/tracks/${tr.id}/stream?app_name=${AUDIUS_APP}`,
+    artwork: tr.artwork?.['480x480'] ?? tr.artwork?.['150x150'] ?? defaultCover(id),
+    duration: tr.duration && tr.duration > 0 ? tr.duration : undefined,
+    online: true,
+  }
+}
+
+/** Full-length Audius tracks. Returns [] (and backs off for a while) when the provider is down. */
+async function audiusSearch(query: string, limit: number): Promise<Track[]> {
+  const host = await audiusOrigin()
+  if (!host) return []
+  const url = `${host}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=${AUDIUS_APP}&limit=${limit}`
+  const data = await getJson<AudiusSearchResponse>(url)
+  if (!data?.data) {
+    audiusHost = null
+    audiusDownUntil = Date.now() + PROVIDER_COOLDOWN_MS
+    return []
+  }
+  return data.data.map((tr) => audiusToTrack(host, tr)).filter((t): t is Track => t !== null)
+}
+
+/* ---------------------------------- YouTube (local yt-dlp backend) ------------------------------ */
+
+/** A track as returned by the local backend. */
+interface BackendTrack {
+  videoId?: string
+  title?: string
+  artist?: string
+  duration?: number
+  thumbnail?: string
+}
+
+/**
+ * Backend track -> our `Track`. The `src` points at the local proxy, so it is same-origin and never
+ * expires — unlike an Invidious / Piped URL, which has to be re-resolved after a short while.
+ */
+function backendToTrack(track: BackendTrack): Track | null {
+  if (!track.videoId || !track.title) return null
+  const id = `yt-${track.videoId}`
+  return {
+    id,
+    title: track.title,
+    artist: track.artist || 'YouTube',
+    src: `${API_BASE}/stream?id=${track.videoId}`,
+    artwork: track.thumbnail ?? defaultCover(id),
+    duration: track.duration && track.duration > 0 ? track.duration : undefined,
+    online: true,
+  }
+}
+
+/** YouTube search through the local backend. `null` means the backend is unavailable. */
+async function backendSearch(query: string, limit: number): Promise<Track[] | null> {
+  const data = await getJson<{ tracks?: BackendTrack[] }>(
+    `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    BACKEND_TIMEOUT_MS,
+  )
+  if (!Array.isArray(data?.tracks)) return null
+  return data.tracks.map(backendToTrack).filter((t): t is Track => t !== null)
+}
+
+/** Metadata for one video id from the local backend. `null` when the backend is unavailable. */
+async function backendVideo(id: string): Promise<Track | null> {
+  const data = await getJson<BackendTrack>(`${API_BASE}/video?id=${id}`, BACKEND_TIMEOUT_MS)
+  return data ? backendToTrack(data) : null
+}
+
+/* ------------------------------------ YouTube (Piped / Invidious) ------------------------------- */
+
+interface InvidiousThumbnail {
+  url?: string
+  width?: number
+}
+
+interface InvidiousFormat {
+  url?: string
+  type?: string
+  bitrate?: string
+}
+
+interface InvidiousVideo {
+  title?: string
+  author?: string
+  videoThumbnails?: InvidiousThumbnail[]
+  adaptiveFormats?: InvidiousFormat[]
+}
+
+interface PipedStream {
+  url?: string
+  bitrate?: number
+  mimeType?: string
+}
+
+interface PipedStreams {
+  title?: string
+  uploader?: string
+  thumbnailUrl?: string
+  audioStreams?: PipedStream[]
+}
+
+/**
+ * Only a real http(s) resource can be handed to the audio element — a missing, relative or
+ * `data:`/`blob:`-less URL would fail to load and be skipped. Guards the stream URLs we resolve.
+ */
+function isStreamUrl(url: string | undefined): url is string {
+  if (!url) return false
+  try {
+    const { protocol, hostname } = new URL(url)
+    return (protocol === 'https:' || protocol === 'http:') && hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Largest thumbnail available, or undefined when the provider returned none. */
+function pickThumbnail(thumbs: InvidiousThumbnail[] | undefined): string | undefined {
+  let best: InvidiousThumbnail | undefined
+  for (const thumb of thumbs ?? []) {
+    if (!thumb.url) continue
+    if (!best || (thumb.width ?? 0) > (best.width ?? 0)) best = thumb
+  }
+  return best?.url
+}
+
+/** Audio-only format with the highest bitrate and a usable URL, or undefined when none qualify. */
+function bestAudio<T extends { url?: string }>(formats: T[], bitrate: (f: T) => number): T | undefined {
+  let best: T | undefined
+  for (const format of formats) {
+    if (!isStreamUrl(format.url)) continue
+    if (!best || bitrate(format) > bitrate(best)) best = format
+  }
+  return best
+}
+
+async function invidiousTrack(id: string): Promise<Track | null> {
+  for (const host of INVIDIOUS_INSTANCES) {
+    const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`)
+    const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
+    const best = bestAudio(audio, (f) => Number(f.bitrate ?? 0))
+    if (!best?.url) continue
+    return {
+      id: `yt-${id}`,
+      title: data?.title ?? 'YouTube',
+      artist: data?.author ?? 'YouTube',
+      src: best.url,
+      artwork: pickThumbnail(data?.videoThumbnails) ?? defaultCover(`yt-${id}`),
+      online: true,
+    }
+  }
+  return null
+}
+
+async function pipedTrack(id: string): Promise<Track | null> {
+  for (const host of PIPED_INSTANCES) {
+    const data = await getJson<PipedStreams>(`${host}/streams/${id}`)
+    const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
+    const best = bestAudio(audio, (s) => s.bitrate ?? 0)
+    if (!best?.url) continue
+    return {
+      id: `yt-${id}`,
+      title: data?.title ?? 'YouTube',
+      artist: data?.uploader ?? 'YouTube',
+      src: best.url,
+      artwork: data?.thumbnailUrl ?? defaultCover(`yt-${id}`),
+      online: true,
+    }
+  }
+  return null
+}
+
+/** A video id from a `youtube.com` / `youtu.be` link, or null when the input is not a YouTube URL. */
+export function youtubeVideoId(input: string): string | null {
+  const patterns = [
+    /youtube\.com\/watch\?[^#\s]*\bv=([\w-]{11})/,
+    /youtu\.be\/([\w-]{11})/,
+    /youtube\.com\/(?:embed|shorts|live|v)\/([\w-]{11})/,
+  ]
+  for (const pattern of patterns) {
+    const match = input.match(pattern)
+    if (match) return match[1]
+  }
+  return null
+}
+
+/** Resolve a YouTube link to a single, full-length, playable track. */
+export async function resolveYouTube(input: string): Promise<ImportResult | null> {
+  const id = youtubeVideoId(input)
+  if (!id) return null
+  // Local backend first (reliable, non-expiring); the public instances are the last resort.
+  const track = (await backendVideo(id)) ?? (await invidiousTrack(id)) ?? (await pipedTrack(id))
+  return track ? { name: track.title, tracks: [track] } : null
+}
+
+/* ------------------------------------ Public search / import ------------------------------------ */
+
+/**
+ * Name / artist search. The local yt-dlp backend is tried first — it matches everything YouTube
+ * has, including Uzbek and Russian uploads the metadata APIs miss. Only when the backend is
+ * unavailable (a static build, or yt-dlp missing) do we fall back to Audius, then Deezer previews.
+ */
+export async function searchOnline(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
+  const fromBackend = await backendSearch(query, limit)
+  if (fromBackend && fromBackend.length > 0) return fromBackend
+  const audius = await audiusSearch(query, limit)
+  if (audius.length > 0) return audius
+  return searchTracks(query, limit)
+}
+
+async function playlistTracks(id: string): Promise<ImportResult | null> {
+  const data = await getJson<DeezerPlaylist>(`${DEEZER_API}/playlist/${id}`)
+  if (!data) return null
+  return { name: data.title ?? 'Playlist', tracks: mapAll(data.tracks?.data) }
+}
+
+async function albumTracks(id: string): Promise<ImportResult | null> {
+  const data = await getJson<DeezerAlbumDetail>(`${DEEZER_API}/album/${id}`)
+  if (!data) return null
+  const name = data.title ? `${data.artist?.name ? `${data.artist.name} — ` : ''}${data.title}` : 'Album'
+  return { name, tracks: mapAll(data.data) }
+}
+
+async function singleTrack(id: string): Promise<ImportResult | null> {
+  const dz = await getJson<DeezerTrack>(`${DEEZER_API}/track/${id}`)
+  const track = dz ? toTrack(dz) : null
+  return track ? { name: track.title, tracks: [track] } : null
+}
+
+const PLAYLIST_URL = /deezer\.com\/(?:\w+\/)?playlist\/(\d+)/
+const ALBUM_URL = /deezer\.com\/(?:\w+\/)?album\/(\d+)/
+const TRACK_URL = /deezer\.com\/(?:\w+\/)?track\/(\d+)/
+const BARE_ID = /^\d{4,}$/
+
+/**
+ * Resolve whatever the user pasted into tracks. A YouTube link is turned into its live audio
+ * stream; a Deezer playlist / album / track link (or a bare Deezer id) is fetched directly;
+ * anything else — a Spotify link, a song title, an artist name — is treated as a search, the
+ * widest net we can cast without an API key. Returns `null` when nothing playable was found.
+ */
+export async function resolveImport(input: string): Promise<ImportResult | null> {
+  const raw = input.trim()
+  if (!raw) return null
+
+  if (youtubeVideoId(raw)) {
+    const fromYouTube = await resolveYouTube(raw)
+    if (fromYouTube) return fromYouTube
+  }
+
+  if (BARE_ID.test(raw)) {
+    // A bare number is usually a track, but could be a playlist id — try the track first.
+    const byTrack = await singleTrack(raw)
+    if (byTrack) return byTrack
+    return playlistTracks(raw)
+  }
+
+  const playlist = raw.match(PLAYLIST_URL)
+  if (playlist) return playlistTracks(playlist[1])
+  const album = raw.match(ALBUM_URL)
+  if (album) return albumTracks(album[1])
+  const track = raw.match(TRACK_URL)
+  if (track) return singleTrack(track[1])
+
+  const tracks = await searchOnline(raw)
+  return tracks.length > 0 ? { name: raw, tracks } : null
+}

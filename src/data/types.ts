@@ -11,6 +11,8 @@ export interface Track {
   // Local-only fields (not in the library JSON)
   local?: boolean
   addedAt?: number
+  /** Discovered track streamed from a public metadata API (its `src` is a remote preview URL). */
+  online?: boolean
 }
 
 // An album does NOT list its tracks. Tracks point to the album (single source of truth).

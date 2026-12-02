@@ -1,7 +1,9 @@
-import { useDeferredValue, useMemo } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 import { ChevronDownIcon } from '@/components/icons'
 import { AddTracksButton } from '@/components/import/AddTracksButton'
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { ImportLinkForm } from '@/components/import/ImportLinkForm'
+import { EmptyState, LoadingState } from '@/components/tracklist/EmptyState'
+import { OnlineResults } from '@/components/tracklist/OnlineResults'
 import { SearchField } from '@/components/tracklist/SearchField'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
@@ -9,6 +11,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
 import { useFilteredTracks, useLibrary } from '@/store/library'
+import { useOnlineSearch } from '@/store/search'
 import { useUi } from '@/store/ui'
 
 /**
@@ -19,10 +22,14 @@ export function LibraryDrawer() {
   const t = useT()
   const open = useUi((s) => s.libraryOpen)
   const close = useUi((s) => s.closeLibrary)
+  const [linkOpen, setLinkOpen] = useState(false)
   const status = useLibrary((s) => s.status)
   const query = useLibrary((s) => s.query)
   const total = useLibrary((s) => s.tracks.length)
   const filtered = useFilteredTracks()
+  // While the online lookup is in flight a "No matches" state would be premature, so it is held
+  // back and a spinner stands in until the request settles with the full result set.
+  const searching = useOnlineSearch((s) => s.status === 'loading')
   // The input updates instantly; row rendering may trail by a frame on huge libraries.
   const visible = useDeferredValue(filtered)
 
@@ -46,6 +53,9 @@ export function LibraryDrawer() {
         </div>
       </div>
     )
+  } else if (filtered.length === 0 && searching) {
+    // Nothing local matched yet, but the online query is still running: show progress, not "No matches".
+    content = <LoadingState label={t('search.searching')} />
   } else if (filtered.length === 0) {
     content = <EmptyState title={t('library.noMatches.title')} body={t('library.noMatches.body', { query: trimmed })} />
   } else {
@@ -83,17 +93,33 @@ export function LibraryDrawer() {
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
           <h2 className="text-sm font-medium uppercase tracking-wider text-fg">{t('home.library')}</h2>
-          <IconButton label={t('action.close')} size="sm" onClick={close}>
-            <ChevronDownIcon size={20} />
-          </IconButton>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-expanded={linkOpen}
+              onClick={() => setLinkOpen((v) => !v)}
+              className="h-8 rounded-sm px-2 text-xs font-medium text-accent transition-colors hover:bg-raised"
+            >
+              {t('import.link')}
+            </button>
+            <IconButton label={t('action.close')} size="sm" onClick={close}>
+              <ChevronDownIcon size={20} />
+            </IconButton>
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
           <div className="pt-4">
             <SearchField />
           </div>
+          <OnlineResults />
+          {linkOpen && (
+            <div className="pt-3">
+              <ImportLinkForm onClose={() => setLinkOpen(false)} />
+            </div>
+          )}
           {content}
         </div>
       </div>

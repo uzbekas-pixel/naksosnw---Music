@@ -10,9 +10,10 @@ export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 interface LibraryState {
   status: LoadStatus
-  tracks: Track[] // [6] imported tracks first, then library.json tracks
+  tracks: Track[] // [6] imported tracks first, then discovered, then library.json tracks
   remoteTracks: Track[] // [6] from library.json
   localTracks: Track[] // [6] imported on this device
+  onlineTracks: Track[] // [7] discovered from public metadata APIs
   albums: Album[]
   playlists: Playlist[]
   tracksById: Record<string, Track>
@@ -23,6 +24,7 @@ interface LibraryState {
 
   load: () => Promise<void>
   setLocalTracks: (tracks: Track[]) => void // [6]
+  setOnlineTracks: (tracks: Track[]) => void // [7]
   refreshTracks: () => void
   setQuery: (q: string) => void
   getAlbumTracks: (albumId: string) => Track[]
@@ -83,12 +85,12 @@ function parseLibrary(raw: unknown): Library {
   }
 }
 
-// [6] One place that merges imported + library.json tracks and rebuilds the lookup tables.
-function derive(local: Track[], remote: Track[], albumsById: Record<string, Album>) {
-  // Nothing imported and nothing from library.json: fall back to the built-in demo tracks so
+// [6] One place that merges imported + discovered + library.json tracks and rebuilds the lookup tables.
+function derive(local: Track[], online: Track[], remote: Track[], albumsById: Record<string, Album>) {
+  // Nothing imported, discovered or from library.json: fall back to the built-in demo tracks so
   // the library — and the home hero card with it — is never empty on a fresh install.
-  const source = local.length === 0 && remote.length === 0 ? DEMO_TRACKS : remote
-  const tracks = [...local, ...source.map(applyOverride)]
+  const source = local.length === 0 && online.length === 0 && remote.length === 0 ? DEMO_TRACKS : remote
+  const tracks = [...local, ...online, ...source.map(applyOverride)]
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
@@ -104,6 +106,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
   tracks: [],
   remoteTracks: [],
   localTracks: [],
+  onlineTracks: [],
   albums: [],
   playlists: [],
   tracksById: {},
@@ -133,12 +136,12 @@ export const useLibrary = create<LibraryState>((set, get) => ({
         playlists: lib.playlists,
         albumsById,
         playlistsById,
-        ...derive(s.localTracks, lib.tracks, albumsById), // [6]
+        ...derive(s.localTracks, s.onlineTracks, lib.tracks, albumsById), // [6]
       }))
     } catch (e) {
       console.error('[library] failed to load', e)
-      // [6] Imported tracks keep the app usable even if library.json is unreachable.
-      set((s) => ({ status: s.localTracks.length > 0 ? 'ready' : 'error' }))
+      // [6] Imported / discovered tracks keep the app usable even if library.json is unreachable.
+      set((s) => ({ status: s.localTracks.length > 0 || s.onlineTracks.length > 0 ? 'ready' : 'error' }))
     }
   },
 
@@ -147,11 +150,19 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     set((s) => ({
       localTracks: local,
       status: s.status === 'error' && local.length > 0 ? 'ready' : s.status,
-      ...derive(local, s.remoteTracks, s.albumsById),
+      ...derive(local, s.onlineTracks, s.remoteTracks, s.albumsById),
+    })),
+
+  // [7]
+  setOnlineTracks: (online) =>
+    set((s) => ({
+      onlineTracks: online,
+      status: s.status === 'error' && online.length > 0 ? 'ready' : s.status,
+      ...derive(s.localTracks, online, s.remoteTracks, s.albumsById),
     })),
 
   // Re-apply custom title/artist/cover edits to the library.json tracks.
-  refreshTracks: () => set((s) => derive(s.localTracks, s.remoteTracks, s.albumsById)),
+  refreshTracks: () => set((s) => derive(s.localTracks, s.onlineTracks, s.remoteTracks, s.albumsById)),
 
   setQuery: (query) => set({ query }),
 

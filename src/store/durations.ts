@@ -57,7 +57,9 @@ function probeOne(src: string): Promise<number | null> {
 
 async function probeMissing(tracks: Track[], concurrency = 2) {
   const known = useDurations.getState().bySrc
-  const queue = tracks.filter((t) => !t.duration && !known[t.src] && !probing.has(t.src))
+  // Online previews are short remote clips; probing them all would fire one request per track, so
+  // they are left to report their duration when actually played.
+  const queue = tracks.filter((t) => !t.duration && !t.online && !known[t.src] && !probing.has(t.src))
   queue.forEach((t) => probing.add(t.src))
   const worker = async () => {
     for (let t = queue.shift(); t; t = queue.shift()) {

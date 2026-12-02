@@ -143,6 +143,14 @@ export function parseFileName(fileName: string): { title: string; artist: string
 
 const usable = (value: string | undefined): value is string => Boolean(value && value.trim() && !JUNK.test(value))
 
+/**
+ * `music-metadata` can be told to scan a whole file to derive an exact duration, but for large
+ * (often lossless) tracks that means buffering the entire file in memory, which can stall or even
+ * crash the tab mid-import. Above this size we parse headers only and let the streaming audio
+ * element below measure the duration instead. Nothing is blocked by this — big files still import.
+ */
+const EXHAUSTIVE_SCAN_LIMIT = 5 * 1024 * 1024
+
 function probeDuration(blob: Blob): Promise<number> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob)
@@ -267,7 +275,9 @@ export async function extractMetadata(file: File): Promise<ExtractedMetadata> {
   try {
     // Lazy: the tag parser is only downloaded the first time you import something.
     const { parseBlob, selectCover } = await import('music-metadata')
-    const meta = await parseBlob(file, { duration: true }) // full scan -> exact duration even for VBR
+    // Full scan -> exact duration even for VBR, but it reads the whole file, so only ask for it on
+    // small tracks; big ones fall through to the streaming probe below instead of being buffered.
+    const meta = await parseBlob(file, { duration: file.size <= EXHAUSTIVE_SCAN_LIMIT })
     tagTitle = meta.common.title
     tagArtist = meta.common.artist
     duration = meta.format.duration ?? 0

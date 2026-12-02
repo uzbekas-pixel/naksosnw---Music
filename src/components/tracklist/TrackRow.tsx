@@ -6,6 +6,7 @@ import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import { useTrackDuration } from '@/store/durations' // [5]
 import { useLocalTracks } from '@/store/localTracks'
+import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { useStats } from '@/store/stats'
@@ -54,10 +55,16 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen
   const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   // Deleting is only offered where it is actually possible: a playlist row drops the entry, an
-  // imported file deletes the local copy. Everything else just plays.
+  // imported file deletes the local copy, a discovered track leaves the library. Everything else
+  // just plays.
   const local = track.local === true
-  const remove = onRemove ?? (local ? () => void useLocalTracks.getState().remove(track.id) : undefined)
-  const label = onRemove ? t('menu.removeFromPlaylist') : t('menu.deleteLocal')
+  const online = track.online === true
+  let remove: ((id: string) => void) | undefined = onRemove
+  if (!remove) {
+    if (local) remove = (id) => void useLocalTracks.getState().remove(id)
+    else if (online) remove = (id) => useOnlineTracks.getState().remove(id)
+  }
+  const label = onRemove ? t('menu.removeFromPlaylist') : online ? t('menu.removeOnline') : t('menu.deleteLocal')
   const confirm = local && !onRemove ? () => window.confirm(t('menu.deleteConfirm', { title: track.title })) : undefined
 
   const row = (
@@ -109,6 +116,9 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen
           {track.artist}
           {track.local && (
             <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">{t('badge.local')}</span>
+          )}
+          {track.online && (
+            <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">{t('badge.online')}</span>
           )}
         </span>
       </span>

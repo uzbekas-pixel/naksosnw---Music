@@ -9,9 +9,12 @@ import {
   putLocalTrack,
 } from '@/services/localAudioDb'
 import type { LocalTrackRecord } from '@/services/localAudioDb'
+import { resolveImport } from '@/services/discovery'
+import { claimLyricHint } from '@/services/lyricHint'
 import { setOverride } from '@/services/trackOverrides'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
+import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
@@ -36,6 +39,10 @@ interface LocalTracksState {
   notice: ImportNotice | null
   init: () => Promise<void>
   importFiles: (files: File[]) => Promise<void>
+  /** Resolve a pasted playlist link / search query and queue the discovered tracks into the library. */
+  importFromUrl: (input: string) => Promise<void>
+  /** Abort an in-progress import; tracks already added stay, the rest are reported as cancelled. */
+  cancelImport: () => void
   remove: (id: string) => Promise<void>
   updateTrackMetadata: (trackId: string, patch: TrackMetadataPatch) => Promise<void>
   /** The app's shared transient toast, also used for playback notices (see audio/outputGuard). */
@@ -48,6 +55,11 @@ const objectUrls = new Map<string, { audio: string; cover?: string }>()
 let initStarted = false
 let noticeSeq = 0
 let lastStamp = 0
+/** Set by `cancelImport`; the import loop checks it between (and around) each awaited step. */
+let importCancelled = false
+
+/** Let the import summary toast (≈5s) finish before the one-time tip replaces it. */
+const LYRIC_HINT_DELAY_MS = 5200
 
 const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 1))
 
@@ -204,11 +216,25 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
         else candidates.push(file)
       }
 
+      importCancelled = false
+
       // Ask the browser not to evict our storage under pressure (best effort).
       void navigator.storage?.persist?.()
 
+      // Mark every file we bail out of (from `from` onwards) as cancelled rather than dropping it
+      // silently, so the summary stays honest about what did and didn't land.
+      const skipCancelled = (from: number) => {
+        for (const rest of candidates.slice(from)) skipped.push({ name: rest.name, reason: t('import.cancelled') })
+      }
+
       let added = 0
+      let cancelled = false
       for (let i = 0; i < candidates.length; i++) {
+        if (importCancelled) {
+          cancelled = true
+          skipCancelled(i)
+          break
+        }
         const file = candidates[i]
         set({ importing: { done: i, total: candidates.length, current: file.name } })
         try {
@@ -223,11 +249,22 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
             continue
           }
           const rec = await buildRecord(file)
+          // The user may have hit cancel while metadata was being read; don't persist this one.
+          if (importCancelled) {
+            cancelled = true
+            skipCancelled(i)
+            break
+          }
           await putLocalTrack(rec)
           attach(rec)
           publish() // the list grows live while importing
           added++
         } catch (err) {
+          if (importCancelled) {
+            cancelled = true
+            skipCancelled(i)
+            break
+          }
           const quota = err instanceof DOMException && err.name === 'QuotaExceededError'
           skipped.push({ name: file.name, reason: quota ? t('import.noSpace') : err instanceof Error ? err.message : t('import.failed') })
           if (quota) {
@@ -238,12 +275,90 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       }
 
       set({ importing: null })
+
+      const details = skipped.slice(0, 4).map((s) => `${s.name}: ${s.reason}`)
+      if (cancelled) {
+        const suffix = added > 0 ? ` · ${tCount('import.added', added)}` : ''
+        notify('warn', `${t('import.cancelled')}${suffix}`, details)
+        if (added > 0) maybeShowLyricHint(LYRIC_HINT_DELAY_MS)
+        return
+      }
+
       const tone = added === 0 ? 'error' : skipped.length > 0 ? 'warn' : 'ok'
       const message =
         added > 0
           ? `${tCount('import.added', added)}${skipped.length ? ` · ${t('import.skipped', { n: skipped.length })}` : ''}`
           : t('import.nothingAdded')
-      notify(tone, message, skipped.slice(0, 4).map((s) => `${s.name}: ${s.reason}`))
+      notify(tone, message, details)
+      if (added > 0) maybeShowLyricHint(LYRIC_HINT_DELAY_MS)
+    },
+
+    importFromUrl: async (input) => {
+      if (get().importing) {
+        notify('warn', t('import.alreadyRunning'))
+        return
+      }
+      const query = input.trim()
+      if (!query) return
+
+      importCancelled = false
+      // The real total is unknown until the lookup resolves; the toast shows the query meanwhile.
+      set({ importing: { done: 0, total: 1, current: query } })
+
+      const result = await resolveImport(query)
+
+      if (importCancelled) {
+        set({ importing: null })
+        notify('warn', t('import.cancelled'))
+        return
+      }
+      if (!result || result.tracks.length === 0) {
+        set({ importing: null })
+        notify('error', t('import.linkNothing'))
+        return
+      }
+
+      const online = useOnlineTracks.getState()
+      const total = result.tracks.length
+      let added = 0
+      let skipped = 0
+      let cancelled = false
+      for (let i = 0; i < total; i++) {
+        if (importCancelled) {
+          cancelled = true
+          break
+        }
+        const track = result.tracks[i]
+        set({ importing: { done: i, total, current: track.title } })
+        if (online.add([track]) > 0) added++
+        else skipped++
+        // Yield between tracks so the progress UI can paint and a cancel click can land.
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+      }
+
+      set({ importing: null })
+
+      if (cancelled) {
+        const suffix = added > 0 ? ` · ${tCount('import.added', added)}` : ''
+        notify('warn', `${t('import.cancelled')}${suffix}`)
+        if (added > 0) maybeShowLyricHint(LYRIC_HINT_DELAY_MS)
+        return
+      }
+
+      const tone = added === 0 ? 'error' : skipped > 0 ? 'warn' : 'ok'
+      const message =
+        added > 0
+          ? `${tCount('import.added', added)}${skipped ? ` · ${t('import.skipped', { n: skipped })}` : ''}`
+          : t('import.nothingAdded')
+      notify(tone, message)
+      if (added > 0) maybeShowLyricHint(LYRIC_HINT_DELAY_MS)
+    },
+
+    cancelImport: () => {
+      if (!get().importing) return
+      importCancelled = true
+      // Drop the progress UI immediately; the loop notices the flag and unwinds on its own.
+      set({ importing: null, notice: null })
     },
 
     remove: async (id) => {
@@ -341,3 +456,15 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
     dismissNotice: () => set({ notice: null }),
   }
 })
+
+/**
+ * Show the one-time "accurate artist & title → better lyrics" tip after the user's first add.
+ * Safe to call after every add: it fires at most once per user. `delayMs` lets an import summary
+ * finish first, since the toast has a single slot and a later notice replaces the current one.
+ */
+export function maybeShowLyricHint(delayMs = 0): void {
+  if (!claimLyricHint()) return
+  const show = () => useLocalTracks.getState().notify('ok', t('hint.lyrics'))
+  if (delayMs > 0) window.setTimeout(show, delayMs)
+  else show()
+}

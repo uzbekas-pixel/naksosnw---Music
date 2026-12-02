@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloseIcon, MicIcon, SearchIcon } from '@/components/icons'
 import { useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
+import { useOnlineSearch } from '@/store/search'
 import { useSettings, type Language } from '@/store/settings'
 
 /**
@@ -110,7 +111,9 @@ export function SearchField() {
       // Rebuild the whole transcript so interim words update the query as you speak.
       let text = ''
       for (let i = 0; i < event.results.length; i += 1) text += event.results[i][0].transcript
-      setQuery(text.trim())
+      const spoken = text.trim()
+      setQuery(spoken)
+      useOnlineSearch.getState().run(spoken)
     }
     instance.onerror = (event) => {
       setListening(false)
@@ -148,10 +151,15 @@ export function SearchField() {
           autoCapitalize="off"
           spellCheck={false}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            // Mirror every keystroke into the online lookup; the store debounces it.
+            useOnlineSearch.getState().run(e.target.value)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               setQuery('')
+              useOnlineSearch.getState().clear()
               e.currentTarget.blur()
             }
           }}
@@ -170,6 +178,7 @@ export function SearchField() {
             aria-label={t('search.clear')}
             onClick={() => {
               setQuery('')
+              useOnlineSearch.getState().clear()
               ref.current?.focus()
             }}
             className="absolute right-10 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center text-dim hover:text-fg"

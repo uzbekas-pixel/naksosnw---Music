@@ -16,6 +16,7 @@ import { Onboarding } from '@/components/onboarding/Onboarding'
 import { ProfileSheet } from '@/components/profile/ProfileSheet'
 import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
+import { useOnlineTracks } from '@/store/onlineTracks'
 
 // Horizontal order of the two primary tabs, matching the header segmented control.
 const TABS = ['/', '/albums']
@@ -51,6 +52,7 @@ export function AppShell() {
   useEffect(() => {
     initDurations()
     void useLocalTracks.getState().init() // [6] load imported tracks from IndexedDB
+    void useOnlineTracks.getState().init() // [7] load discovered tracks, or seed the chart on a first run
   }, [])
   return (
     <div className="flex h-dvh flex-col">
