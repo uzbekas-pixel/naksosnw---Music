@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { defaultCover } from '@/services/defaultCovers'
-import { API_BASE, chartTracks } from '@/services/discovery'
+import { chartTracks } from '@/services/discovery'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
 import { usePlayer } from '@/store/player'
@@ -26,12 +26,11 @@ const STORAGE_KEY = 'monolith:online-tracks-v1'
 /** Upper bound on the stored list; the oldest additions are dropped past this. */
 const CACHE_LIMIT = 300
 
-/** The local backend's stream route; the only YouTube URL that never expires. */
-const BACKEND_STREAM = `${API_BASE}/stream?id=`
 /**
  * Provider stream URLs that stay valid across sessions: the Deezer preview CDN and the Audius
  * content-node stream. Anything else (a raw `googlevideo`/Piped/Invidious download URL) is
- * IP-locked and time-limited, so a cached one is dead by the next visit.
+ * IP-locked and time-limited, so a cached one is dead by the next visit. YouTube tracks are exempt:
+ * their URL is re-resolved at play time.
  */
 const STABLE_SRC = [
   /^https:\/\/[^/]*\.dzcdn\.net\//,
@@ -52,22 +51,15 @@ function withCover(track: Track): Track {
 }
 
 /**
- * Drop or repair the persisted list so no dead track survives a reload. Saved YouTube tracks are
- * re-pointed at the local backend (their old public-instance URL has almost certainly expired),
- * and any other `online` track whose `src` is not a known-stable endpoint is removed.
+ * Drop or repair the persisted list so no dead track survives a reload. A YouTube track keeps its
+ * row no matter what its stored `src` is: the stream URL is re-resolved at play time (see
+ * `resolveStreamSrc`), so it still plays on a static deploy where the local backend is absent. Any
+ * other `online` track whose `src` is not a known-stable endpoint is removed.
  */
 function sanitize(tracks: Track[]): Track[] {
   const out: Track[] = []
   for (const track of tracks) {
-    if (track.online) {
-      const videoId = youtubeId(track.id)
-      if (videoId) {
-        const src = `${BACKEND_STREAM}${videoId}`
-        out.push(track.src === src ? track : { ...track, src })
-        continue
-      }
-      if (!track.src.startsWith(BACKEND_STREAM) && !STABLE_SRC.some((re) => re.test(track.src))) continue
-    }
+    if (track.online && !youtubeId(track.id) && !STABLE_SRC.some((re) => re.test(track.src))) continue
     out.push(track)
   }
   return out.map(withCover)

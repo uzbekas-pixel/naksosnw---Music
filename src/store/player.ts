@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { engine } from '@/audio/engine'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
+import { resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
 import { useLibrary } from '@/store/library'
 import { useProgress } from '@/store/progress'
 import { useSleepTimer } from '@/store/sleepTimer'
@@ -54,6 +55,8 @@ interface PlayerState {
 }
 
 let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
+/** Bumped on every `startAt`, so a slow async stream resolution can't clobber a newer track. */
+let loadSeq = 0
 /**
  * How many consecutive failed tracks the player will skip past before it gives up. Without this a
  * broken queue (offline, every stream URL expired) would silently race through the entire library.
@@ -66,6 +69,29 @@ export const usePlayer = create<PlayerState>()(
       const tryPlay = async () => {
         const result = await engine.play()
         if (result === 'blocked') set({ status: 'paused', loading: false })
+      }
+
+      /**
+       * Point the engine at a track. A YouTube track (`yt-<id>`) is re-resolved to a fresh stream
+       * first — its saved URL may point at the local backend (absent on a static deploy like Vercel)
+       * or be an expired public-instance link — so a track saved in an earlier session still plays.
+       */
+      const load = async (track: Track, seq: number, autoplay: boolean) => {
+        const videoId = youtubeIdOf(track.id)
+        let src = track.src
+        let cors = track.online === true
+        if (videoId) {
+          // Silence the outgoing track without the player mistaking it for a user pause, then
+          // resolve a playable URL (backend proxy or a fresh public instance).
+          engine.hold()
+          engine.pause()
+          const resolved = await resolveStreamSrc(videoId)
+          if (seq !== loadSeq) return // another track was started while we resolved
+          src = resolved ?? track.src
+          cors = true
+        }
+        engine.load(src, cors)
+        if (autoplay) void tryPlay()
       }
 
       const startAt = (pos: number, autoplay = true) => {
@@ -81,8 +107,7 @@ export const usePlayer = create<PlayerState>()(
           fatal: false,
         })
         useProgress.getState().reset(track.duration ?? 0)
-        engine.load(track.src, track.online === true)
-        if (autoplay) void tryPlay()
+        void load(track, ++loadSeq, autoplay)
       }
 
       // The rest of the library that is not already queued. Only meaningful when the queue came

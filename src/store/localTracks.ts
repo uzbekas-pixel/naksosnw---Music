@@ -314,7 +314,9 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       }
       if (!result || result.tracks.length === 0) {
         set({ importing: null })
-        notify('error', t('import.linkNothing'))
+        // A pasted link that resolved to nothing means the remote provider failed (offline, an
+        // expired stream, an unsupported service) — say so plainly instead of a generic "no match".
+        notify('error', /^https?:\/\//i.test(query) ? t('import.linkFailed') : t('import.linkNothing'))
         return
       }
 

@@ -73,6 +73,12 @@ class AudioEngine {
 
   pause() { this.el.pause() }
 
+  /**
+   * Mark the element as mid-switch so a programmatic `pause()` is not read as a user pause (see
+   * `isSwitching`). Used while a new source is being resolved asynchronously, before `load()` runs.
+   */
+  hold() { this.switching = true }
+
   seek(seconds: number) {
     const max = this.duration || Number.MAX_SAFE_INTEGER
     this.el.currentTime = Math.min(Math.max(seconds, 0), max)

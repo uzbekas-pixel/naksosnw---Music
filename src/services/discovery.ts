@@ -17,6 +17,7 @@
 
 import type { Track } from '@/data/types'
 import { defaultCover } from '@/services/defaultCovers'
+import { VIDEO_ID, parseTrackTitle, rankEntries, type YouTubeEntry } from '@/services/youtubeFilter'
 
 const DEEZER_API = 'https://api.deezer.com'
 /** iTunes Search is the second canonical oracle — it knows many regional releases Deezer's chart misses. */
@@ -48,6 +49,44 @@ export const API_BASE = '/api/music'
 const PAGE_LIMIT = 25
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
+
+/** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
+const YT_TRACK_ID = /^yt-([\w-]{11})$/
+
+/** The video id behind a `yt-<id>` track id, or null for the other providers. */
+export function youtubeIdOf(trackId: string): string | null {
+  const match = YT_TRACK_ID.exec(trackId)
+  return match ? match[1] : null
+}
+
+/** The local backend's stable stream route; the canonical placeholder for every YouTube track. */
+function backendStreamUrl(videoId: string): string {
+  return `${API_BASE}/stream?id=${videoId}`
+}
+
+let backendUp: boolean | null = null
+
+/**
+ * Whether the local `/api/music` backend answers. Probed once and cached: on a static deploy the
+ * route is rewritten to the SPA / 404s and returns no JSON, so every YouTube search and stream
+ * falls back to a public Invidious / Piped provider — the same chain the app uses on `localhost`.
+ */
+export async function backendAvailable(): Promise<boolean> {
+  if (backendUp !== null) return backendUp
+  const data = await getJson<{ ok?: boolean }>(`${API_BASE}/health`, 4000)
+  backendUp = data?.ok === true
+  return backendUp
+}
+
+/**
+ * A directly playable audio URL for a YouTube video: the local backend proxy when it is available
+ * (same-origin, never expires), otherwise a public Invidious / Piped stream. Resolved right before
+ * playback so a track saved in a previous session still plays once its URL has expired.
+ */
+export async function resolveStreamSrc(videoId: string): Promise<string | null> {
+  if (await backendAvailable()) return backendStreamUrl(videoId)
+  return (await invidiousResolve(videoId))?.url ?? (await pipedResolve(videoId))?.url ?? null
+}
 
 /** What a resolved import produced: a label to report back and the tracks to add. */
 export interface ImportResult {
@@ -332,40 +371,165 @@ function bestAudio<T extends { url?: string }>(formats: T[], bitrate: (f: T) => 
   return best
 }
 
-async function invidiousTrack(id: string): Promise<Track | null> {
+/** A resolved public YouTube stream plus the metadata the instances happen to hand back. */
+interface ResolvedStream {
+  url: string
+  title?: string
+  artist?: string
+  thumbnail?: string
+}
+
+/** Best audio-only stream URL for a video from the first Invidious instance that answers. */
+async function invidiousResolve(id: string): Promise<ResolvedStream | null> {
   for (const host of INVIDIOUS_INSTANCES) {
     const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`)
     const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
     const best = bestAudio(audio, (f) => Number(f.bitrate ?? 0))
     if (!best?.url) continue
     return {
-      id: `yt-${id}`,
-      title: data?.title ?? 'YouTube',
-      artist: data?.author ?? 'YouTube',
-      src: best.url,
-      artwork: pickThumbnail(data?.videoThumbnails) ?? defaultCover(`yt-${id}`),
-      online: true,
+      url: best.url,
+      title: data?.title,
+      artist: data?.author,
+      thumbnail: pickThumbnail(data?.videoThumbnails),
     }
   }
   return null
 }
 
-async function pipedTrack(id: string): Promise<Track | null> {
+/** Best audio-only stream URL for a video from the first Piped instance that answers. */
+async function pipedResolve(id: string): Promise<ResolvedStream | null> {
   for (const host of PIPED_INSTANCES) {
     const data = await getJson<PipedStreams>(`${host}/streams/${id}`)
     const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
     const best = bestAudio(audio, (s) => s.bitrate ?? 0)
     if (!best?.url) continue
-    return {
-      id: `yt-${id}`,
-      title: data?.title ?? 'YouTube',
-      artist: data?.uploader ?? 'YouTube',
-      src: best.url,
-      artwork: data?.thumbnailUrl ?? defaultCover(`yt-${id}`),
-      online: true,
-    }
+    return { url: best.url, title: data?.title, artist: data?.uploader, thumbnail: data?.thumbnailUrl }
   }
   return null
+}
+
+function youtubeTrack(id: string, stream: ResolvedStream): Track {
+  const trackId = `yt-${id}`
+  return {
+    id: trackId,
+    title: stream.title ?? 'YouTube',
+    artist: stream.artist ?? 'YouTube',
+    src: stream.url,
+    artwork: stream.thumbnail ?? defaultCover(trackId),
+    online: true,
+  }
+}
+
+async function invidiousTrack(id: string): Promise<Track | null> {
+  const stream = await invidiousResolve(id)
+  return stream ? youtubeTrack(id, stream) : null
+}
+
+async function pipedTrack(id: string): Promise<Track | null> {
+  const stream = await pipedResolve(id)
+  return stream ? youtubeTrack(id, stream) : null
+}
+
+/* --------------------------- YouTube (public Invidious / Piped search) -------------------------- */
+
+interface InvidiousSearchItem {
+  videoId?: string
+  title?: string
+  author?: string
+  lengthSeconds?: number
+  videoThumbnails?: InvidiousThumbnail[]
+  liveNow?: boolean
+  viewCount?: number
+}
+
+interface PipedSearchItem {
+  url?: string
+  title?: string
+  uploaderName?: string
+  duration?: number
+  thumbnail?: string
+  views?: number
+}
+
+interface PipedSearchResponse {
+  items?: PipedSearchItem[]
+}
+
+/** Relevance-ranked video search across the Invidious instances, normalised for the shared filter. */
+async function invidiousSearch(query: string, limit: number): Promise<YouTubeEntry[]> {
+  const ask = Math.min(limit * 3, 50)
+  const path = `/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance`
+  for (const host of INVIDIOUS_INSTANCES) {
+    const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`)
+    if (!Array.isArray(data)) continue
+    const entries: YouTubeEntry[] = data.slice(0, ask).map((item) => ({
+      videoId: item.videoId,
+      title: item.title,
+      duration: item.lengthSeconds,
+      channel: item.author,
+      thumbnails: item.videoThumbnails,
+      liveStatus: item.liveNow ? 'live' : undefined,
+      viewCount: item.viewCount,
+    }))
+    if (entries.length > 0) return entries
+  }
+  return []
+}
+
+/** The Piped equivalent of `invidiousSearch`; its items carry `/watch?v=<id>` links. */
+async function pipedSearch(query: string, limit: number): Promise<YouTubeEntry[]> {
+  const ask = Math.min(limit * 3, 50)
+  const path = `/search?q=${encodeURIComponent(query)}&filter=videos`
+  for (const host of PIPED_INSTANCES) {
+    const data = await getJson<PipedSearchResponse>(`${host}${path}`)
+    const items = data?.items
+    if (!Array.isArray(items)) continue
+    const entries: YouTubeEntry[] = []
+    for (const item of items.slice(0, ask)) {
+      const videoId = item.url ? /[?&]v=([\w-]{11})/.exec(item.url)?.[1] : undefined
+      if (!videoId) continue
+      entries.push({
+        videoId,
+        title: item.title,
+        duration: item.duration,
+        channel: item.uploaderName,
+        thumbnails: item.thumbnail ? [{ url: item.thumbnail }] : undefined,
+        viewCount: item.views,
+      })
+    }
+    if (entries.length > 0) return entries
+  }
+  return []
+}
+
+/** A filtered YouTube entry -> our `Track`; the `src` is re-resolved at play time (see `resolveStreamSrc`). */
+function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
+  const id = entry.videoId
+  if (!id || !VIDEO_ID.test(id) || !entry.title) return null
+  const trackId = `yt-${id}`
+  const { title, artist } = parseTrackTitle(entry.title, entry.channel)
+  return {
+    id: trackId,
+    title,
+    artist,
+    // A canonical placeholder: the real URL (backend proxy or a fresh public stream) is resolved
+    // right before playback, so the stored one never has to stay valid across sessions.
+    src: backendStreamUrl(id),
+    artwork: pickThumbnail(entry.thumbnails) ?? defaultCover(trackId),
+    duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
+    online: true,
+  }
+}
+
+/**
+ * YouTube search through the public Invidious / Piped APIs — the path a static deploy (Vercel) uses,
+ * where the local yt-dlp backend is absent. Results run through the exact same relevance filter a
+ * local backend search does, so "konsta" resolves to the same Uzbek artist tracks in both places.
+ */
+async function youtubeSearch(query: string, limit: number): Promise<Track[]> {
+  const entries = await invidiousSearch(query, limit)
+  const ranked = rankEntries(entries.length > 0 ? entries : await pipedSearch(query, limit), query, limit)
+  return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
 
 /** A video id from a `youtube.com` / `youtu.be` link, or null when the input is not a YouTube URL. */
@@ -400,8 +564,10 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
 
 /**
  * Name / artist search. The local yt-dlp backend is tried first — it matches everything YouTube
- * has, including Uzbek and Russian uploads the metadata APIs miss. Only when the backend is
- * unavailable (a static build, or yt-dlp missing) do we fall back to Audius, then Deezer previews.
+ * has, including Uzbek and Russian uploads the metadata APIs miss. When it is absent (a static
+ * build such as Vercel) the public Invidious / Piped search takes its place, running the *same*
+ * relevance filter, so the result set does not change between `localhost` and production. Only when
+ * no YouTube provider answers do we fall back to Audius, then Deezer previews.
  *
  * Deezer and iTunes are queried in parallel purely as "what song did the user mean" oracles: their
  * top hits name the canonical artist + title, which is promoted to #1 so the answer to "training
@@ -410,20 +576,20 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
  * Russian, …) that Deezer's chart never surfaces.
  */
 export async function searchOnline(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
-  const [fromBackend, deezer, itunes] = await Promise.all([
-    backendSearch(query, limit),
-    deezerTopMatch(query),
-    itunesMatches(query),
-  ])
+  const oracles = Promise.all([deezerTopMatch(query), itunesMatches(query)])
 
-  let tracks: Track[]
-  if (fromBackend && fromBackend.length > 0) {
-    tracks = fromBackend
-  } else {
+  const fromBackend = await backendSearch(query, limit)
+  let tracks: Track[] | null = fromBackend && fromBackend.length > 0 ? fromBackend : null
+  if (!tracks) {
+    const youtube = await youtubeSearch(query, limit)
+    if (youtube.length > 0) tracks = youtube
+  }
+  if (!tracks) {
     const audius = await audiusSearch(query, limit)
     tracks = audius.length > 0 ? audius : await searchTracks(query, limit)
   }
 
+  const [deezer, itunes] = await oracles
   const canonical = pickCanonical([deezer, ...itunes], tracks)
   return canonical ? promoteCanonical(tracks, canonical, limit) : tracks
 }
@@ -479,7 +645,8 @@ function sameSong(track: Track, canonical: { artist: string; title: string }): b
 /**
  * Put the canonical song first. If it is already among the results it is moved to the top; if the
  * provider missed it (a remix-heavy result set, say), it is re-resolved by "artist title" against
- * the backend so the user still gets a playable original at #1.
+ * the backend — or the public YouTube search when the backend is absent — so the user still gets a
+ * playable original at #1.
  */
 async function promoteCanonical(
   tracks: Track[],
@@ -492,8 +659,10 @@ async function promoteCanonical(
     return [match, ...tracks].slice(0, limit)
   }
 
-  const extra = await backendSearch(`${canonical.artist} ${canonical.title}`, 5)
-  const top = extra?.find((track) => sameSong(track, canonical)) ?? extra?.[0]
+  const term = `${canonical.artist} ${canonical.title}`
+  let extra = await backendSearch(term, 5)
+  if (!extra || extra.length === 0) extra = await youtubeSearch(term, 5)
+  const top = extra.find((track) => sameSong(track, canonical)) ?? extra[0]
   if (!top) return tracks
   return [top, ...tracks.filter((track) => track.id !== top.id)].slice(0, limit)
 }

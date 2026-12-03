@@ -256,6 +256,7 @@ const en = {
   'import.linkPlaceholder': 'Paste a playlist link or search…',
   'import.linkSubmit': 'Import',
   'import.linkNothing': 'Nothing playable found',
+  'import.linkFailed': "Couldn't import this link. The online provider may be unavailable — check your connection and try again.",
 
   'meta.unsupported': "This browser can't play .{ext} files",
   'meta.unknownArtist': 'Unknown artist',
@@ -665,6 +666,7 @@ const uz: Dict = {
   'import.linkPlaceholder': 'Playlist havolasini qo‘ying yoki qidiring…',
   'import.linkSubmit': 'Import qilish',
   'import.linkNothing': 'Ijro etiladigan hech narsa topilmadi',
+  'import.linkFailed': 'Havolani import qilib bo‘lmadi. Onlayn xizmat ishlamayotgan bo‘lishi mumkin — internetni tekshirib, qayta urinib ko‘ring.',
 
   'meta.unsupported': 'Bu brauzer .{ext} fayllarni ijro eta olmaydi',
   'meta.unknownArtist': 'Noma’lum ijrochi',
@@ -1076,6 +1078,7 @@ const ru: Dict = {
   'import.linkPlaceholder': 'Вставьте ссылку на плейлист или найдите…',
   'import.linkSubmit': 'Импорт',
   'import.linkNothing': 'Ничего воспроизводимого не найдено',
+  'import.linkFailed': 'Не удалось импортировать ссылку. Возможно, онлайн-сервис недоступен — проверьте соединение и попробуйте снова.',
 
   'meta.unsupported': 'Этот браузер не может воспроизводить файлы .{ext}',
   'meta.unknownArtist': 'Неизвестный исполнитель',
