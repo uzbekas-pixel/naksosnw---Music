@@ -8,6 +8,7 @@ import { ArtistView } from '@/views/ArtistView'
 import { PlaylistDetailView } from '@/views/PlaylistDetailView'
 import { MyPlaylistsView } from '@/views/MyPlaylistsView'
 import { MyPlaylistView } from '@/views/MyPlaylistView'
+import { SavedTracksView } from '@/views/SavedTracksView'
 import { SmartPlaylistView } from '@/views/SmartPlaylistView'
 import { SettingsView } from '@/views/SettingsView'
 import { StatsView } from '@/views/StatsView'
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
           <Route path="my-playlists" element={<MyPlaylistsView />} />
           <Route path="my-playlists/:id" element={<MyPlaylistView />} />
+          <Route path="saved" element={<SavedTracksView />} />
           <Route path="smart/:id" element={<SmartPlaylistView />} />
           <Route path="settings" element={<SettingsView />} />
           <Route path="stats" element={<StatsView />} />

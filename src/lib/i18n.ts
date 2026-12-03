@@ -141,12 +141,24 @@ const en = {
   'nowPlaying.none': 'Now playing',
   'nowPlaying.library': 'Playing from Library',
   'nowPlaying.liked': 'Playing from Liked',
+  'nowPlaying.saved': 'Playing from Saved Tracks',
   'nowPlaying.autoplay': 'Autoplay — continuing with other songs',
   'nowPlaying.search': 'Playing from search "{query}"',
   'nowPlaying.album': 'Playing from {name}',
   'nowPlaying.playlist': 'Playing from {name}',
   'nowPlaying.artist': 'Playing from {name}',
+  // Compact variants for narrow screens: just the source name, without the "Playing from" prefix.
+  'nowPlaying.noneShort': 'Now playing',
+  'nowPlaying.libraryShort': 'Library',
+  'nowPlaying.likedShort': 'Liked',
+  'nowPlaying.savedShort': 'Saved Tracks',
+  'nowPlaying.autoplayShort': 'Autoplay',
+  'nowPlaying.searchShort': '"{query}"',
+  'nowPlaying.albumShort': '{name}',
+  'nowPlaying.playlistShort': '{name}',
+  'nowPlaying.artistShort': '{name}',
   'nowPlaying.playing': 'Playing',
+  'nowPlaying.exitToLibrary': 'Back to library',
 
   'lyrics.toggle': 'Lyrics',
   'lyrics.title': 'Lyrics',
@@ -209,6 +221,15 @@ const en = {
   'search.searching': 'Searching…',
   'search.save': 'Save',
   'search.saved': 'Saved',
+  'search.title': 'Search',
+  'search.hint': 'Search online for a song, artist or link, then save it to your library.',
+  'import.upload': 'Upload from device',
+  'saved.title': 'Saved Tracks',
+  'saved.hint': 'Everything you saved from search or imported on this device.',
+  'saved.badge': 'Pinned',
+  'saved.empty.title': 'No saved tracks yet',
+  'saved.empty.body': 'Tracks you save from search or import from this device show up here.',
+  'saved.filter': 'Filter saved tracks',
 
   'drop.title': 'Drop to add',
   'drop.subtitle': 'Audio files · stored on this device',
@@ -233,7 +254,6 @@ const en = {
   'hint.lyrics': '💡 Make sure the artist and title are accurate for the best lyrics matching.',
   'import.link': 'Import from link',
   'import.linkPlaceholder': 'Paste a playlist link or search…',
-  'import.linkHint': 'Paste a Deezer playlist, album or track link — or type a song or artist to search.',
   'import.linkSubmit': 'Import',
   'import.linkNothing': 'Nothing playable found',
 
@@ -397,6 +417,7 @@ const en = {
   'profile.welcome': 'Welcome back, {name}',
 
   'nowPlaying.smart': 'Playing from {name}',
+  'nowPlaying.smartShort': '{name}',
 } as const
 
 export type TKey = keyof typeof en
@@ -531,12 +552,23 @@ const uz: Dict = {
   'nowPlaying.none': 'Hozir ijro etilmoqda',
   'nowPlaying.library': 'Kutubxonadan ijro etilmoqda',
   'nowPlaying.liked': 'Yoqtirilganlardan ijro etilmoqda',
+  'nowPlaying.saved': 'Saqlanganlardan ijro etilmoqda',
   'nowPlaying.autoplay': 'Avtoijro — boshqa qo‘shiqlar bilan davom etmoqda',
   'nowPlaying.search': '“{query}” qidiruvidan ijro etilmoqda',
   'nowPlaying.album': '“{name}” dan ijro etilmoqda',
   'nowPlaying.playlist': '“{name}” dan ijro etilmoqda',
   'nowPlaying.artist': '“{name}” dan ijro etilmoqda',
+  'nowPlaying.noneShort': 'Hozir ijro etilmoqda',
+  'nowPlaying.libraryShort': 'Kutubxona',
+  'nowPlaying.likedShort': 'Yoqtirilganlar',
+  'nowPlaying.savedShort': 'Saqlanganlar',
+  'nowPlaying.autoplayShort': 'Avtoijro',
+  'nowPlaying.searchShort': '“{query}”',
+  'nowPlaying.albumShort': '“{name}”',
+  'nowPlaying.playlistShort': '“{name}”',
+  'nowPlaying.artistShort': '“{name}”',
   'nowPlaying.playing': 'Ijro etilmoqda',
+  'nowPlaying.exitToLibrary': 'Kutubxonaga qaytish',
 
   'lyrics.toggle': 'Qo‘shiq matni',
   'lyrics.title': 'Qo‘shiq matni',
@@ -599,6 +631,15 @@ const uz: Dict = {
   'search.searching': 'Qidirilmoqda…',
   'search.save': 'Saqlash',
   'search.saved': 'Saqlandi',
+  'search.title': 'Qidiruv',
+  'search.hint': 'Internetdan qo‘shiq, ijrochi yoki havolani qidiring va kutubxonangizga saqlang.',
+  'import.upload': 'Qurilmadan yuklash',
+  'saved.title': 'Saqlanganlar',
+  'saved.hint': 'Qidiruvdan saqlagan yoki shu qurilmada import qilgan barcha treklaringiz.',
+  'saved.badge': 'Qadalgan',
+  'saved.empty.title': 'Hozircha saqlangan treklar yo‘q',
+  'saved.empty.body': 'Qidiruvdan saqlagan yoki qurilmadan yuklagan treklaringiz shu yerda ko‘rinadi.',
+  'saved.filter': 'Saqlangan treklarni filtrlash',
 
   'drop.title': 'Qo‘shish uchun tashlang',
   'drop.subtitle': 'Audio fayllar · shu qurilmada saqlanadi',
@@ -622,7 +663,6 @@ const uz: Dict = {
     '💡 Eslatma: Qo‘shiq so‘zlari (lyrics) mukammal chiqishi uchun artist va qo‘shiq nomini to‘g‘ri yozing.',
   'import.link': 'Havoladan import qilish',
   'import.linkPlaceholder': 'Playlist havolasini qo‘ying yoki qidiring…',
-  'import.linkHint': 'Deezer playlist, albom yoki trek havolasini qo‘ying — yoki qidirish uchun qo‘shiq yoki ijrochi nomini yozing.',
   'import.linkSubmit': 'Import qilish',
   'import.linkNothing': 'Ijro etiladigan hech narsa topilmadi',
 
@@ -786,6 +826,7 @@ const uz: Dict = {
   'profile.welcome': 'Xush kelibsiz, {name}',
 
   'nowPlaying.smart': '“{name}” dan ijro etilmoqda',
+  'nowPlaying.smartShort': '“{name}”',
 }
 
 const ru: Dict = {
@@ -921,12 +962,23 @@ const ru: Dict = {
   'nowPlaying.none': 'Сейчас играет',
   'nowPlaying.library': 'Играет из библиотеки',
   'nowPlaying.liked': 'Играет из избранного',
+  'nowPlaying.saved': 'Играет из «Сохранённые»',
   'nowPlaying.autoplay': 'Автовоспроизведение — продолжаем другими песнями',
   'nowPlaying.search': 'Играет из поиска «{query}»',
   'nowPlaying.album': 'Играет из «{name}»',
   'nowPlaying.playlist': 'Играет из «{name}»',
   'nowPlaying.artist': 'Играет из «{name}»',
+  'nowPlaying.noneShort': 'Сейчас играет',
+  'nowPlaying.libraryShort': 'Библиотека',
+  'nowPlaying.likedShort': 'Избранное',
+  'nowPlaying.savedShort': 'Сохранённые',
+  'nowPlaying.autoplayShort': 'Автовоспроизведение',
+  'nowPlaying.searchShort': '«{query}»',
+  'nowPlaying.albumShort': '«{name}»',
+  'nowPlaying.playlistShort': '«{name}»',
+  'nowPlaying.artistShort': '«{name}»',
   'nowPlaying.playing': 'Играет',
+  'nowPlaying.exitToLibrary': 'Вернуться в библиотеку',
 
   'lyrics.toggle': 'Текст песни',
   'lyrics.title': 'Текст песни',
@@ -989,6 +1041,15 @@ const ru: Dict = {
   'search.searching': 'Поиск…',
   'search.save': 'Сохранить',
   'search.saved': 'Сохранено',
+  'search.title': 'Поиск',
+  'search.hint': 'Найдите песню, исполнителя или ссылку в интернете и сохраните её в библиотеку.',
+  'import.upload': 'Загрузить с устройства',
+  'saved.title': 'Сохранённые',
+  'saved.hint': 'Всё, что вы сохранили из поиска или импортировали на этом устройстве.',
+  'saved.badge': 'Закреплено',
+  'saved.empty.title': 'Пока нет сохранённых треков',
+  'saved.empty.body': 'Треки, сохранённые из поиска или загруженные с устройства, появятся здесь.',
+  'saved.filter': 'Фильтр сохранённых треков',
 
   'drop.title': 'Перетащите, чтобы добавить',
   'drop.subtitle': 'Аудиофайлы · хранятся на этом устройстве',
@@ -1013,7 +1074,6 @@ const ru: Dict = {
   'hint.lyrics': '💡 Подсказка: чтобы текст песни подбирался правильно, укажите точного исполнителя и название.',
   'import.link': 'Импорт по ссылке',
   'import.linkPlaceholder': 'Вставьте ссылку на плейлист или найдите…',
-  'import.linkHint': 'Вставьте ссылку на плейлист, альбом или трек Deezer — или введите название песни или исполнителя для поиска.',
   'import.linkSubmit': 'Импорт',
   'import.linkNothing': 'Ничего воспроизводимого не найдено',
 
@@ -1177,6 +1237,7 @@ const ru: Dict = {
   'profile.welcome': 'С возвращением, {name}',
 
   'nowPlaying.smart': 'Играет из «{name}»',
+  'nowPlaying.smartShort': '«{name}»',
 }
 
 function dictionaryFor(lang: Language): Dict {

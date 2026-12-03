@@ -5,11 +5,13 @@ import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
 import { t } from '@/lib/i18n'
+import { resolveArtwork } from '@/services/defaultCovers'
 import { useHistory } from '@/store/history'
 import { useLocalTracks } from '@/store/localTracks'
 import { engineHandlers, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
+import { useSettings } from '@/store/settings'
 import type { QueueContext, Track } from '@/data/types'
 
 let initialised = false
@@ -32,7 +34,9 @@ function metadataFor(track: Track, context: QueueContext | null) {
     album = entry?.name ?? album
     artwork = artwork ?? entry?.artwork
   }
-  return { album, artwork }
+  // A built-in generated cover is stored theme-agnostic; render it in the live accent so the lock
+  // screen shows the current colour instead of one baked at discovery time.
+  return { album, artwork: resolveArtwork(artwork, useSettings.getState().accent) }
 }
 
 /** Call exactly once, before React renders. Safe against double invocation. */

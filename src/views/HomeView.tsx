@@ -1,17 +1,20 @@
 import { Link, useLocation } from 'react-router-dom'
-import { ListIcon, ShuffleIcon } from '@/components/icons'
+import { SearchIcon, ShuffleIcon } from '@/components/icons'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
 import { Artwork } from '@/components/player/Artwork'
 import { MeshAura } from '@/components/player/MeshAura'
 import { ProgressBar } from '@/components/player/ProgressBar'
+import { SourceBanner } from '@/components/player/SourceBanner'
 import { TransportControls } from '@/components/player/TransportControls'
 import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
+import { resolveArtwork } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { useProfile } from '@/store/profile'
+import { useSettings } from '@/store/settings'
 import { useUi } from '@/store/ui'
 
 const LIBRARY_CONTEXT: QueueContext = { type: 'library' }
@@ -61,14 +64,15 @@ function SmartWaveCard() {
 
   return (
     <section aria-label={t('home.wave')} className="glass relative overflow-hidden rounded-md p-5">
-      <div className="flex items-center gap-2.5">
+      <div className={`flex items-center gap-3 ${current ? 'justify-center' : 'justify-start'}`}>
         {current ? (
-          <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-dim">{t('home.nowPlaying')}</p>
+          /* Source pill mirrors the modal header: same label, same ✕-to-radio dismiss. */
+          <SourceBanner className="min-w-0" />
         ) : (
-          <>
+          <div className="flex shrink-0 items-center gap-2.5">
             <ShuffleIcon size={14} className="shrink-0 text-accent" />
             <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-dim">{t('home.wave')}</p>
-          </>
+          </div>
         )}
       </div>
 
@@ -189,9 +193,14 @@ export function HomeView() {
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
   const profileName = useProfile((s) => s.name)
+  const accent = useSettings((s) => s.accent)
 
-  // The whole page is tinted by the cover of whatever is playing right now.
-  const artworkSrc = current?.artwork ?? (current?.albumId ? albums[current.albumId]?.artwork : undefined)
+  // The whole page is tinted by the cover of whatever is playing right now. A generated cover is
+  // re-rendered in the live accent so the aura never keeps the colour it was stored with.
+  const artworkSrc = resolveArtwork(
+    current?.artwork ?? (current?.albumId ? albums[current.albumId]?.artwork : undefined),
+    accent,
+  )
 
   return (
     <section className="pt-4 pb-2">
@@ -208,10 +217,11 @@ export function HomeView() {
         <button
           type="button"
           onClick={openLibrary}
-          className="hairline inline-flex h-9 shrink-0 items-center gap-2 rounded-sm bg-raised/60 px-3 text-xs text-fg backdrop-blur-md transition-colors hover:bg-raised-2"
+          aria-label={t('search.title')}
+          title={t('search.title')}
+          className="hairline grid h-9 w-9 shrink-0 place-items-center rounded-sm bg-raised/60 text-fg backdrop-blur-md transition-colors hover:bg-raised-2"
         >
-          <ListIcon size={15} />
-          {t('home.library')}
+          <SearchIcon size={18} />
         </button>
       </div>
 

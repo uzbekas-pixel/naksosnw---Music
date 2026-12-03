@@ -1,7 +1,7 @@
 import { useLocation } from 'react-router-dom'
-import { AddTracksButton } from '@/components/import/AddTracksButton'
+import { AddMenu } from '@/components/import/AddMenu'
 
-/** The two primary tabs; importing tracks only makes sense while one of them is showing. */
+/** The two primary tabs; adding music only makes sense while one of them is showing. */
 const TABS = ['/', '/albums']
 
 interface Props {
@@ -10,8 +10,8 @@ interface Props {
 }
 
 /**
- * Circular floating action button that replaces the old header "+" on the two primary tabs.
- * Mounted once by the shell, so it keeps its position across route changes.
+ * Floating action button that hosts the "+" add menu on the two primary tabs. Mounted once by the
+ * shell, so it keeps its position across route changes.
  */
 export function AddTracksFab({ raised }: Props) {
   const { pathname } = useLocation()
@@ -27,7 +27,7 @@ export function AddTracksFab({ raised }: Props) {
           : 'bottom-[calc(env(safe-area-inset-bottom)+1rem)]'
       }`}
     >
-      <AddTracksButton variant="fab" />
+      <AddMenu />
     </div>
   )
 }

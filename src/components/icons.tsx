@@ -137,6 +137,17 @@ export const CloseIcon = (p: IconProps) => (
   </Svg>
 )
 
+/** Smart radio: a broadcast antenna with radiating signal waves. */
+export const RadioIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="1.75" />
+    <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
+    <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
+    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+    <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
+  </Svg>
+)
+
 export const NoteIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M9 18V5l12-2v13" />

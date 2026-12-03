@@ -7,6 +7,7 @@ import { CONTAINER } from '@/components/shell/layout'
 import { LibraryDrawer } from '@/components/library/LibraryDrawer'
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
 import { useSwipe } from '@/hooks/useSwipe'
+import { navigateBack } from '@/lib/nav'
 import { initDurations } from '@/store/durations'
 import { DropOverlay } from '@/components/import/DropOverlay'
 import { AddTracksFab } from '@/components/import/AddTracksFab'
@@ -24,7 +25,8 @@ const TABS = ['/', '/albums']
 export function AppShell() {
   const hasTrack = usePlayer((s) => s.current !== null)
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const location = useLocation()
+  const { pathname } = location
   useGlobalShortcuts()
 
   // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
@@ -34,18 +36,24 @@ export function AppShell() {
   // and the floating back button inside ArtistView handles navigation instead.
   const onArtistRoute = pathname.startsWith('/artists/')
 
-  // Swipe between Library and Albums only while one of them is showing; `navigate` keeps the
-  // URL and the header tabs in sync, and view data lives in the stores so nothing is lost.
-  const tabSwipe = useSwipe({
+  // One horizontal gesture for the whole shell. On the two primary tabs a left/right swipe flips
+  // between Library and Albums; on any sub-view (album, playlist, artist, saved, settings …) a right
+  // swipe is the "Back" action, so a long list never forces a scroll back to the top just to leave.
+  // `navigate` keeps the URL and the header tabs in sync, and view data lives in the stores.
+  const navSwipe = useSwipe({
     threshold: 64,
-    // Leave text inputs, sliders and horizontal shelves alone so they never flip tabs.
+    // Leave text inputs, sliders and horizontal shelves alone so they never flip tabs or go back.
     canStart: (target) =>
       !(target instanceof Element && target.closest('input, textarea, [role="slider"], [data-no-swipe]')),
     onSwipe: (direction) => {
       const index = TABS.indexOf(pathname)
-      if (index === -1) return
-      const next = direction === 'left' ? index + 1 : index - 1
-      if (next >= 0 && next < TABS.length) navigate(TABS[next])
+      if (index !== -1) {
+        const next = direction === 'left' ? index + 1 : index - 1
+        if (next >= 0 && next < TABS.length) navigate(TABS[next])
+        return
+      }
+      // Sub-view: only a right swipe leaves the view, matching the on-screen "Back" button.
+      if (direction === 'right') navigateBack(navigate, location, '/')
     },
   })
 
@@ -59,8 +67,8 @@ export function AppShell() {
       {!onArtistRoute && <Header />}
       {/* Only the content scrolls; header and player bar stay put. */}
       <main
-        onTouchStart={tabSwipe.onTouchStart}
-        onTouchEnd={tabSwipe.onTouchEnd}
+        onTouchStart={navSwipe.onTouchStart}
+        onTouchEnd={navSwipe.onTouchEnd}
         className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain transition-[padding-bottom] duration-300 ease-out motion-reduce:transition-none ${
           showPlayerBar ? 'pb-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+1rem)]' : 'pb-8'
         }`}

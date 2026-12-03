@@ -8,7 +8,7 @@ import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { useLikedTracks } from '@/store/likes'
-import { useLibrary } from '@/store/library'
+import { useLibrary, useSavedTracks } from '@/store/library'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
@@ -19,6 +19,7 @@ export function AlbumsView() {
   const t = useT()
   const status = useLibrary((s) => s.status)
   const playlists = useUserPlaylists((s) => s.playlists)
+  const saved = useSavedTracks()
   const liked = useLikedTracks()
   const navigate = useNavigate()
   const location = useLocation()
@@ -31,6 +32,21 @@ export function AlbumsView() {
         <div>
           <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">{t('section.playlists')}</h2>
           <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
+            {/* Pinned system playlist: everything saved from search or imported on this device. */}
+            <li>
+              <Link to="/saved" state={{ from: location.pathname }} className="group block">
+                <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
+                  <PlaylistCover trackIds={saved.map((track) => track.id)} name="saved" className="aspect-square w-full" />
+                  <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/55 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-accent ring-1 ring-accent/30 backdrop-blur-md">
+                    {t('saved.badge')}
+                  </span>
+                  <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
+                </div>
+                <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{t('saved.title')}</p>
+                <p className="tnum font-mono text-xs text-dim">{tCount('count.track', saved.length)}</p>
+              </Link>
+            </li>
+
             {/* New playlist card */}
             <li>
               <button

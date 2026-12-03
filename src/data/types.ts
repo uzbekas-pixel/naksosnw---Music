@@ -47,6 +47,7 @@ export type PlayStatus = 'idle' | 'playing' | 'paused' | 'error'
 export type QueueContext =
   | { type: 'library' }
   | { type: 'liked' }
+  | { type: 'saved' }
   | { type: 'search'; query: string }
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }

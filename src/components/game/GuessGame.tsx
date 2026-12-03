@@ -5,7 +5,8 @@ import { CheckIcon, GamepadIcon, ResetIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import type { QueueContext, Track } from '@/data/types'
 import { useT } from '@/lib/i18n'
-import { useLibrary } from '@/store/library'
+import { isGeneratedCover } from '@/services/defaultCovers'
+import { trackMeta, useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
 
@@ -34,11 +35,20 @@ function loadHighScores(): HighScores {
   }
 }
 
-/** A snippet start between 20% and 75% of the track, kept inside the audio's length. */
+/** Snippet window, in seconds deep into the track. */
+const SNIPPET_START_MIN = 15
+const SNIPPET_START_MAX = 60
+
+/**
+ * A random point to drop the needle on, so a round never gives the answer away with the opening bars
+ * — and a track that comes back around plays a different phrase: somewhere 15–60s in, clamped to the
+ * room the track actually has (short previews land proportionally later).
+ */
 function snippetStart(duration: number): number {
   if (!Number.isFinite(duration) || duration <= SNIPPET_S) return 0
-  const low = duration * 0.2
-  const high = Math.max(low, Math.min(duration * 0.75, duration - SNIPPET_S))
+  const latest = duration - SNIPPET_S
+  const low = Math.min(SNIPPET_START_MIN, latest * 0.5)
+  const high = Math.min(SNIPPET_START_MAX, latest)
   return low + Math.random() * (high - low)
 }
 
@@ -67,13 +77,42 @@ function waitForMetadata(el: HTMLAudioElement, timeout = 5000): Promise<boolean>
   })
 }
 
-/** One target plus three decoys from the library; never repeats the previous target. */
-function buildRound(tracks: Track[], excludeId?: string): { target: Track; options: Track[] } {
-  const pool = tracks.filter((t) => t.id !== excludeId)
-  const source = pool.length >= 4 ? pool : tracks
+/**
+ * One target plus three decoys. The target is drawn from tracks not yet asked this session, so a
+ * 10-round game never repeats a question while the library holds 10+ tracks; below that the pool
+ * simply wraps, still skipping the track just played so it never repeats back to back.
+ */
+function buildRound(
+  tracks: Track[],
+  used: ReadonlySet<string>,
+  excludeId?: string,
+): { target: Track; options: Track[] } {
+  const fresh = tracks.filter((t) => !used.has(t.id))
+  const wrap = tracks.filter((t) => t.id !== excludeId)
+  const source = fresh.length > 0 ? fresh : wrap.length > 0 ? wrap : tracks
   const target = source[randomIndex(source.length)] ?? tracks[0]
-  const decoys = shuffled(source.filter((t) => t.id !== target.id)).slice(0, 3)
+  // Decoys stay as varied as the target: unused tracks first, then the already-asked ones, so the
+  // four options never feel like the same handful of names.
+  const others = tracks.filter((t) => t.id !== target.id)
+  const decoys = [
+    ...shuffled(others.filter((t) => !used.has(t.id))),
+    ...shuffled(others.filter((t) => used.has(t.id))),
+  ].slice(0, 3)
   return { target, options: shuffled([target, ...decoys]) }
+}
+
+/**
+ * Warm the browser's image cache for a round's option covers while the reveal pause is on screen,
+ * so the four thumbnails paint instantly instead of popping in as the new round starts.
+ */
+function preloadCovers(round: { target: Track; options: Track[] }) {
+  for (const track of round.options) {
+    const { artwork } = trackMeta(track)
+    // A built-in generated cover is an inline data URL, already resolved at render; nothing to fetch.
+    if (!artwork || isGeneratedCover(artwork)) continue
+    const img = new Image()
+    img.src = artwork
+  }
 }
 
 /** A ring that drains over the snippet length, restarted whenever `token` changes. */
@@ -140,13 +179,23 @@ export function GuessGame() {
   // Bumped by every `stopSnippet`, so an in-flight snippet can never resume once cancelled.
   const playSeq = useRef(0)
   const wasOpen = useRef(false)
+  // The next round dealt the moment a guess lands, so its audio/covers can be warmed during the
+  // reveal pause; consumed when the round advances to make the switch instant.
+  const pendingRef = useRef<{ target: Track; options: Track[] } | null>(null)
+  // Track ids already asked this session, so a 10-round game never repeats a question while the
+  // library is big enough to avoid it.
+  const usedRef = useRef<Set<string>>(new Set())
+  // The source currently sitting in the <audio> element, so a primed round is never fetched twice.
+  const primedSrc = useRef<string | null>(null)
   // Refs mirror the latest state so handlers/effects never read stale closures.
   const targetRef = useRef<Track | null>(null)
+  const roundRef = useRef(1)
   const streakRef = useRef(0)
   const bestStreakRef = useRef(0)
   const scoreRef = useRef(0)
 
   useEffect(() => { targetRef.current = target }, [target])
+  useEffect(() => { roundRef.current = round }, [round])
   useEffect(() => { streakRef.current = streak }, [streak])
   useEffect(() => { bestStreakRef.current = bestStreak }, [bestStreak])
   useEffect(() => { scoreRef.current = score }, [score])
@@ -161,6 +210,7 @@ export function GuessGame() {
       el.pause()
       if (release) {
         el.removeAttribute('src')
+        primedSrc.current = null
         try { el.load() } catch { /* element may already be torn down */ }
       }
     }
@@ -177,9 +227,18 @@ export function GuessGame() {
     // Captured after the reset above: if anything stops the snippet again (a guess, a new round,
     // closing the sheet) this token goes stale and the awaits below bail instead of resuming.
     const seq = playSeq.current
-    el.src = track.src
-    el.load()
-    if (!(await waitForMetadata(el)) || seq !== playSeq.current) return
+    // Reuse the element's source when it was already primed for this track (the next round is
+    // pre-loaded during the reveal pause), so playback starts at once instead of re-fetching.
+    if (primedSrc.current !== track.src) {
+      primedSrc.current = track.src
+      el.src = track.src
+      el.load()
+    }
+    // Only await metadata when the element cannot report a duration yet; a primed track is ready,
+    // and that wait is exactly what made remote rounds feel laggy.
+    if (el.readyState < 1) {
+      if (!(await waitForMetadata(el)) || seq !== playSeq.current) return
+    } else if (seq !== playSeq.current) return
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (track.duration ?? 0)
     try { el.currentTime = snippetStart(duration) } catch { /* not seekable yet */ }
     if (seq !== playSeq.current) return
@@ -190,10 +249,13 @@ export function GuessGame() {
     snippetTimer.current = window.setTimeout(() => stopSnippet(), SNIPPET_MS)
   }, [stopSnippet])
 
-  const startRound = useCallback((excludeId?: string) => {
+  const startRound = useCallback((pending?: { target: Track; options: Track[] }) => {
     const tracks = useLibrary.getState().tracks
     if (tracks.length < 4) return
-    const next = buildRound(tracks, excludeId)
+    // A round dealt during the previous reveal pause is reused as-is; otherwise deal a fresh one,
+    // never re-asking a track already heard this session (unless the library has run dry).
+    const next = pending ?? buildRound(tracks, usedRef.current, targetRef.current?.id)
+    usedRef.current.add(next.target.id)
     setTarget(next.target)
     setOptions(next.options)
     setPicked(null)
@@ -211,6 +273,8 @@ export function GuessGame() {
     setBestStreak(0)
     // A brand-new session starts with no feedback at all (never visible here, so it cannot flash).
     setResult(null)
+    pendingRef.current = null
+    usedRef.current = new Set()
     startRound()
   }, [startRound])
 
@@ -234,7 +298,10 @@ export function GuessGame() {
       usePlayer.getState().pause()
       startSession()
     }
-    if (!open) stopSnippet(true)
+    if (!open) {
+      stopSnippet(true)
+      pendingRef.current = null
+    }
     wasOpen.current = open
   }, [open, startSession, stopSnippet])
 
@@ -249,7 +316,10 @@ export function GuessGame() {
         finishSession()
       } else {
         setRound((r) => r + 1)
-        startRound(targetRef.current?.id)
+        // Round already dealt (and its audio warmed) when the guess landed in `guess()`.
+        const pending = pendingRef.current
+        pendingRef.current = null
+        startRound(pending ?? undefined)
       }
     }, REVEAL_MS)
     return () => window.clearTimeout(id)
@@ -280,6 +350,22 @@ export function GuessGame() {
       setBestStreak((b) => Math.max(b, next))
     } else {
       setStreak(0)
+    }
+    // Pre-deal the next round and warm its snippet audio + option covers during the reveal pause,
+    // so advancing to it is instant. Skipped on the final round, which leads to the summary.
+    if (roundRef.current < ROUNDS) {
+      const tracks = useLibrary.getState().tracks
+      if (tracks.length >= 4) {
+        const next = buildRound(tracks, usedRef.current, target.id)
+        pendingRef.current = next
+        preloadCovers(next)
+        const el = audioRef.current
+        if (el) {
+          primedSrc.current = next.target.src
+          el.src = next.target.src
+          try { el.load() } catch { /* element may already be torn down */ }
+        }
+      }
     }
   }, [phase, target, stopSnippet])
 
@@ -420,13 +506,7 @@ export function GuessGame() {
                       revealed && !isTarget && !isWrongPick ? 'opacity-50' : ''
                     } ${tone}`}
                   >
-                    {revealed ? (
-                      <Artwork track={option} className="h-9 w-9 shrink-0" />
-                    ) : (
-                      <span className="hairline grid h-9 w-9 shrink-0 place-items-center rounded-sm bg-raised text-dim">
-                        <GamepadIcon size={16} />
-                      </span>
-                    )}
+                    <Artwork track={option} className="h-9 w-9 shrink-0" />
                     <span className="min-w-0 flex-1">
                       <span className={`block truncate text-sm ${isTarget ? 'text-green-400' : 'text-fg'}`}>
                         {option.title}

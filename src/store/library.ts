@@ -199,6 +199,16 @@ export function useFilteredTracks(): Track[] {
   return useMemo(() => filterTracks(tracks, index, query), [tracks, index, query])
 }
 
+/**
+ * Your own collection: tracks imported on this device plus those saved from search. Backs the
+ * pinned "Saved Tracks" system playlist, which stays separate from the built-in library catalog.
+ */
+export function useSavedTracks(): Track[] {
+  const local = useLibrary((s) => s.localTracks)
+  const online = useLibrary((s) => s.onlineTracks)
+  return useMemo(() => [...local, ...online], [local, online])
+}
+
 /** Album title + artwork fallback for a track (used by Media Session and UI). */
 export function trackMeta(track: Track): { album?: string; artwork?: string } {
   const album = track.albumId ? useLibrary.getState().albumsById[track.albumId] : undefined

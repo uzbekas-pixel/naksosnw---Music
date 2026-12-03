@@ -3,47 +3,20 @@ import { ChevronDownIcon, ListIcon, LyricsIcon } from '@/components/icons'
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
-import { t as translate, useT } from '@/lib/i18n'
-import { SMART_PLAYLIST_TITLE, isSmartPlaylistId } from '@/lib/smartPlaylists'
+import { useT } from '@/lib/i18n'
+import { resolveArtwork } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
-import type { Album, Playlist, QueueContext } from '@/data/types'
+import { useSettings } from '@/store/settings'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
 import { LyricsView } from './LyricsView'
 import { MeshAura } from './MeshAura'
 import { PlayerCoverTools, PlayerToolRow } from './PlayerTools'
 import { ProgressBar } from './ProgressBar'
+import { SourceBanner } from './SourceBanner'
 import { TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
-
-function contextLabel(
-  ctx: QueueContext | null,
-  albums: Record<string, Album>,
-  playlists: Record<string, Playlist>,
-): string {
-  if (!ctx) return translate('nowPlaying.none')
-  switch (ctx.type) {
-    case 'library':
-      return translate('nowPlaying.library')
-    case 'liked':
-      return translate('nowPlaying.liked')
-    case 'search':
-      return translate('nowPlaying.search', { query: ctx.query })
-    case 'album':
-      return translate('nowPlaying.album', { name: albums[ctx.id]?.title ?? translate('common.album') })
-    case 'playlist':
-      return translate('nowPlaying.playlist', { name: playlists[ctx.id]?.name ?? translate('common.playlist') })
-    case 'smart':
-      return translate('nowPlaying.smart', {
-        name: isSmartPlaylistId(ctx.id) ? translate(SMART_PLAYLIST_TITLE[ctx.id]) : translate('common.playlist'),
-      })
-    case 'artist':
-      return translate('nowPlaying.artist', { name: ctx.name })
-    case 'autoplay':
-      return translate('nowPlaying.autoplay')
-  }
-}
 
 export function NowPlayingModal({
   open,
@@ -64,10 +37,9 @@ export function NowPlayingModal({
 }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
-  const context = usePlayer((s) => s.context)
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
-  const playlists = useLibrary((s) => s.playlistsById)
+  const accent = useSettings((s) => s.accent)
   const scrollRef = useRef<HTMLDivElement>(null)
   const [lyricsOpen, setLyricsOpen] = useState(false)
 
@@ -110,8 +82,12 @@ export function NowPlayingModal({
 
   if (!current) return null
 
-  // Cover art (track or its album), used to seed the mesh aura's palette.
-  const artworkSrc = current.artwork ?? (current.albumId ? albums[current.albumId]?.artwork : undefined)
+  // Cover art (track or its album), used to seed the mesh aura's palette. A generated cover is
+  // re-rendered in the live accent so the aura never keeps the colour it was stored with.
+  const artworkSrc = resolveArtwork(
+    current.artwork ?? (current.albumId ? albums[current.albumId]?.artwork : undefined),
+    accent,
+  )
 
   return (
     <div
@@ -139,9 +115,9 @@ export function NowPlayingModal({
             <IconButton label={t('action.close')} onClick={onClose}>
               <ChevronDownIcon size={24} />
             </IconButton>
-            <p className="min-w-0 flex-1 truncate px-2 text-center font-mono text-[11px] uppercase tracking-[0.18em] text-dim">
-              {contextLabel(context, albums, playlists)}
-            </p>
+            <div className="flex min-w-0 flex-1 items-center justify-center px-2">
+              <SourceBanner />
+            </div>
             <IconButton label={t('queue.open')} onClick={onOpenQueue}>
               <ListIcon size={24} />
             </IconButton>
@@ -150,11 +126,19 @@ export function NowPlayingModal({
 
         <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6">
           {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
-              middle of the sheet instead of stretching apart. The group scrolls when short. */}
-          <div className="my-auto flex w-full shrink-0 flex-col">
+              middle of the sheet instead of stretching apart. The group scrolls when short. When
+              lyrics are open on mobile it instead stretches to fill the sheet, so the lyrics panel
+              takes the whole space between the source banner and the controls. */}
+          <div
+            className={`flex w-full flex-col ${
+              lyricsOpen ? 'max-md:min-h-full max-md:flex-1 md:my-auto md:shrink-0' : 'my-auto shrink-0'
+            }`}
+          >
             <div
               className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:items-center md:py-10 ${
-                lyricsOpen ? 'md:max-w-6xl md:justify-center md:gap-12' : 'md:max-w-4xl md:gap-14'
+                lyricsOpen
+                  ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-3 max-md:py-0 md:max-w-6xl md:justify-center md:gap-12'
+                  : 'md:max-w-4xl md:gap-14'
               }`}
             >
               {/* Player card. On mobile it stacks; on desktop the cover sits beside the info. Opening
@@ -163,19 +147,23 @@ export function NowPlayingModal({
                   hover overlay, so nothing is clipped at the bottom of the viewport. */}
               <div
                 className={`flex min-w-0 flex-col ${
-                  lyricsOpen ? 'md:w-[min(24rem,40vw)] md:shrink-0 md:justify-center' : 'md:flex-1'
+                  lyricsOpen
+                    ? 'max-md:min-h-0 max-md:flex-1 md:w-[min(24rem,40vw)] md:shrink-0 md:justify-center'
+                    : 'md:flex-1'
                 }`}
               >
                 <div
                   className={`flex min-w-0 flex-col gap-4 ${
-                    lyricsOpen ? '' : 'md:flex-row md:items-center md:gap-14'
+                    lyricsOpen ? 'max-md:min-h-0 max-md:flex-1' : 'md:flex-row md:items-center md:gap-14'
                   }`}
                 >
                   <div
                     onTouchStart={coverSwipe.onTouchStart}
                     onTouchEnd={coverSwipe.onTouchEnd}
                     className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:max-w-none ${
-                      lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
+                      lyricsOpen
+                        ? 'max-md:aspect-auto max-md:min-h-0 max-md:max-w-none max-md:flex-1 md:w-full'
+                        : 'md:w-[min(24rem,40vw)]'
                     }`}
                   >
                     <div
@@ -207,7 +195,7 @@ export function NowPlayingModal({
                     </div>
                   </div>
 
-                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'md:flex-none' : 'flex-1'}`}>
+                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'max-md:shrink-0 md:flex-none' : 'flex-1'}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>

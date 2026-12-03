@@ -51,7 +51,6 @@ export function ImportLinkForm({ onClose }: { onClose: () => void }) {
           {t('import.linkSubmit')}
         </button>
       </div>
-      <p className="mt-2 text-xs text-dim">{t('import.linkHint')}</p>
     </form>
   )
 }

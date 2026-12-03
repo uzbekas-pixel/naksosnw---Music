@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { HeartIcon } from '@/components/icons'
 import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, TrashIcon } from '@/components/icons-extra'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
 import { useT } from '@/lib/i18n'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
-import { useLocalTracks } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
-import { useIsLiked, useLikes } from '@/store/likes'
 import { useStats } from '@/store/stats'
 
 type View = 'main' | 'add' | 'new'
@@ -45,8 +42,6 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const playlists = useUserPlaylists((s) => s.playlists)
-  const liked = useIsLiked(track.id)
-  const toggleLike = useLikes((s) => s.toggle)
   const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   const close = useCallback(() => {
@@ -103,7 +98,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
           e.stopPropagation() // don't trigger the row's play action
           openMenu()
         }}
-        // Always visible so the per-track actions (including delete) are discoverable.
+        // Always visible so the per-track actions are discoverable.
         className={`grid ${TRIGGERS[triggerSize].button} shrink-0 place-items-center rounded-sm transition-colors ${
           open
             ? 'bg-fg/[0.12] text-fg'
@@ -147,15 +142,6 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                       {t('stats.playCount', { n: plays })}
                     </p>
                   )}
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => toggleLike(track.id)}
-                  >
-                    <HeartIcon size={16} className={liked ? 'text-accent' : 'text-dim'} filled={liked} />
-                    {liked ? t('action.unlike') : t('action.like')}
-                  </button>
                   <button role="menuitem" type="button" className={ITEM} onClick={() => setView('add')}>
                     <ListPlusIcon size={16} className="text-dim" />
                     {t('menu.addToPlaylist')}
@@ -172,22 +158,6 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     <PencilIcon size={16} className="text-dim" />
                     {t('menu.editInfo')}
                   </button>
-                  {track.local && (
-                    <button
-                      role="menuitem"
-                      type="button"
-                      className={DESTRUCTIVE_ITEM}
-                      onClick={() => {
-                        close()
-                        if (window.confirm(t('menu.deleteConfirm', { title: track.title }))) {
-                          void useLocalTracks.getState().remove(track.id)
-                        }
-                      }}
-                    >
-                      <TrashIcon size={16} className="text-red-400" />
-                      {t('menu.deleteLocal')}
-                    </button>
-                  )}
                   {track.online && (
                     <button
                       role="menuitem"

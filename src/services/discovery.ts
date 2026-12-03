@@ -19,6 +19,8 @@ import type { Track } from '@/data/types'
 import { defaultCover } from '@/services/defaultCovers'
 
 const DEEZER_API = 'https://api.deezer.com'
+/** iTunes Search is the second canonical oracle — it knows many regional releases Deezer's chart misses. */
+const ITUNES_API = 'https://itunes.apple.com'
 /** Audius discovery-node gateway: answers with the pool of hosts to talk to. */
 const AUDIUS_GATEWAY = 'https://api.audius.co'
 const AUDIUS_APP = 'Monolith'
@@ -103,6 +105,17 @@ interface DeezerPlaylist {
 interface DeezerAlbumDetail extends DeezerTrackList {
   title?: string
   artist?: DeezerArtist
+}
+
+/* --------------------------------------- iTunes (oracle) --------------------------------------- */
+
+interface ItunesTrack {
+  artistName?: string
+  trackName?: string
+}
+
+interface ItunesResponse {
+  results?: ItunesTrack[]
 }
 
 /** Deezer track -> our `Track`. Tracks without a preview can never be played, so they are dropped. */
@@ -369,6 +382,11 @@ export function youtubeVideoId(input: string): string | null {
   return null
 }
 
+/** True for any youtube.com / youtu.be link, so a pasted URL is never run through the text search. */
+function isYouTubeUrl(input: string): boolean {
+  return /(?:youtube\.com|youtu\.be)\//i.test(input.trim())
+}
+
 /** Resolve a YouTube link to a single, full-length, playable track. */
 export async function resolveYouTube(input: string): Promise<ImportResult | null> {
   const id = youtubeVideoId(input)
@@ -384,13 +402,100 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
  * Name / artist search. The local yt-dlp backend is tried first — it matches everything YouTube
  * has, including Uzbek and Russian uploads the metadata APIs miss. Only when the backend is
  * unavailable (a static build, or yt-dlp missing) do we fall back to Audius, then Deezer previews.
+ *
+ * Deezer and iTunes are queried in parallel purely as "what song did the user mean" oracles: their
+ * top hits name the canonical artist + title, which is promoted to #1 so the answer to "training
+ * season" is Dua Lipa's original rather than a remix, cover or two-hour podcast that merely matches
+ * the words. iTunes is asked alongside Deezer because it knows many regional releases (Uzbek,
+ * Russian, …) that Deezer's chart never surfaces.
  */
 export async function searchOnline(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
-  const fromBackend = await backendSearch(query, limit)
-  if (fromBackend && fromBackend.length > 0) return fromBackend
-  const audius = await audiusSearch(query, limit)
-  if (audius.length > 0) return audius
-  return searchTracks(query, limit)
+  const [fromBackend, deezer, itunes] = await Promise.all([
+    backendSearch(query, limit),
+    deezerTopMatch(query),
+    itunesMatches(query),
+  ])
+
+  let tracks: Track[]
+  if (fromBackend && fromBackend.length > 0) {
+    tracks = fromBackend
+  } else {
+    const audius = await audiusSearch(query, limit)
+    tracks = audius.length > 0 ? audius : await searchTracks(query, limit)
+  }
+
+  const canonical = pickCanonical([deezer, ...itunes], tracks)
+  return canonical ? promoteCanonical(tracks, canonical, limit) : tracks
+}
+
+/** The canonical "Artist" + "Title" a free-text search most likely means, from Deezer's top hit. */
+async function deezerTopMatch(query: string): Promise<{ artist: string; title: string } | null> {
+  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=1`)
+  const dz = data?.data?.[0]
+  if (!dz?.title || !dz.artist?.name) return null
+  return { artist: dz.artist.name, title: dz.title }
+}
+
+/** Canonical candidates from iTunes Search — up to three hits, best first. */
+async function itunesMatches(query: string): Promise<{ artist: string; title: string }[]> {
+  const url = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=song&limit=3`
+  const data = await getJson<ItunesResponse>(url)
+  return (data?.results ?? [])
+    .filter((hit) => Boolean(hit.artistName && hit.trackName))
+    .map((hit) => ({ artist: hit.artistName as string, title: hit.trackName as string }))
+}
+
+/**
+ * Pick the canonical song to promote. The first oracle hit a provider result actually contains wins,
+ * so the promotion only ever lifts a track the user can really play; when no hit lines up, the best
+ * oracle suggestion (Deezer, then iTunes) is used to re-resolve the original by name.
+ */
+function pickCanonical(
+  candidates: Array<{ artist: string; title: string } | null>,
+  tracks: Track[],
+): { artist: string; title: string } | null {
+  const hits = candidates.filter((c): c is { artist: string; title: string } => c !== null)
+  return hits.find((candidate) => tracks.some((track) => sameSong(track, candidate))) ?? hits[0] ?? null
+}
+
+/** Loose "is this the same song?" test: title and artist must line up once punctuation is ignored. */
+function sameSong(track: Track, canonical: { artist: string; title: string }): boolean {
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  const title = norm(track.title)
+  const artist = norm(track.artist)
+  const wantTitle = norm(canonical.title)
+  const wantArtist = norm(canonical.artist)
+  if (!title || !artist || !wantTitle || !wantArtist) return false
+  const titleMatches = title.includes(wantTitle) || wantTitle.includes(title)
+  const artistMatches = artist.includes(wantArtist) || wantArtist.includes(artist)
+  return titleMatches && artistMatches
+}
+
+/**
+ * Put the canonical song first. If it is already among the results it is moved to the top; if the
+ * provider missed it (a remix-heavy result set, say), it is re-resolved by "artist title" against
+ * the backend so the user still gets a playable original at #1.
+ */
+async function promoteCanonical(
+  tracks: Track[],
+  canonical: { artist: string; title: string },
+  limit: number,
+): Promise<Track[]> {
+  const index = tracks.findIndex((track) => sameSong(track, canonical))
+  if (index >= 0) {
+    const [match] = tracks.splice(index, 1)
+    return [match, ...tracks].slice(0, limit)
+  }
+
+  const extra = await backendSearch(`${canonical.artist} ${canonical.title}`, 5)
+  const top = extra?.find((track) => sameSong(track, canonical)) ?? extra?.[0]
+  if (!top) return tracks
+  return [top, ...tracks.filter((track) => track.id !== top.id)].slice(0, limit)
 }
 
 async function playlistTracks(id: string): Promise<ImportResult | null> {
@@ -427,10 +532,12 @@ export async function resolveImport(input: string): Promise<ImportResult | null>
   const raw = input.trim()
   if (!raw) return null
 
-  if (youtubeVideoId(raw)) {
-    const fromYouTube = await resolveYouTube(raw)
-    if (fromYouTube) return fromYouTube
-  }
+  // A pasted YouTube link is always treated as a single video (its `v=` / `youtu.be` id): we fetch
+  // only that video — never the radio/mix it may be attached to. A dedicated playlist link carries
+  // no single video id and we have no YouTube playlist provider, so it is reported as unresolved
+  // rather than run through the text search (which would return a page of unrelated tracks).
+  if (youtubeVideoId(raw)) return resolveYouTube(raw)
+  if (isYouTubeUrl(raw)) return null
 
   if (BARE_ID.test(raw)) {
     // A bare number is usually a track, but could be a playlist id — try the track first.

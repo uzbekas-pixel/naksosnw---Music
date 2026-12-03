@@ -37,6 +37,12 @@ interface PlayerState {
   prev: () => void
   /** True when the active subset queue can flow into the rest of the library (autoplay). */
   hasAutoplayContinuation: () => boolean
+  /**
+   * Dismiss a restricted source (search / playlist / album / artist …): drop its isolated queue and
+   * hand playback back to the user's library, continuing with a library track when something was
+   * already playing.
+   */
+  resetToLibrary: () => void
   seek: (seconds: number) => void
   toggleShuffle: () => void
   cycleRepeat: () => void
@@ -166,6 +172,18 @@ export const usePlayer = create<PlayerState>()(
         },
 
         hasAutoplayContinuation: () => autoplayCandidates().length > 0,
+
+        resetToLibrary: () => {
+          const library = useLibrary.getState().tracks
+          if (library.length === 0) return
+          // Only resume playback when the dismissed source was actually playing; a paused source
+          // stays paused on the first library track.
+          const wasPlaying = get().status === 'playing'
+          errorStreak = 0 // a fresh, user-chosen queue gets a fresh failure budget
+          const { order, pos } = buildOrder(library.length, 0, get().shuffle)
+          set({ queue: library, order, context: { type: 'library' } })
+          startAt(pos, wasPlaying)
+        },
 
         seek: (seconds) => {
           engine.seek(seconds)

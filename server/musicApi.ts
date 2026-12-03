@@ -35,6 +35,8 @@ const STREAM_TTL_MS = 10 * 60_000
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 const VIDEO_ID = /^[\w-]{11}$/
+/** Longest a result may run and still count as a song rather than a podcast / DJ set / livestream. */
+const MAX_SONG_SECONDS = 8 * 60
 
 /* ------------------------------------- title / artist cleanup ---------------------------------- */
 
@@ -111,6 +113,9 @@ interface SearchEntry {
   uploader?: string
   channel?: string
   thumbnails?: Thumbnail[]
+  live_status?: string
+  /** Present on YouTube search results; the strongest signal that an upload is the popular original. */
+  view_count?: number
 }
 
 interface SearchPayload {
@@ -183,19 +188,208 @@ function isHttp(url: string): boolean {
 
 /* ---------------------------------------- yt-dlp calls ---------------------------------------- */
 
+/** Derivative uploads (a remix, cover, slowed edit, karaoke…) sink below the original song. */
+const DERIVATIVE =
+  /\b(remix|cover|slowed|reverb|karaoke|instrumental|session|nightcore|sped[ -]?up|\b8d\b|mashup|medley|loop|hour|mixtape)\b/i
+
+/** Drop non-songs: livestreams and anything too long to be the track the user asked for. */
+function isSong(entry: SearchEntry): boolean {
+  if (entry.live_status && entry.live_status !== 'not_live') return false
+  const duration = entry.duration
+  if (typeof duration === 'number' && (duration <= 0 || duration > MAX_SONG_SECONDS)) return false
+  return true
+}
+
+/**
+ * Content that is plainly not music — news, gameplay, podcasts, tutorials, interviews and the like.
+ * A row matching any of these is dropped outright (only an exact title match survives), so a plain
+ * keyword search can't surface a "Workers & Resources" let's-play or a dated podcast episode.
+ */
+const NON_MUSIC =
+  /\b(news|documentary|podcast|interview|talk\s?show|gameplay|lets?\s?play|walkthrough|playthrough|speedrun|livestream|review|unboxing|tutorial|how[\s-]?to|explained|commentary|vlog|webinar|lecture|keynote|conference|trailer|teaser|behind\s?the\s?scenes|making\s?of|esports|tournament|highlights|footage|recap|episode|ep\.?\s?\d+)\b/i
+
+/**
+ * Reaction / repost edits and the hashtag-driven "status" uploads that swamp a search. Kept apart
+ * from NON_MUSIC because the Uzbek / Russian spellings ("reaksiya", "реакция") can't be anchored
+ * with `\b`, which only recognises ASCII word characters.
+ */
+const REPOST_NOISE =
+  /#trendmusic|\breaction|\breaksiya|реакция|\bmashup|\bsped[ -]?up|\bslowed|\b8d\b|\bbass[ -]?boosted|\bringtone|\bstatus|\bshorts/i
+
+/** A date-stamped title ("… — 2025-11-19") is nearly always a podcast / livestream episode. */
+const DATE_STAMPED = /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/
+
+/** Channels that are reliably music: label / distributor channels and Vevo artist channels. */
+const MUSIC_LABEL_CHANNEL = /\b(vevo|records|recordings|music|musique|m[úu]sica)\b/i
+
+/** Title wording that marks a music upload (official video / audio, lyrics, featuring credits…). */
+const MUSIC_TITLE =
+  /\b(official\s?(?:music\s?)?(?:video|audio|lyric|visuali[sz]er)|lyric\s?video|lyrics?|feat|ft|prod|soundtrack|ost|theme\s?song|instrumental|acoustic|remix|cover|mixtape|album|ep|single|remaster)\b/i
+
+/**
+ * True when a row carries a marker that it is not the song the user asked for: non-music wording, a
+ * reaction / repost edit, or a dated episode title. `isMusic` lets an exact title match bypass this.
+ */
+function isNoiseTitle(raw: string): boolean {
+  const title = cleanTitle(raw)
+  return (
+    NON_MUSIC.test(raw) ||
+    NON_MUSIC.test(title) ||
+    REPOST_NOISE.test(raw) ||
+    REPOST_NOISE.test(title) ||
+    DATE_STAMPED.test(title)
+  )
+}
+
+/**
+ * Strict music classification for search results. An exact title match for the query always passes
+ * (the user asked for it by name). Otherwise a row is rejected when it carries any non-music marker,
+ * and accepted only with a clear music signal: an auto-generated "… - Topic" or label / Vevo channel,
+ * music wording in the title, or a clean "Artist - Title" song shape.
+ */
+function isMusic(entry: SearchEntry, query: string): boolean {
+  const raw = entry.title ?? ''
+  const title = cleanTitle(raw)
+  const channel = entry.uploader ?? entry.channel ?? ''
+  const q = query.trim().toLowerCase()
+
+  if (q && title.toLowerCase() === q) return true
+  if (isNoiseTitle(raw)) return false
+
+  if (TOPIC_CHANNEL.test(channel) || MUSIC_LABEL_CHANNEL.test(channel)) return true
+  if (MUSIC_TITLE.test(raw) || MUSIC_TITLE.test(title)) return true
+
+  const split = ARTIST_TITLE.exec(title)
+  return Boolean(split && split[1].trim().length <= 60 && split[2].trim().length > 0)
+}
+
+/** Lowercase, drop punctuation, and strip channel filler ("Official", "Music", "TV"…) for name matching. */
+function normName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\b(?:official|music|topic|vevo|records|recordings|channel|tv|the)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Whether the upload's channel names the performing artist — an "AGA" / "AGA - Topic" / "AGA Official"
+ * upload versus a generic re-uploader. The artist is read from the title's "Artist - Title" split,
+ * falling back to the query's leading words.
+ */
+function artistChannelMatch(entry: SearchEntry, query: string): boolean {
+  const channel = normName(cleanChannel(entry.uploader ?? entry.channel) ?? '')
+  if (!channel) return false
+  const split = splitArtistTitle(entry.title ?? '')
+  const titleArtist = split.artist ? normName(split.artist) : ''
+  if (titleArtist && (titleArtist === channel || titleArtist.includes(channel) || channel.includes(titleArtist))) {
+    return true
+  }
+  const q = normName(query)
+  return Boolean(q && q.includes(channel))
+}
+
+/** Generic re-upload / fan channels and hashtag-stuffed reposts that should sink hard in the ranking. */
+function isGenericUpload(entry: SearchEntry, query: string): boolean {
+  const name = (cleanChannel(entry.uploader ?? entry.channel) ?? '').trim()
+  const generic =
+    /^(music|lyrics?|status|trend|trending|vibes?|songs?|audio|sound|hits?|chill|viral|mood|top|best|new|official|remix)\b/i.test(
+      name,
+    )
+  // A hashtag-stuffed title from a channel that names no artist is almost always a repost.
+  return !artistChannelMatch(entry, query) && (generic || /#\w/.test(entry.title ?? ''))
+}
+
+/**
+ * Higher is more relevant. The artist's own channel and a popular upload lift the true original to the
+ * top, while generic re-upload channels, derivative edits and long compilations push a row down.
+ */
+function relevance(entry: SearchEntry, query: string, position: number): number {
+  const raw = entry.title ?? ''
+  const channel = entry.uploader ?? entry.channel ?? ''
+  const title = cleanTitle(raw).toLowerCase()
+  const q = query.trim().toLowerCase()
+
+  let score = 0
+  if (q) {
+    if (title === q) score += 100
+    else if (title.startsWith(q)) score += 45
+    else if (title.includes(q)) score += 25
+  }
+  if (TOPIC_CHANNEL.test(channel)) score += 50
+  else if (/VEVO$/i.test(channel)) score += 35
+
+  // The artist's own channel is the strongest sign of the original upload.
+  if (artistChannelMatch(entry, query)) score += 120
+
+  // Popular uploads are far likelier to be the real song than an obscure re-upload.
+  const views = typeof entry.view_count === 'number' ? entry.view_count : 0
+  if (views > 1_000_000) score += 100
+  else if (views > 100_000) score += 60
+
+  // Generic re-upload / fan channels and hashtag-stuffed reposts sink hard.
+  if (isGenericUpload(entry, query)) score -= 90
+
+  if (DERIVATIVE.test(raw) || DERIVATIVE.test(title)) score -= 70
+  // A result noticeably longer than a single is usually a mix or compilation; nudge it down.
+  if (typeof entry.duration === 'number' && entry.duration > 7 * 60) score -= 15
+
+  // yt-dlp returns its best matches first; keep that as a small, decaying tiebreaker.
+  score += Math.max(0, 20 - position)
+  return score
+}
+
+interface ScoredEntry {
+  entry: SearchEntry
+  score: number
+}
+
+/**
+ * Collapse near-duplicate uploads — the same cleaned title with a duration within ±5s, i.e. an
+ * original and its re-uploads — keeping only the highest-scored row so a fan repost can't shadow
+ * the original. A missing duration still counts as a duplicate.
+ */
+function dedupe(rows: ScoredEntry[]): ScoredEntry[] {
+  const kept: ScoredEntry[] = []
+  for (const row of rows) {
+    const title = cleanTitle(row.entry.title ?? '').toLowerCase()
+    const duration = row.entry.duration ?? 0
+    const existing = kept.findIndex((candidate) => {
+      if (cleanTitle(candidate.entry.title ?? '').toLowerCase() !== title) return false
+      const other = candidate.entry.duration ?? 0
+      return !other || !duration || Math.abs(other - duration) <= 5
+    })
+    if (existing === -1) kept.push(row)
+    else if (row.score > kept[existing].score) kept[existing] = row
+  }
+  return kept
+}
+
 async function searchYouTube(query: string, limit: number): Promise<ApiTrack[]> {
+  // Ask for extra rows: the song / length / music-classification filters and the relevance sort can
+  // drop or reorder many, so a wider net keeps the returned page full.
+  const ask = Math.min(limit * 3, 50)
   const payload = (await youtubeDl(
-    `ytsearch${limit}:${query}`,
-    { dumpSingleJson: true, flatPlaylist: true, skipDownload: true, noWarnings: true },
+    `ytsearch${ask}:${query}`,
+    { dumpSingleJson: true, flatPlaylist: true, skipDownload: true, noWarnings: true, noPlaylist: true },
     { timeout: UPSTREAM_TIMEOUT_MS },
   )) as SearchPayload
-  return (payload.entries ?? []).map(toApiTrack).filter((t): t is ApiTrack => t !== null)
+  const scored = (payload.entries ?? [])
+    .map((entry, position) => ({ entry, score: relevance(entry, query, position) }))
+    .filter(({ entry }) => isSong(entry) && isMusic(entry, query))
+    .sort((a, b) => b.score - a.score)
+  return dedupe(scored)
+    .slice(0, limit)
+    .map(({ entry }) => toApiTrack(entry))
+    .filter((t): t is ApiTrack => t !== null)
 }
 
 async function videoInfo(videoId: string): Promise<ApiTrack | null> {
   const payload = (await youtubeDl(
     `https://www.youtube.com/watch?v=${videoId}`,
-    { dumpSingleJson: true, skipDownload: true, noWarnings: true },
+    // `noPlaylist` keeps a mix/radio parameter from ever expanding into a whole playlist.
+    { dumpSingleJson: true, skipDownload: true, noWarnings: true, noPlaylist: true },
     { timeout: UPSTREAM_TIMEOUT_MS },
   )) as VideoPayload
   if (!payload.title) return null
@@ -222,7 +416,7 @@ async function directStreamUrl(videoId: string): Promise<string | null> {
   try {
     raw = await youtubeDl(
       `https://www.youtube.com/watch?v=${videoId}`,
-      { getUrl: true, format: 'bestaudio/best', noWarnings: true },
+      { getUrl: true, format: 'bestaudio/best', noWarnings: true, noPlaylist: true },
       { timeout: UPSTREAM_TIMEOUT_MS },
     )
   } catch (error) {
