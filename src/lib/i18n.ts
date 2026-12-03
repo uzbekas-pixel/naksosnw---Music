@@ -256,7 +256,8 @@ const en = {
   'import.linkPlaceholder': 'Paste a playlist link or search…',
   'import.linkSubmit': 'Import',
   'import.linkNothing': 'Nothing playable found',
-  'import.linkFailed': "Couldn't import this link. The online provider may be unavailable — check your connection and try again.",
+  'import.linkFailed': "Couldn't import this link. The track may be private or region-locked, or the online provider is unavailable.",
+  'import.linkFailedHint': 'Try searching for the track by name instead.',
 
   'meta.unsupported': "This browser can't play .{ext} files",
   'meta.unknownArtist': 'Unknown artist',
@@ -666,7 +667,8 @@ const uz: Dict = {
   'import.linkPlaceholder': 'Playlist havolasini qo‘ying yoki qidiring…',
   'import.linkSubmit': 'Import qilish',
   'import.linkNothing': 'Ijro etiladigan hech narsa topilmadi',
-  'import.linkFailed': 'Havolani import qilib bo‘lmadi. Onlayn xizmat ishlamayotgan bo‘lishi mumkin — internetni tekshirib, qayta urinib ko‘ring.',
+  'import.linkFailed': 'Havolani import qilib bo‘lmadi. Trek yopiq yoki mintaqaviy cheklangan bo‘lishi, yoxud onlayn xizmat ishlamayotgan bo‘lishi mumkin.',
+  'import.linkFailedHint': 'Trekni nomi bo‘yicha qidirib ko‘ring.',
 
   'meta.unsupported': 'Bu brauzer .{ext} fayllarni ijro eta olmaydi',
   'meta.unknownArtist': 'Noma’lum ijrochi',
@@ -1078,7 +1080,8 @@ const ru: Dict = {
   'import.linkPlaceholder': 'Вставьте ссылку на плейлист или найдите…',
   'import.linkSubmit': 'Импорт',
   'import.linkNothing': 'Ничего воспроизводимого не найдено',
-  'import.linkFailed': 'Не удалось импортировать ссылку. Возможно, онлайн-сервис недоступен — проверьте соединение и попробуйте снова.',
+  'import.linkFailed': 'Не удалось импортировать ссылку. Трек может быть закрытым или недоступным в вашем регионе, либо онлайн-сервис недоступен.',
+  'import.linkFailedHint': 'Попробуйте найти трек по названию.',
 
   'meta.unsupported': 'Этот браузер не может воспроизводить файлы .{ext}',
   'meta.unknownArtist': 'Неизвестный исполнитель',

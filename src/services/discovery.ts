@@ -82,10 +82,24 @@ export async function backendAvailable(): Promise<boolean> {
  * A directly playable audio URL for a YouTube video: the local backend proxy when it is available
  * (same-origin, never expires), otherwise a public Invidious / Piped stream. Resolved right before
  * playback so a track saved in a previous session still plays once its URL has expired.
+ *
+ * `exclude` holds URLs already tried for this track: each call walks the same chain (backend, then
+ * every Invidious instance, then every Piped instance) and returns the first URL *not* in the set,
+ * so the player can advance to another instance when a resolved URL later 403s or has expired.
  */
-export async function resolveStreamSrc(videoId: string): Promise<string | null> {
-  if (await backendAvailable()) return backendStreamUrl(videoId)
-  return (await invidiousResolve(videoId))?.url ?? (await pipedResolve(videoId))?.url ?? null
+export async function resolveStreamSrc(
+  videoId: string,
+  exclude: ReadonlySet<string> = new Set(),
+): Promise<string | null> {
+  if (await backendAvailable()) {
+    const url = backendStreamUrl(videoId)
+    if (!exclude.has(url)) return url
+  }
+  return (
+    (await invidiousResolve(videoId, exclude))?.url ??
+    (await pipedResolve(videoId, exclude))?.url ??
+    null
+  )
 }
 
 /** What a resolved import produced: a label to report back and the tracks to add. */
@@ -379,13 +393,16 @@ interface ResolvedStream {
   thumbnail?: string
 }
 
-/** Best audio-only stream URL for a video from the first Invidious instance that answers. */
-async function invidiousResolve(id: string): Promise<ResolvedStream | null> {
+/**
+ * Best audio-only stream URL for a video from the first Invidious instance that answers with a URL
+ * not already in `exclude`; later instances act as the fallback chain.
+ */
+async function invidiousResolve(id: string, exclude: ReadonlySet<string> = new Set()): Promise<ResolvedStream | null> {
   for (const host of INVIDIOUS_INSTANCES) {
     const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`)
     const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
     const best = bestAudio(audio, (f) => Number(f.bitrate ?? 0))
-    if (!best?.url) continue
+    if (!best?.url || exclude.has(best.url)) continue
     return {
       url: best.url,
       title: data?.title,
@@ -396,13 +413,13 @@ async function invidiousResolve(id: string): Promise<ResolvedStream | null> {
   return null
 }
 
-/** Best audio-only stream URL for a video from the first Piped instance that answers. */
-async function pipedResolve(id: string): Promise<ResolvedStream | null> {
+/** The Piped equivalent of `invidiousResolve`; its instances are the last link in the chain. */
+async function pipedResolve(id: string, exclude: ReadonlySet<string> = new Set()): Promise<ResolvedStream | null> {
   for (const host of PIPED_INSTANCES) {
     const data = await getJson<PipedStreams>(`${host}/streams/${id}`)
     const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
     const best = bestAudio(audio, (s) => s.bitrate ?? 0)
-    if (!best?.url) continue
+    if (!best?.url || exclude.has(best.url)) continue
     return { url: best.url, title: data?.title, artist: data?.uploader, thumbnail: data?.thumbnailUrl }
   }
   return null
@@ -455,6 +472,29 @@ interface PipedSearchResponse {
   items?: PipedSearchItem[]
 }
 
+interface InvidiousPlaylist {
+  title?: string
+  videos?: InvidiousSearchItem[]
+}
+
+interface PipedPlaylist {
+  name?: string
+  relatedStreams?: PipedSearchItem[]
+}
+
+/** An Invidious search / playlist item -> the shared entry shape. */
+function invidiousItemToEntry(item: InvidiousSearchItem): YouTubeEntry {
+  return {
+    videoId: item.videoId,
+    title: item.title,
+    duration: item.lengthSeconds,
+    channel: item.author,
+    thumbnails: item.videoThumbnails,
+    liveStatus: item.liveNow ? 'live' : undefined,
+    viewCount: item.viewCount,
+  }
+}
+
 /** Relevance-ranked video search across the Invidious instances, normalised for the shared filter. */
 async function invidiousSearch(query: string, limit: number): Promise<YouTubeEntry[]> {
   const ask = Math.min(limit * 3, 50)
@@ -462,18 +502,24 @@ async function invidiousSearch(query: string, limit: number): Promise<YouTubeEnt
   for (const host of INVIDIOUS_INSTANCES) {
     const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`)
     if (!Array.isArray(data)) continue
-    const entries: YouTubeEntry[] = data.slice(0, ask).map((item) => ({
-      videoId: item.videoId,
-      title: item.title,
-      duration: item.lengthSeconds,
-      channel: item.author,
-      thumbnails: item.videoThumbnails,
-      liveStatus: item.liveNow ? 'live' : undefined,
-      viewCount: item.viewCount,
-    }))
+    const entries = data.slice(0, ask).map(invidiousItemToEntry)
     if (entries.length > 0) return entries
   }
   return []
+}
+
+/** A Piped item (`/search` or `/playlists`) -> the shared entry shape; null when it has no video id. */
+function pipedItemToEntry(item: PipedSearchItem): YouTubeEntry | null {
+  const videoId = item.url ? /[?&]v=([\w-]{11})/.exec(item.url)?.[1] : undefined
+  if (!videoId) return null
+  return {
+    videoId,
+    title: item.title,
+    duration: item.duration,
+    channel: item.uploaderName,
+    thumbnails: item.thumbnail ? [{ url: item.thumbnail }] : undefined,
+    viewCount: item.views,
+  }
 }
 
 /** The Piped equivalent of `invidiousSearch`; its items carry `/watch?v=<id>` links. */
@@ -484,19 +530,7 @@ async function pipedSearch(query: string, limit: number): Promise<YouTubeEntry[]
     const data = await getJson<PipedSearchResponse>(`${host}${path}`)
     const items = data?.items
     if (!Array.isArray(items)) continue
-    const entries: YouTubeEntry[] = []
-    for (const item of items.slice(0, ask)) {
-      const videoId = item.url ? /[?&]v=([\w-]{11})/.exec(item.url)?.[1] : undefined
-      if (!videoId) continue
-      entries.push({
-        videoId,
-        title: item.title,
-        duration: item.duration,
-        channel: item.uploaderName,
-        thumbnails: item.thumbnail ? [{ url: item.thumbnail }] : undefined,
-        viewCount: item.views,
-      })
-    }
+    const entries = items.slice(0, ask).map(pipedItemToEntry).filter((e): e is YouTubeEntry => e !== null)
     if (entries.length > 0) return entries
   }
   return []
@@ -532,6 +566,33 @@ async function youtubeSearch(query: string, limit: number): Promise<Track[]> {
   return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
 
+/**
+ * A YouTube playlist link -> its videos as playable tracks. The public Invidious playlist endpoint
+ * is tried first (it hands back the video list directly), then Piped. Used when a pasted link has a
+ * `list=` id but no single video id, so a playlist import no longer fails outright.
+ */
+async function youtubePlaylistTracks(listId: string): Promise<ImportResult | null> {
+  for (const host of INVIDIOUS_INSTANCES) {
+    const data = await getJson<InvidiousPlaylist>(`${host}/api/v1/playlists/${listId}`)
+    const videos = data?.videos
+    if (!Array.isArray(videos) || videos.length === 0) continue
+    const tracks = videos.map(invidiousItemToEntry).map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
+    if (tracks.length > 0) return { name: data?.title ?? 'YouTube playlist', tracks }
+  }
+  for (const host of PIPED_INSTANCES) {
+    const data = await getJson<PipedPlaylist>(`${host}/playlists/${listId}`)
+    const streams = data?.relatedStreams
+    if (!Array.isArray(streams) || streams.length === 0) continue
+    const tracks = streams
+      .map(pipedItemToEntry)
+      .filter((e): e is YouTubeEntry => e !== null)
+      .map(youtubeEntryToTrack)
+      .filter((t): t is Track => t !== null)
+    if (tracks.length > 0) return { name: data?.name ?? 'YouTube playlist', tracks }
+  }
+  return null
+}
+
 /** A video id from a `youtube.com` / `youtu.be` link, or null when the input is not a YouTube URL. */
 export function youtubeVideoId(input: string): string | null {
   const patterns = [
@@ -544,6 +605,25 @@ export function youtubeVideoId(input: string): string | null {
     if (match) return match[1]
   }
   return null
+}
+
+/** The `list=` id of a YouTube playlist link, or null when the link carries none. */
+function youtubePlaylistId(input: string): string | null {
+  const match = input.match(/[?&]list=([\w-]+)/)
+  return match ? match[1] : null
+}
+
+/** The free-text query behind a YouTube search-results link (`search_query=` / `q=`), or null. */
+function youtubeSearchQuery(input: string): string | null {
+  const match = input.match(/[?&](?:search_query|q)=([^&#]+)/)
+  if (!match) return null
+  let term = match[1].replace(/\+/g, ' ')
+  try {
+    term = decodeURIComponent(term)
+  } catch {
+    // Malformed percent-escapes: fall back to the raw text rather than dropping the query.
+  }
+  return term.trim() || null
 }
 
 /** True for any youtube.com / youtu.be link, so a pasted URL is never run through the text search. */
@@ -702,11 +782,19 @@ export async function resolveImport(input: string): Promise<ImportResult | null>
   if (!raw) return null
 
   // A pasted YouTube link is always treated as a single video (its `v=` / `youtu.be` id): we fetch
-  // only that video — never the radio/mix it may be attached to. A dedicated playlist link carries
-  // no single video id and we have no YouTube playlist provider, so it is reported as unresolved
-  // rather than run through the text search (which would return a page of unrelated tracks).
+  // only that video — never the radio/mix it may be attached to. A playlist link (`list=…`) resolves
+  // through the public playlist endpoints, and a search-results link is run back through the search.
   if (youtubeVideoId(raw)) return resolveYouTube(raw)
-  if (isYouTubeUrl(raw)) return null
+  if (isYouTubeUrl(raw)) {
+    const listId = youtubePlaylistId(raw)
+    if (listId) return youtubePlaylistTracks(listId)
+    const term = youtubeSearchQuery(raw)
+    if (term) {
+      const tracks = await searchOnline(term)
+      return tracks.length > 0 ? { name: term, tracks } : null
+    }
+    return null
+  }
 
   if (BARE_ID.test(raw)) {
     // A bare number is usually a track, but could be a playlist id — try the track first.

@@ -58,6 +58,12 @@ let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping f
 /** Bumped on every `startAt`, so a slow async stream resolution can't clobber a newer track. */
 let loadSeq = 0
 /**
+ * The stream URLs already tried for the playing YouTube track. A resolved public URL can 403 or
+ * have expired by the time it is used, so on a failure the player asks for the next candidate (a
+ * different Invidious / Piped instance) before it gives the track up for dead.
+ */
+let streamTried: { id: string; urls: Set<string> } | null = null
+/**
  * How many consecutive failed tracks the player will skip past before it gives up. Without this a
  * broken queue (offline, every stream URL expired) would silently race through the entire library.
  */
@@ -80,18 +86,45 @@ export const usePlayer = create<PlayerState>()(
         const videoId = youtubeIdOf(track.id)
         let src = track.src
         let cors = track.online === true
+        streamTried = null
         if (videoId) {
           // Silence the outgoing track without the player mistaking it for a user pause, then
           // resolve a playable URL (backend proxy or a fresh public instance).
           engine.hold()
           engine.pause()
-          const resolved = await resolveStreamSrc(videoId)
+          const tried = new Set<string>()
+          const resolved = await resolveStreamSrc(videoId, tried)
           if (seq !== loadSeq) return // another track was started while we resolved
+          if (resolved) tried.add(resolved)
+          streamTried = { id: track.id, urls: tried }
           src = resolved ?? track.src
           cors = true
         }
         engine.load(src, cors)
         if (autoplay) void tryPlay()
+      }
+
+      /**
+       * A YouTube stream URL can 403 or expire between resolution and playback. Ask for the next
+       * candidate from `resolveStreamSrc` (a different instance not yet tried) and, when one comes
+       * back, reload it without counting a failure — so a single dead instance never surfaces as
+       * "Source not found or not supported". Returns false once every candidate is exhausted.
+       */
+      const retryStream = async (): Promise<boolean> => {
+        const state = streamTried
+        const { current } = get()
+        if (!state || !current || state.id !== current.id) return false
+        const videoId = youtubeIdOf(current.id)
+        if (!videoId) return false
+        const next = await resolveStreamSrc(videoId, state.urls)
+        // Gave up, or the user moved on while the fallback was resolving.
+        if (!next || state.id !== get().current?.id) return false
+        state.urls.add(next)
+        engine.hold()
+        engine.load(next, true)
+        set({ status: 'playing', loading: true, error: null })
+        void tryPlay()
+        return true
       }
 
       const startAt = (pos: number, autoplay = true) => {
@@ -264,16 +297,21 @@ export const usePlayer = create<PlayerState>()(
         },
 
         handleError: (message) => {
-          errorStreak++
-          // A short run of failures means the queue itself is unplayable (offline, a provider that
-          // went away, expired stream URLs). Give up rather than skipping through the whole library.
-          const { pos, order, repeat } = get()
-          const fatal = errorStreak >= MAX_CONSECUTIVE_ERRORS || order.length <= 1
-          // `errorSeq` bumps on every failure so the toast listener can react even to repeats.
-          set((s) => ({ status: 'error', loading: false, error: message, fatal, errorSeq: s.errorSeq + 1 }))
-          if (fatal) return
-          const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
-          if (p !== null) startAt(p)
+          // First, try another stream URL for a YouTube track (the resolved one may have expired or
+          // 403'd); only when no candidate is left is the track counted as failed and skipped.
+          void (async () => {
+            if (await retryStream()) return
+            errorStreak++
+            // A short run of failures means the queue itself is unplayable (offline, a provider that
+            // went away, expired stream URLs). Give up rather than skipping through the whole library.
+            const { pos, order, repeat } = get()
+            const fatal = errorStreak >= MAX_CONSECUTIVE_ERRORS || order.length <= 1
+            // `errorSeq` bumps on every failure so the toast listener can react even to repeats.
+            set((s) => ({ status: 'error', loading: false, error: message, fatal, errorSeq: s.errorSeq + 1 }))
+            if (fatal) return
+            const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
+            if (p !== null) startAt(p)
+          })()
         },
       }
     },
