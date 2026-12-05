@@ -17,7 +17,16 @@
 
 import type { Track } from '@/data/types'
 import { defaultCover } from '@/services/defaultCovers'
-import { VIDEO_ID, parseTrackTitle, rankEntries, type YouTubeEntry } from '@/services/youtubeFilter'
+import {
+  isYouTubeUrl,
+  parseTrackTitle,
+  rankEntries,
+  VIDEO_ID,
+  youtubePlaylistId,
+  youtubeSearchQuery,
+  youtubeVideoId,
+  type YouTubeEntry,
+} from '@/services/youtubeFilter'
 
 const DEEZER_API = 'https://api.deezer.com'
 /** iTunes Search is the second canonical oracle — it knows many regional releases Deezer's chart misses. */
@@ -67,9 +76,12 @@ function backendStreamUrl(videoId: string): string {
 let backendUp: boolean | null = null
 
 /**
- * Whether the local `/api/music` backend answers. Probed once and cached: on a static deploy the
- * route is rewritten to the SPA / 404s and returns no JSON, so every YouTube search and stream
- * falls back to a public Invidious / Piped provider — the same chain the app uses on `localhost`.
+ * Whether the `/api/music` backend answers. Probed once and cached. Two deployments satisfy it:
+ * the Vite middleware on `npm run dev` / `npm run preview` (`server/musicApi.ts`), and the Vercel
+ * Serverless Functions under `api/music/` in production. When it does answer, every YouTube search,
+ * stream and link import is routed through it — same-origin, CORS-free, backed by public
+ * instances server-side. When it does not (a purely static deploy), the direct browser provider
+ * chain below takes over.
  */
 export async function backendAvailable(): Promise<boolean> {
   if (backendUp !== null) return backendUp
@@ -79,9 +91,10 @@ export async function backendAvailable(): Promise<boolean> {
 }
 
 /**
- * A directly playable audio URL for a YouTube video: the local backend proxy when it is available
- * (same-origin, never expires), otherwise a public Invidious / Piped stream. Resolved right before
- * playback so a track saved in a previous session still plays once its URL has expired.
+ * A directly playable audio URL for a YouTube video: the backend proxy when it is available
+ * (same-origin, never expires — the Vite middleware locally or the Vercel function in production),
+ * otherwise a public Invidious / Piped stream. Resolved right before playback so a track saved in a
+ * previous session still plays once its URL has expired.
  *
  * `exclude` holds URLs already tried for this track: each call walks the same chain (backend, then
  * every Invidious instance, then every Piped instance) and returns the first URL *not* in the set,
@@ -316,6 +329,45 @@ async function backendSearch(query: string, limit: number): Promise<Track[] | nu
 async function backendVideo(id: string): Promise<Track | null> {
   const data = await getJson<BackendTrack>(`${API_BASE}/video?id=${id}`, BACKEND_TIMEOUT_MS)
   return data ? backendToTrack(data) : null
+}
+
+/** One row as returned by `/api/music/resolve`. */
+interface ResolvedApiTrack {
+  id?: string
+  title?: string
+  artist?: string
+  src?: string
+  artwork?: string
+  duration?: number
+}
+
+/** A resolved row -> our `Track`; null when a required field is missing. */
+function resolvedToTrack(row: ResolvedApiTrack): Track | null {
+  if (!row.id || !row.title || !row.src) return null
+  return {
+    id: row.id,
+    title: row.title,
+    artist: row.artist || 'YouTube',
+    src: row.src,
+    artwork: row.artwork ?? defaultCover(row.id),
+    duration: typeof row.duration === 'number' && row.duration > 0 ? Math.round(row.duration) : undefined,
+    online: true,
+  }
+}
+
+/**
+ * The `/api/music/resolve` backend route: the production (Vercel) path for a pasted YouTube link.
+ * The server resolves it against public instances with no browser CORS block. Returns null when the
+ * backend is absent or resolved nothing, so the caller keeps its client-side chain.
+ */
+async function backendResolve(input: string): Promise<ImportResult | null> {
+  const data = await getJson<{ name?: string; tracks?: ResolvedApiTrack[] }>(
+    `${API_BASE}/resolve?q=${encodeURIComponent(input)}`,
+    BACKEND_TIMEOUT_MS,
+  )
+  const tracks = (data?.tracks ?? []).map(resolvedToTrack).filter((item): item is Track => item !== null)
+  if (tracks.length === 0) return null
+  return { name: data?.name || input, tracks }
 }
 
 /* ------------------------------------ YouTube (Piped / Invidious) ------------------------------- */
@@ -593,43 +645,8 @@ async function youtubePlaylistTracks(listId: string): Promise<ImportResult | nul
   return null
 }
 
-/** A video id from a `youtube.com` / `youtu.be` link, or null when the input is not a YouTube URL. */
-export function youtubeVideoId(input: string): string | null {
-  const patterns = [
-    /youtube\.com\/watch\?[^#\s]*\bv=([\w-]{11})/,
-    /youtu\.be\/([\w-]{11})/,
-    /youtube\.com\/(?:embed|shorts|live|v)\/([\w-]{11})/,
-  ]
-  for (const pattern of patterns) {
-    const match = input.match(pattern)
-    if (match) return match[1]
-  }
-  return null
-}
-
-/** The `list=` id of a YouTube playlist link, or null when the link carries none. */
-function youtubePlaylistId(input: string): string | null {
-  const match = input.match(/[?&]list=([\w-]+)/)
-  return match ? match[1] : null
-}
-
-/** The free-text query behind a YouTube search-results link (`search_query=` / `q=`), or null. */
-function youtubeSearchQuery(input: string): string | null {
-  const match = input.match(/[?&](?:search_query|q)=([^&#]+)/)
-  if (!match) return null
-  let term = match[1].replace(/\+/g, ' ')
-  try {
-    term = decodeURIComponent(term)
-  } catch {
-    // Malformed percent-escapes: fall back to the raw text rather than dropping the query.
-  }
-  return term.trim() || null
-}
-
-/** True for any youtube.com / youtu.be link, so a pasted URL is never run through the text search. */
-function isYouTubeUrl(input: string): boolean {
-  return /(?:youtube\.com|youtu\.be)\//i.test(input.trim())
-}
+/** Re-exported for `store/search.ts`; the parser now lives in the shared `youtubeFilter` module. */
+export { youtubeVideoId }
 
 /** Resolve a YouTube link to a single, full-length, playable track. */
 export async function resolveYouTube(input: string): Promise<ImportResult | null> {
@@ -770,19 +787,66 @@ const PLAYLIST_URL = /deezer\.com\/(?:\w+\/)?playlist\/(\d+)/
 const ALBUM_URL = /deezer\.com\/(?:\w+\/)?album\/(\d+)/
 const TRACK_URL = /deezer\.com\/(?:\w+\/)?track\/(\d+)/
 const BARE_ID = /^\d{4,}$/
+/** A link ending in an audio extension: playable as-is, no provider lookup needed. */
+const DIRECT_AUDIO_EXT = /\.(?:mp3|m4a|wav|flac|ogg|oga|opus|aac|weba)$/i
+
+/** True for a link that points straight at an audio file. */
+function isDirectAudioUrl(input: string): boolean {
+  if (!/^https?:\/\//i.test(input)) return false
+  try {
+    return DIRECT_AUDIO_EXT.test(new URL(input).pathname)
+  } catch {
+    return false
+  }
+}
 
 /**
- * Resolve whatever the user pasted into tracks. A YouTube link is turned into its live audio
- * stream; a Deezer playlist / album / track link (or a bare Deezer id) is fetched directly;
- * anything else — a Spotify link, a song title, an artist name — is treated as a search, the
- * widest net we can cast without an API key. Returns `null` when nothing playable was found.
+ * A pasted direct audio link -> a playable online track. Its URL is stable (unlike a resolved
+ * YouTube stream), so it is kept verbatim and survives a reload (see `store/onlineTracks.ts`).
+ */
+function directAudioTrack(url: string): Track {
+  let title = 'Audio link'
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() ?? '')
+    title = last.replace(/\.[^.]+$/, '') || title
+  } catch {
+    /* keep the placeholder title */
+  }
+  let hash = 5381
+  for (let i = 0; i < url.length; i++) hash = ((hash << 5) + hash + url.charCodeAt(i)) >>> 0
+  const id = `web-${hash.toString(36)}`
+  return { id, title, artist: 'Direct link', src: url, artwork: defaultCover(id), online: true }
+}
+
+/**
+ * Resolve whatever the user pasted into tracks. A direct audio file link is played as-is; a YouTube
+ * link is turned into its live audio stream; a Deezer playlist / album / track link (or a bare
+ * Deezer id) is fetched directly; anything else — a Spotify link, a song title, an artist name — is
+ * treated as a search, the widest net we can cast without an API key. Returns `null` when nothing
+ * playable was found.
  */
 export async function resolveImport(input: string): Promise<ImportResult | null> {
   const raw = input.trim()
   if (!raw) return null
 
-  // A pasted YouTube link is always treated as a single video (its `v=` / `youtu.be` id): we fetch
-  // only that video — never the radio/mix it may be attached to. A playlist link (`list=…`) resolves
+  // A direct audio file link needs no lookup at all — play it straight from the source.
+  if (isDirectAudioUrl(raw)) {
+    const track = directAudioTrack(raw)
+    return { name: track.title, tracks: [track] }
+  }
+
+  // A pasted YouTube link — a video, a playlist, or a search-results link — is resolved by the
+  // serverless `/api/music/resolve` endpoint when it is available. That is the production (Vercel)
+  // path: public Invidious / Piped instances are reached server-side, free of browser CORS blocks,
+  // so a link import never fails there. The client chain below is the fallback when the backend is
+  // absent (a purely static deploy).
+  if (isYouTubeUrl(raw) && (await backendAvailable())) {
+    const viaBackend = await backendResolve(raw)
+    if (viaBackend) return viaBackend
+  }
+
+  // A YouTube link is always treated as a single video (its `v=` / `youtu.be` id): we fetch only
+  // that video — never the radio/mix it may be attached to. A playlist link (`list=…`) resolves
   // through the public playlist endpoints, and a search-results link is run back through the search.
   if (youtubeVideoId(raw)) return resolveYouTube(raw)
   if (isYouTubeUrl(raw)) {

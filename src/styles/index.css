@@ -116,6 +116,44 @@
   }
 }
 
+/*
+ * Liquid / gooey elastic magnetic cursor effect for primary action buttons (GooeyButton).
+ * The goo layer only exists on desktop pointers — touch devices never render or animate it.
+ */
+.gooey-magnet {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+}
+.gooey-magnet__content {
+  position: relative;
+  z-index: 1;
+}
+.gooey-magnet__goo { display: none; }
+.gooey-magnet__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+/* Blob colour follows the active accent; `applyAppearance` keeps this token live. */
+.gooey-magnet__core,
+.gooey-magnet__satellite { fill: var(--color-accent); }
+
+@media (hover: hover) and (pointer: fine) {
+  .gooey-magnet__goo {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 200ms ease-out;
+  }
+  .gooey-magnet.is-hot .gooey-magnet__goo { opacity: 1; }
+}
+
 @keyframes vibe-flow {
   from { background-position: 0% 50%; }
   50%  { background-position: 100% 50%; }

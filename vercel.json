@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "api/music/*.ts": { "maxDuration": 60 }
+  },
   "rewrites": [
     {
       "source": "/((?!assets|icons|audio|api|manifest.json|sw.js|workbox-.*).*)",

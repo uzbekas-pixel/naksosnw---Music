@@ -1,4 +1,5 @@
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, RepeatOneIcon, ShuffleIcon } from '@/components/icons'
+import { GooeyButton } from '@/components/ui/GooeyButton'
 import { IconButton } from '../ui/IconButton'
 import { usePlayer } from '@/store/player'
 import { useT } from '@/lib/i18n'
@@ -14,18 +15,20 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
   const px = size === 'lg' ? 28 : 20
 
   return (
-    <button
-      type="button"
-      onClick={togglePlay}
-      aria-label={playing ? t('action.pause') : t('action.play')}
-      className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
-        size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'
-      }`}
-    >
-      <span className={playing && loading ? 'animate-pulse' : ''}>
-        {playing ? <PauseIcon size={px} /> : <PlayIcon size={px} />}
-      </span>
-    </button>
+    <GooeyButton className="shrink-0">
+      <button
+        type="button"
+        onClick={togglePlay}
+        aria-label={playing ? t('action.pause') : t('action.play')}
+        className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
+          size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'
+        }`}
+      >
+        <span className={playing && loading ? 'animate-pulse' : ''}>
+          {playing ? <PauseIcon size={px} /> : <PlayIcon size={px} />}
+        </span>
+      </button>
+    </GooeyButton>
   )
 }
 

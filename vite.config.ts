@@ -25,11 +25,12 @@ export default defineConfig({
         orientation: 'any',
         lang: 'en',
         categories: ['music', 'entertainment'],
-        background_color: '#0E0E10',
-        theme_color: '#0a0a0c',
+        // Deep dark app surface, so the Android/iOS launch frame is seamless — no gray box.
+        background_color: '#09090b',
+        theme_color: '#09090b',
         icons: [
-          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
           { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },

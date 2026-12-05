@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { PlusIcon } from '@/components/icons-extra'
+import { GooeyButton } from '@/components/ui/GooeyButton'
 import { ImportLinkForm } from '@/components/import/ImportLinkForm'
 import { useT } from '@/lib/i18n'
 import { FILE_ACCEPT, pickAudioFiles } from '@/services/audioMeta'
@@ -113,20 +114,22 @@ export function AddMenu() {
         </div>
       )}
 
-      <button
-        type="button"
-        aria-label={t('action.addTracks')}
-        title={t('action.addTracks')}
-        aria-haspopup="menu"
-        aria-expanded={open || linkOpen}
-        onClick={() => {
-          setLinkOpen(false)
-          setOpen((v) => !v)
-        }}
-        className="grid h-14 w-14 place-items-center rounded-full border border-accent/40 bg-raised/60 text-accent shadow-[0_8px_28px_rgba(0,0,0,0.5),0_0_22px_-4px_var(--color-accent)] backdrop-blur-md transition duration-200 ease-out hover:scale-105 hover:border-accent hover:bg-raised/80 active:scale-95"
-      >
-        <PlusIcon size={22} />
-      </button>
+      <GooeyButton>
+        <button
+          type="button"
+          aria-label={t('action.addTracks')}
+          title={t('action.addTracks')}
+          aria-haspopup="menu"
+          aria-expanded={open || linkOpen}
+          onClick={() => {
+            setLinkOpen(false)
+            setOpen((v) => !v)
+          }}
+          className="grid h-14 w-14 place-items-center rounded-full border border-accent/40 bg-raised/60 text-accent shadow-[0_8px_28px_rgba(0,0,0,0.5),0_0_22px_-4px_var(--color-accent)] backdrop-blur-md transition duration-200 ease-out hover:scale-105 hover:border-accent hover:bg-raised/80 active:scale-95"
+        >
+          <PlusIcon size={22} />
+        </button>
+      </GooeyButton>
     </div>
   )
 }

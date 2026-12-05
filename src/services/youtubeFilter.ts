@@ -289,3 +289,48 @@ export function rankEntries(entries: YouTubeEntry[], query: string, limit: numbe
     .slice(0, limit)
     .map(({ entry }) => entry)
 }
+
+/* ------------------------------------- YouTube URL parsing ------------------------------------- */
+
+/**
+ * The pasted-link parsers, shared between the browser import (`services/discovery.ts`) and the
+ * serverless `/api/music/resolve` function, so a link is interpreted exactly the same on both sides.
+ */
+
+/** A video id from a `youtube.com` / `youtu.be` link, or null when the input is not a YouTube URL. */
+export function youtubeVideoId(input: string): string | null {
+  const patterns = [
+    /youtube\.com\/watch\?[^#\s]*\bv=([\w-]{11})/,
+    /youtu\.be\/([\w-]{11})/,
+    /youtube\.com\/(?:embed|shorts|live|v)\/([\w-]{11})/,
+  ]
+  for (const pattern of patterns) {
+    const match = input.match(pattern)
+    if (match) return match[1]
+  }
+  return null
+}
+
+/** The `list=` id of a YouTube playlist link, or null when the link carries none. */
+export function youtubePlaylistId(input: string): string | null {
+  const match = input.match(/[?&]list=([\w-]+)/)
+  return match ? match[1] : null
+}
+
+/** The free-text query behind a YouTube search-results link (`search_query=` / `q=`), or null. */
+export function youtubeSearchQuery(input: string): string | null {
+  const match = input.match(/[?&](?:search_query|q)=([^&#]+)/)
+  if (!match) return null
+  let term = match[1].replace(/\+/g, ' ')
+  try {
+    term = decodeURIComponent(term)
+  } catch {
+    // Malformed percent-escapes: fall back to the raw text rather than dropping the query.
+  }
+  return term.trim() || null
+}
+
+/** True for any youtube.com / youtu.be link, so a pasted URL is never run through the text search. */
+export function isYouTubeUrl(input: string): boolean {
+  return /(?:youtube\.com|youtu\.be)\//i.test(input.trim())
+}
