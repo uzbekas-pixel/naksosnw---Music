@@ -3,9 +3,10 @@ import { CloseIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
+import { useShortcuts, type ShortcutAction } from '@/store/shortcuts'
 
 interface Shortcut {
-  keys: string[]
+  action: ShortcutAction
   label: TKey
 }
 
@@ -14,44 +15,94 @@ interface Group {
   items: Shortcut[]
 }
 
+/** Playback actions first, then the navigation ones — mirrors the store's action list. */
 const GROUPS: Group[] = [
   {
     title: 'shortcuts.group.playback',
     items: [
-      { keys: ['Space'], label: 'shortcuts.playPause' },
-      { keys: ['←', '→'], label: 'shortcuts.seek' },
-      { keys: ['Shift', '← / →'], label: 'shortcuts.prevNext' },
-      { keys: ['↑', '↓'], label: 'shortcuts.volume' },
-      { keys: ['M'], label: 'shortcuts.mute' },
-      { keys: ['L'], label: 'shortcuts.like' },
-      { keys: ['S'], label: 'shortcuts.shuffle' },
-      { keys: ['R'], label: 'shortcuts.repeat' },
+      { action: 'playPause', label: 'shortcuts.playPause' },
+      { action: 'seekBack', label: 'shortcuts.seekBack' },
+      { action: 'seekForward', label: 'shortcuts.seekForward' },
+      { action: 'volumeUp', label: 'shortcuts.volumeUp' },
+      { action: 'volumeDown', label: 'shortcuts.volumeDown' },
+      { action: 'mute', label: 'shortcuts.mute' },
+      { action: 'next', label: 'shortcuts.nextTrack' },
+      { action: 'prev', label: 'shortcuts.prevTrack' },
+      { action: 'lyrics', label: 'shortcuts.lyrics' },
+      { action: 'repeat', label: 'shortcuts.repeat' },
     ],
   },
   {
     title: 'shortcuts.group.navigation',
     items: [
-      { keys: ['F'], label: 'shortcuts.fullscreen' },
-      { keys: ['/'], label: 'shortcuts.search' },
-      { keys: ['?'], label: 'shortcuts.help' },
+      { action: 'fullscreen', label: 'shortcuts.fullscreen' },
+      { action: 'settings', label: 'shortcuts.settings' },
+      { action: 'search', label: 'shortcuts.search' },
+      { action: 'help', label: 'shortcuts.help' },
+      { action: 'close', label: 'shortcuts.close' },
     ],
   },
 ]
 
-/** Cheatsheet of every global shortcut, toggled from anywhere with "?". */
+/** Readable labels for the raw `KeyboardEvent.key` values a row can hold. */
+const KEY_LABELS: Record<string, string> = {
+  ' ': 'Space',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  Escape: 'Esc',
+  Enter: '↵',
+  Backspace: '⌫',
+  Tab: 'Tab',
+  Delete: 'Del',
+}
+
+function displayKey(key: string): string {
+  if (!key) return '—'
+  const known = KEY_LABELS[key]
+  if (known) return known
+  return key.length === 1 ? key.toUpperCase() : key
+}
+
+/** A lone modifier press is not a bindable target. */
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'])
+
+/** Cheatsheet of every global shortcut; click a key to rebind it. Toggled from anywhere with "?". */
 export function KeyboardShortcuts() {
   const t = useT()
   const open = useUi((s) => s.shortcutsOpen)
   const close = useUi((s) => s.closeShortcuts)
 
+  const bindings = useShortcuts((s) => s.bindings)
+  const rebinding = useShortcuts((s) => s.rebinding)
+  const startRebind = useShortcuts((s) => s.startRebind)
+  const cancelRebind = useShortcuts((s) => s.cancelRebind)
+  const assign = useShortcuts((s) => s.assign)
+  const reset = useShortcuts((s) => s.reset)
+
   useEffect(() => {
     if (!open) return
+    // Capture phase so a press is claimed here before the global shortcut handler (which listens
+    // while bubbling) can act on it.
     const onKey = (e: KeyboardEvent) => {
+      if (rebinding) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') cancelRebind()
+        else if (!MODIFIER_KEYS.has(e.key)) assign(rebinding, e.key)
+        return
+      }
       if (e.key === 'Escape') close()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, close])
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open, rebinding, close, cancelRebind, assign])
+
+  const handleClose = () => {
+    if (rebinding) cancelRebind()
+    close()
+  }
 
   return (
     <div
@@ -63,7 +114,7 @@ export function KeyboardShortcuts() {
     >
       <div
         aria-hidden="true"
-        onClick={close}
+        onClick={handleClose}
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-200 motion-reduce:transition-none ${
           open ? 'opacity-100' : 'opacity-0'
         }`}
@@ -75,7 +126,7 @@ export function KeyboardShortcuts() {
       >
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 className="text-sm font-medium uppercase tracking-wider text-fg">{t('shortcuts.title')}</h2>
-          <IconButton label={t('action.close')} size="sm" onClick={close}>
+          <IconButton label={t('action.close')} size="sm" onClick={handleClose}>
             <CloseIcon size={20} />
           </IconButton>
         </div>
@@ -85,26 +136,47 @@ export function KeyboardShortcuts() {
             <section key={group.title} className="mb-4 last:mb-0">
               <h3 className="mb-2 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t(group.title)}</h3>
               <ul className="space-y-1">
-                {group.items.map((item) => (
-                  <li key={item.label} className="flex items-center justify-between gap-4 py-1">
-                    <span className="text-sm text-fg">{t(item.label)}</span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {item.keys.map((key) => (
-                        <kbd
-                          key={key}
-                          className="inline-flex h-6 min-w-6 items-center justify-center rounded-sm border border-line bg-raised-2 px-1.5 font-mono text-[11px] text-fg"
-                        >
-                          {key}
-                        </kbd>
-                      ))}
-                    </span>
-                  </li>
-                ))}
+                {group.items.map((item) => {
+                  const capturing = rebinding === item.action
+                  return (
+                    <li key={item.action} className="flex items-center justify-between gap-4 py-1">
+                      <span className="text-sm text-fg">{t(item.label)}</span>
+                      <button
+                        type="button"
+                        aria-label={t('shortcuts.rebindAria', { name: t(item.label) })}
+                        aria-pressed={capturing}
+                        onClick={(e) => {
+                          // Drop focus so the very next Space/Enter rebinds instead of re-clicking.
+                          e.currentTarget.blur()
+                          startRebind(item.action)
+                        }}
+                        disabled={rebinding !== null && !capturing}
+                        className={`inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm border px-1.5 font-mono text-[11px] transition-colors ${
+                          capturing
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : 'border-line bg-raised-2 text-fg hover:border-accent/60 hover:text-accent disabled:opacity-40'
+                        }`}
+                      >
+                        {capturing ? t('shortcuts.pressAnyKey') : displayKey(bindings[item.action])}
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             </section>
           ))}
-          <p className="mt-3 border-t border-line pt-3 text-xs text-dim">{t('shortcuts.hint')}</p>
         </div>
+
+        <footer className="flex items-center justify-between gap-3 border-t border-line px-4 py-3">
+          <p className="text-xs text-dim">{t('shortcuts.editHint')}</p>
+          <button
+            type="button"
+            onClick={reset}
+            className="shrink-0 rounded-sm border border-line bg-raised-2 px-2.5 py-1 text-xs text-fg transition-colors hover:border-accent/60 hover:text-accent"
+          >
+            {t('shortcuts.reset')}
+          </button>
+        </footer>
       </div>
     </div>
   )

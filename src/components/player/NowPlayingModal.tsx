@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { ChevronDownIcon, ListIcon, LyricsIcon } from '@/components/icons'
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
@@ -8,6 +8,7 @@ import { resolveArtwork } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
+import { useUi } from '@/store/ui'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
 import { LyricsView } from './LyricsView'
@@ -41,7 +42,9 @@ export function NowPlayingModal({
   const albums = useLibrary((s) => s.albumsById)
   const accent = useSettings((s) => s.accent)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const [lyricsOpen, setLyricsOpen] = useState(false)
+  // Lives in the UI store so the "L" shortcut and the sheet's own button share one source of truth.
+  const lyricsOpen = useUi((s) => s.lyricsOpen)
+  const toggleLyrics = useUi((s) => s.toggleLyrics)
 
   // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
   const canStartGesture = (target: EventTarget | null) =>
@@ -74,7 +77,10 @@ export function NowPlayingModal({
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key !== 'Escape') return
+      // Escape unwinds one layer at a time: the lyrics panel first, then the sheet itself.
+      if (useUi.getState().lyricsOpen) useUi.getState().closeLyrics()
+      else onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -209,7 +215,7 @@ export function NowPlayingModal({
                             label={t('lyrics.toggle')}
                             active={lyricsOpen}
                             aria-pressed={lyricsOpen}
-                            onClick={() => setLyricsOpen((v) => !v)}
+                            onClick={toggleLyrics}
                           >
                             <LyricsIcon size={20} />
                           </IconButton>
@@ -237,7 +243,7 @@ export function NowPlayingModal({
                     onOpenSleep={onOpenSleep}
                     onOpenSpeed={onOpenSpeed}
                     lyricsOpen={lyricsOpen}
-                    onToggleLyrics={() => setLyricsOpen((v) => !v)}
+                    onToggleLyrics={toggleLyrics}
                   />
                 </div>
               </div>

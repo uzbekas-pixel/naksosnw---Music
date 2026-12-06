@@ -2,8 +2,9 @@
  * `POST /api/feedback` — receive a user feedback / bug report.
  *
  * Mirrors the Vite middleware (`server/feedbackApi.ts`) through the shared core in `_feedback.ts`:
- * the body is `{ message, lang?, page? }` and a valid report answers `{ ok: true }`. Every report
- * is logged and, when the Telegram env vars are set, forwarded to the author.
+ * the body is `{ message, userName?, usage?, lang?, page? }` and a valid report answers
+ * `{ ok: true }`. Every report is logged and, when the Telegram env vars are set, forwarded to the
+ * author as a Markdown message — the bot token stays on the server and never reaches the client.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'

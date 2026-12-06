@@ -16,12 +16,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 const MAX_MESSAGE = 2000
 const MAX_PAGE = 300
+const MAX_NAME = 120
+const MAX_USAGE = 80
 const MAX_BODY_BYTES = 32 * 1024
 const TELEGRAM_TIMEOUT_MS = 6000
 
 /** A validated feedback report plus the light context captured client-side. */
 export interface FeedbackInput {
   message: string
+  userName?: string
+  usage?: string
   lang?: string
   page?: string
 }
@@ -60,16 +64,38 @@ export function normalizeFeedback(body: unknown): FeedbackInput | null {
   const raw = body as Record<string, unknown>
   const message = field(raw.message, MAX_MESSAGE)
   if (!message) return null
-  return { message, lang: field(raw.lang, 8), page: field(raw.page, MAX_PAGE) }
+  return {
+    message,
+    userName: field(raw.userName, MAX_NAME),
+    usage: field(raw.usage, MAX_USAGE),
+    lang: field(raw.lang, 8),
+    page: field(raw.page, MAX_PAGE),
+  }
+}
+
+/**
+ * Escape the characters Telegram's legacy Markdown reads as entities, so the user's own text is
+ * always shown verbatim instead of accidentally unbalancing the message (which the API rejects).
+ */
+function escapeMarkdown(value: string): string {
+  return value.replace(/[_*`[]/g, (ch) => `\\${ch}`)
 }
 
 /** The text the author receives, with a little context so the report is actionable. */
 export function formatFeedback(input: FeedbackInput, when = new Date()): string {
+  const lines = [
+    '📬 *Yangi shikoyat / taklif:*',
+    '',
+    `👤 Kimdan: ${escapeMarkdown(input.userName ?? 'Nomaʼlum foydalanuvchi')}`,
+  ]
+  if (input.usage) lines.push(`⏱ Tajribasi: ${escapeMarkdown(input.usage)}`)
+  lines.push('', '📝 Xabar:', escapeMarkdown(input.message))
   const meta: string[] = []
   if (input.lang) meta.push(`lang: ${input.lang}`)
   if (input.page) meta.push(`page: ${input.page}`)
   meta.push(`at: ${when.toISOString()}`)
-  return ['🎧 naksosnw - Music · new feedback', '', input.message, '', `— ${meta.join(' · ')}`].join('\n')
+  lines.push('', `— ${meta.join(' · ')}`)
+  return lines.join('\n')
 }
 
 /** Read and JSON-parse the request body (bounded); `undefined` on an empty, oversized or bad body. */
@@ -101,7 +127,7 @@ async function forwardToTelegram(text: string): Promise<void> {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown', disable_web_page_preview: true }),
       signal: controller.signal,
     })
     if (!res.ok) console.error(`[feedback] Telegram responded ${res.status}`)

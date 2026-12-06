@@ -7,6 +7,7 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   GlobeIcon,
+  KeyboardIcon,
   MoonIcon,
   PaletteIcon,
   PlusIcon,
@@ -20,6 +21,7 @@ import { LANGUAGES, useT } from '@/lib/i18n'
 import { sendFeedback } from '@/services/feedback'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, THEMES, useSettings, type ThemeKey } from '@/store/settings'
+import { useUi } from '@/store/ui'
 
 const APP_VERSION = 'naksosnw - Music v1.0'
 
@@ -42,11 +44,22 @@ async function cleanCache(): Promise<number> {
   return cleared
 }
 
-/** A quiet section strip inside the shared settings list — macOS "group header" style. */
+/** Section label that sits outside its card — quiet, uppercase, Apple "grouped list" style. */
 function GroupHeader({ title }: { title: string }) {
   return (
-    <div className="bg-base/40 px-4 py-1.5">
-      <h3 className="font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{title}</h3>
+    <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wider text-dim opacity-60">{title}</h3>
+  )
+}
+
+/**
+ * One standalone rounded card per settings category. Rows are separated by a hairline `divide`
+ * (a single-child card renders none), so each group reads as its own surface instead of one
+ * continuous table. `border-line` follows the active theme so the edge stays visible in light mode.
+ */
+function Card({ children }: { children: ReactNode }) {
+  return (
+    <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-raised text-fg">
+      {children}
     </div>
   )
 }
@@ -64,8 +77,8 @@ function Chip({ children }: { children: ReactNode }) {
  * Compact navigation row: icon chip, label, the current selection and a chevron. Renders a router
  * link when `to` is given, otherwise a button that opens the matching picker via `onClick`.
  */
-function NavRow({ icon, label, value, to, onClick }: { icon: ReactNode; label: string; value?: ReactNode; to?: string; onClick?: () => void }) {
-  const className = 'group flex w-full items-center gap-3 px-4 py-3 text-left text-fg transition-colors hover:bg-raised-2'
+function NavRow({ icon, label, value, to, onClick, className = '' }: { icon: ReactNode; label: string; value?: ReactNode; to?: string; onClick?: () => void; className?: string }) {
+  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors hover:bg-fg/[0.03] ${className}`
   const content = (
     <>
       <Chip>{icon}</Chip>
@@ -79,13 +92,13 @@ function NavRow({ icon, label, value, to, onClick }: { icon: ReactNode; label: s
   )
   if (to) {
     return (
-      <Link to={to} className={className}>
+      <Link to={to} className={cls}>
         {content}
       </Link>
     )
   }
   return (
-    <button type="button" onClick={onClick} aria-haspopup="dialog" className={className}>
+    <button type="button" onClick={onClick} aria-haspopup="dialog" className={cls}>
       {content}
     </button>
   )
@@ -102,10 +115,10 @@ function ControlRow({ label, onClick, disabled, children }: { label: string; onC
       <span className="flex shrink-0 items-center gap-2 text-dim">{children}</span>
     </>
   )
-  const base = 'group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors'
+  const base = 'group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors'
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} disabled={disabled} className={`${base} hover:bg-raised-2 disabled:opacity-50`}>
+      <button type="button" onClick={onClick} disabled={disabled} className={`${base} hover:bg-fg/[0.03] disabled:opacity-50`}>
         {content}
       </button>
     )
@@ -198,7 +211,7 @@ function FaqItem({ q, a }: { q: string; a: string }) {
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="group flex w-full items-center gap-3 px-4 py-3 text-left text-fg transition-colors hover:bg-raised-2"
+        className="group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors hover:bg-fg/[0.03]"
       >
         <span className="min-w-0 flex-1 text-sm font-medium">{q}</span>
         <ChevronRightIcon
@@ -208,7 +221,7 @@ function FaqItem({ q, a }: { q: string; a: string }) {
           }`}
         />
       </button>
-      {open && <p className="animate-fade px-4 pb-3 text-sm leading-relaxed text-dim">{a}</p>}
+      {open && <p className="animate-fade px-4 pb-4 text-sm leading-relaxed text-dim">{a}</p>}
     </div>
   )
 }
@@ -239,7 +252,7 @@ function FeedbackForm({ onDone }: { onDone: (message: string) => void }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-3 px-4 py-3">
+    <form onSubmit={onSubmit} className="space-y-3.5 p-4">
       <p className="text-xs leading-relaxed text-dim">{t('help.feedback.hint')}</p>
       <textarea
         value={text}
@@ -248,14 +261,14 @@ function FeedbackForm({ onDone }: { onDone: (message: string) => void }) {
         maxLength={2000}
         placeholder={t('help.feedback.placeholder')}
         aria-label={t('help.feedback.placeholder')}
-        className="w-full resize-y rounded-md border border-line bg-base/60 px-3 py-2 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent focus:outline-none"
+        className="w-full resize-y rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none"
       />
       <div className="flex items-center justify-between gap-3">
         <span className="tnum text-[11px] text-dim">{text.length}/2000</span>
         <button
           type="submit"
           disabled={!trimmed || sending}
-          className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
+          className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
         >
           {sending && (
             <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent/40 border-t-on-accent motion-reduce:animate-none" />
@@ -279,6 +292,7 @@ export function SettingsView() {
   const setLanguage = useSettings((s) => s.setLanguage)
 
   const hasTrack = usePlayer((s) => s.current !== null)
+  const openShortcuts = useUi((s) => s.openShortcuts)
   const [picker, setPicker] = useState<PickerKind | null>(null)
   const [cleaning, setCleaning] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
@@ -325,7 +339,7 @@ export function SettingsView() {
     : 'bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
 
   return (
-    <section className="space-y-4 pb-6 pt-4">
+    <section className="mx-auto max-w-2xl space-y-6 pb-6 pt-4">
       <div className="flex items-center gap-3">
         <Link to="/" aria-label={t('settings.back')} className="text-dim transition-colors hover:text-fg">
           <BackIcon size={18} />
@@ -333,85 +347,124 @@ export function SettingsView() {
         <h2 className="text-xl font-semibold text-fg">{t('settings.title')}</h2>
       </div>
 
-      {/* One list, many rows: group strips and hairline dividers replace per-setting cards. */}
-      <div className="hairline divide-y divide-line overflow-hidden rounded-lg bg-raised text-fg">
+      {/* Each category is its own card, titled by an external group header — no merged table. */}
+
+      {/* Language */}
+      <div>
         <GroupHeader title={t('settings.language')} />
-        <NavRow
-          icon={<GlobeIcon size={15} />}
-          label={t('settings.language')}
-          value={<span className="min-w-0 truncate">{languageLabel}</span>}
-          onClick={() => setPicker('language')}
-        />
-
-        <GroupHeader title={t('settings.appearance')} />
-        <NavRow
-          icon={<MoonIcon size={15} />}
-          label={t('settings.theme')}
-          value={<span className="min-w-0 truncate">{THEMES[theme].label}</span>}
-          onClick={() => setPicker('theme')}
-        />
-        <NavRow
-          icon={<PaletteIcon size={15} />}
-          label={t('settings.accent')}
-          value={
-            <>
-              <Swatch color={accent} />
-              <span className="min-w-0 truncate">{accentLabel}</span>
-            </>
-          }
-          onClick={() => setPicker('accent')}
-        />
-
-        <GroupHeader title={t('settings.playback')} />
-        <ControlRow label={t('settings.crossfade')}>
-          <input
-            type="range"
-            min={0}
-            max={12}
-            step={1}
-            value={crossfade}
-            aria-label={t('settings.crossfadeAria')}
-            onChange={(e) => setCrossfade(Number(e.target.value))}
-            className="w-28 accent-[var(--color-accent)] sm:w-32"
+        <Card>
+          <NavRow
+            icon={<GlobeIcon size={15} />}
+            label={t('settings.language')}
+            value={<span className="min-w-0 truncate">{languageLabel}</span>}
+            onClick={() => setPicker('language')}
           />
-          <span className="tnum w-8 text-right text-xs">{crossfade === 0 ? t('common.off') : `${crossfade}s`}</span>
-        </ControlRow>
+        </Card>
+      </div>
 
+      {/* Appearance */}
+      <div>
+        <GroupHeader title={t('settings.appearance')} />
+        <Card>
+          <NavRow
+            icon={<MoonIcon size={15} />}
+            label={t('settings.theme')}
+            value={<span className="min-w-0 truncate">{THEMES[theme].label}</span>}
+            onClick={() => setPicker('theme')}
+          />
+          <NavRow
+            icon={<PaletteIcon size={15} />}
+            label={t('settings.accent')}
+            value={
+              <>
+                <Swatch color={accent} />
+                <span className="min-w-0 truncate">{accentLabel}</span>
+              </>
+            }
+            onClick={() => setPicker('accent')}
+          />
+        </Card>
+      </div>
+
+      {/* Playback & Sound */}
+      <div>
+        <GroupHeader title={t('settings.playback')} />
+        <Card>
+          <ControlRow label={t('settings.crossfade')}>
+            <input
+              type="range"
+              min={0}
+              max={12}
+              step={1}
+              value={crossfade}
+              aria-label={t('settings.crossfadeAria')}
+              onChange={(e) => setCrossfade(Number(e.target.value))}
+              className="w-28 accent-[var(--color-accent)] sm:w-32"
+            />
+            <span className="tnum w-8 text-right text-xs">{crossfade === 0 ? t('common.off') : `${crossfade}s`}</span>
+          </ControlRow>
+        </Card>
+      </div>
+
+      {/* Data & Storage */}
+      <div>
         <GroupHeader title={t('settings.data')} />
-        <NavRow icon={<StatsIcon size={15} />} label={t('stats.title')} to="/stats" />
-        <ControlRow label={t('settings.cleanCache')} onClick={onCleanCache} disabled={cleaning}>
-          {cleaning ? (
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent motion-reduce:animate-none" />
-          ) : (
-            <TrashIcon size={15} />
-          )}
-        </ControlRow>
+        <Card>
+          <NavRow icon={<StatsIcon size={15} />} label={t('stats.title')} to="/stats" />
+          <ControlRow label={t('settings.cleanCache')} onClick={onCleanCache} disabled={cleaning}>
+            {cleaning ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent motion-reduce:animate-none" />
+            ) : (
+              <TrashIcon size={15} />
+            )}
+          </ControlRow>
+        </Card>
+      </div>
 
-        <GroupHeader title={t('settings.about')} />
-        <ControlRow label={APP_VERSION}>
-          <span className="font-mono text-[11px] uppercase tracking-[0.18em]">{THEMES[theme].label}</span>
-        </ControlRow>
-        {/* Contact row: same list, Telegram-branded hover like the other actions. */}
-        <a
-          href="https://t.me/naksosnw"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="group flex items-center gap-3 px-4 py-3 text-sm text-fg transition-colors hover:bg-raised-2"
-        >
-          <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
-          <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
-          <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
-        </a>
-
-        {/* Help & Guide: an expandable FAQ for the issues users hit most — lyrics matching, playback. */}
+      {/* Help & FAQ: an expandable guide for the issues users hit most — lyrics matching, playback. */}
+      <div>
         <GroupHeader title={t('settings.help')} />
-        <FaqItem q={t('help.lyrics.q')} a={t('help.lyrics.a')} />
-        <FaqItem q={t('help.playback.q')} a={t('help.playback.a')} />
-        <FaqItem q={t('help.offline.q')} a={t('help.offline.a')} />
+        <Card>
+          {/* Physical-keyboard only, so it is hidden on touch/mobile widths. */}
+          <NavRow
+            icon={<KeyboardIcon size={15} />}
+            label={t('settings.shortcuts')}
+            onClick={openShortcuts}
+            className="hidden md:flex"
+          />
+          <FaqItem q={t('help.lyrics.q')} a={t('help.lyrics.a')} />
+          <FaqItem q={t('help.playback.q')} a={t('help.playback.a')} />
+          <FaqItem q={t('help.offline.q')} a={t('help.offline.a')} />
+        </Card>
+      </div>
 
-        {/* Feedback & Bug Reports: posts to `/api/feedback` so the developer can review and fix it. */}
+      {/* About */}
+      <div>
+        <GroupHeader title={t('settings.about')} />
+        <Card>
+          <ControlRow label={APP_VERSION}>
+            <span className="font-mono text-[11px] uppercase tracking-[0.18em]">{THEMES[theme].label}</span>
+          </ControlRow>
+          {/* Contact row: Telegram-branded hover like the other actions. */}
+          <a
+            href="https://t.me/naksosnw"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group flex items-center gap-3 px-4 py-3.5 text-sm text-fg transition-colors hover:bg-fg/[0.03]"
+          >
+            <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
+            <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
+            <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
+          </a>
+        </Card>
+      </div>
+
+      {/* Feedback & Bug Reports: its own card, with the form's own padding for a clean composition. */}
+      <div>
         <GroupHeader title={t('settings.feedback')} />
-        <FeedbackForm onDone={setToast} />
+        <Card>
+          <FeedbackForm onDone={setToast} />
+        </Card>
       </div>
 
       {/* Language picker */}

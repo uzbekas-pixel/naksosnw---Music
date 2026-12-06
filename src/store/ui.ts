@@ -29,13 +29,19 @@ interface UiState {
   queueOpen: boolean
   openQueue: () => void
   closeQueue: () => void
+  /** The lyrics panel inside the now-playing sheet, toggled with "L" or the sheet's own button. */
+  lyricsOpen: boolean
+  openLyrics: () => void
+  closeLyrics: () => void
+  toggleLyrics: () => void
 }
 
 /** Small cross-component UI state that is not worth lifting into a view's props. */
 export const useUi = create<UiState>((set) => ({
   nowPlayingOpen: false,
   openNowPlaying: () => set({ nowPlayingOpen: true }),
-  closeNowPlaying: () => set({ nowPlayingOpen: false }),
+  // Collapsing the sheet also drops the lyrics panel, so it never reopens mid-song.
+  closeNowPlaying: () => set({ nowPlayingOpen: false, lyricsOpen: false }),
   libraryOpen: false,
   openLibrary: () => set({ libraryOpen: true }),
   closeLibrary: () => set({ libraryOpen: false }),
@@ -54,4 +60,8 @@ export const useUi = create<UiState>((set) => ({
   queueOpen: false,
   openQueue: () => set({ queueOpen: true }),
   closeQueue: () => set({ queueOpen: false }),
+  lyricsOpen: false,
+  openLyrics: () => set({ lyricsOpen: true }),
+  closeLyrics: () => set({ lyricsOpen: false }),
+  toggleLyrics: () => set((s) => ({ lyricsOpen: !s.lyricsOpen })),
 }))

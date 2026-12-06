@@ -171,6 +171,13 @@ export const PaletteIcon = (p: IconProps) => (
     <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2Z" />
   </Svg>
 )
+/** Keyboard: used for the "Keyboard shortcuts" row in Settings. */
+export const KeyboardIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+    <path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M8 12.75h.01M12 12.75h.01M16 12.75h.01M8 16h8" />
+  </Svg>
+)
 /** Telegram paper-plane mark (single-path official logo, 240×240 source box). */
 export const TelegramIcon = ({ size = 20, ...rest }: IconProps) => (
   <svg width={size} height={size} viewBox="0 0 240 240" fill="currentColor" aria-hidden="true" {...rest}>

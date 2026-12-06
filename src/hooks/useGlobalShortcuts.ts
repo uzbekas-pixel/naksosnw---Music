@@ -1,7 +1,10 @@
 import { useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { t } from '@/lib/i18n'
+import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
-import { useLikes } from '@/store/likes'
+import { actionForKey, useShortcuts } from '@/store/shortcuts'
 import { useUi } from '@/store/ui'
 
 const SEEK_STEP = 5 // seconds
@@ -18,11 +21,17 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 /**
- * Global playback shortcuts, ignored while the user is typing in any field:
- * Space: play/pause · ←/→: seek ∓5s (Shift/Ctrl: prev/next) · ↑/↓: volume · M: mute ·
- * L: like · S: shuffle · R: repeat · F: full-screen player · /: search · ?: help.
+ * Global playback shortcuts, ignored while the user is typing in any field. Every key is resolved
+ * through the persisted shortcuts store (`useShortcuts`), so rebinding a key in the cheatsheet takes
+ * effect immediately; the defaults are Space: play/pause · ←/→: seek ∓5s · ↑/↓: volume (with a
+ * toast) · M: mute · N: next · P: previous · L: lyrics panel · R: repeat · F: full-screen player ·
+ * S: settings · /: search · ? (Shift+/): help · Esc: close the open overlay. The media-player
+ * convention Alt+←/→: previous/next is kept as a fixed extra alongside the rebindable keys.
  */
 export function useGlobalShortcuts() {
+  const navigate = useNavigate()
+  const bindings = useShortcuts((s) => s.bindings)
+
   useEffect(() => {
     const focusSearch = () => {
       const input = document.querySelector<HTMLInputElement>('input[data-search]')
@@ -37,91 +46,126 @@ export function useGlobalShortcuts() {
 
       const target = e.target as HTMLElement | null
       const player = usePlayer.getState()
-      // Ctrl/Cmd/Alt combos stay with the browser; Shift is reserved for track skipping.
-      const noMod = !e.metaKey && !e.ctrlKey && !e.altKey
+      const ui = useUi.getState()
+      const tell = (message: string) => useLocalTracks.getState().notify('ok', message)
 
-      switch (e.key) {
-        case ' ':
-        case 'Spacebar': {
-          if (!noMod || e.repeat || !player.current) return
+      // Alt + ←/→: previous / next track. Checked first so the plain-arrow seek never sees it.
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (!player.current) return
+        e.preventDefault()
+        if (e.key === 'ArrowRight') player.next()
+        else player.prev()
+        return
+      }
+
+      // Ctrl/Cmd combos stay with the browser; Alt is reserved for track skipping above.
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+
+      const action = actionForKey(bindings, e.key)
+      if (!action) return
+
+      switch (action) {
+        case 'playPause': {
+          if (e.repeat || !player.current) return
           // Buttons, links, rows and sliders handle Space themselves.
           if (target?.closest('button, a, [role="button"], [role="slider"], [role^="menuitem"]')) return
           e.preventDefault()
           player.togglePlay()
           return
         }
-        case 'ArrowLeft':
-        case 'ArrowRight': {
-          if (e.metaKey || e.altKey || !player.current) return // leave Cmd/Alt combos to the OS
+        case 'seekBack':
+        case 'seekForward': {
+          if (!player.current) return
           // A focused slider or menu owns its own arrow keys.
           if (target?.closest('[role="slider"], [role="menu"]')) return
           e.preventDefault()
-          if (e.ctrlKey || e.shiftKey) {
-            if (e.key === 'ArrowRight') player.next()
-            else player.prev()
-          } else {
-            const delta = e.key === 'ArrowRight' ? SEEK_STEP : -SEEK_STEP
-            player.seek(useProgress.getState().currentTime + delta) // seek() clamps and updates the store synchronously
+          // seek() clamps and updates the store synchronously.
+          player.seek(useProgress.getState().currentTime + (action === 'seekForward' ? SEEK_STEP : -SEEK_STEP))
+          return
+        }
+        case 'volumeUp':
+        case 'volumeDown': {
+          if (target?.closest('[role="slider"], [role="menu"]')) return
+          e.preventDefault()
+          const step = action === 'volumeUp' ? VOLUME_STEP : -VOLUME_STEP
+          const level = Math.min(1, Math.max(0, player.volume + step))
+          player.setVolume(level)
+          // A toast confirms the level even when the mini-bar is hidden or scrolled away.
+          tell(t('shortcuts.volumeToast', { n: Math.round(level * 100) }))
+          return
+        }
+        case 'mute': {
+          if (e.repeat || !player.current) return
+          e.preventDefault()
+          player.toggleMute()
+          tell(usePlayer.getState().muted ? t('shortcuts.muted') : t('shortcuts.unmuted'))
+          return
+        }
+        case 'next': {
+          if (e.repeat || !player.current) return
+          e.preventDefault()
+          player.next()
+          return
+        }
+        case 'prev': {
+          if (e.repeat || !player.current) return
+          e.preventDefault()
+          player.prev()
+          return
+        }
+        case 'lyrics': {
+          if (e.repeat || !player.current) return
+          e.preventDefault()
+          // Open the player first when it is closed, so "L" always lands on the lyrics panel.
+          if (ui.nowPlayingOpen) useUi.getState().toggleLyrics()
+          else {
+            ui.openNowPlaying()
+            ui.openLyrics()
           }
           return
         }
-        case 'ArrowUp':
-        case 'ArrowDown': {
-          if (!noMod) return
-          if (target?.closest('[role="slider"], [role="menu"]')) return
-          e.preventDefault()
-          player.setVolume(player.volume + (e.key === 'ArrowUp' ? VOLUME_STEP : -VOLUME_STEP))
-          return
-        }
-        case 'm':
-        case 'M': {
-          if (!noMod || e.repeat || !player.current) return
-          e.preventDefault()
-          player.toggleMute()
-          return
-        }
-        case 'l':
-        case 'L': {
-          if (!noMod || e.repeat || !player.current) return
-          e.preventDefault()
-          useLikes.getState().toggle(player.current.id)
-          return
-        }
-        case 's':
-        case 'S': {
-          if (!noMod || e.repeat) return
-          e.preventDefault()
-          player.toggleShuffle()
-          return
-        }
-        case 'r':
-        case 'R': {
-          if (!noMod || e.repeat) return
+        case 'repeat': {
+          if (e.repeat) return
           e.preventDefault()
           player.cycleRepeat()
           return
         }
-        case 'f':
-        case 'F': {
-          if (!noMod || e.repeat || !player.current) return
+        case 'fullscreen': {
+          if (e.repeat || !player.current) return
           e.preventDefault()
-          if (useUi.getState().nowPlayingOpen) useUi.getState().closeNowPlaying()
-          else useUi.getState().openNowPlaying()
+          if (ui.nowPlayingOpen) ui.closeNowPlaying()
+          else ui.openNowPlaying()
           return
         }
-        case '?': {
-          if (!noMod || e.repeat) return
+        case 'settings': {
+          if (e.repeat) return
           e.preventDefault()
-          if (useUi.getState().shortcutsOpen) useUi.getState().closeShortcuts()
-          else useUi.getState().openShortcuts()
+          navigate('/settings')
           return
         }
-        case '/': {
-          if (!noMod || e.shiftKey || e.repeat) return
+        case 'search': {
+          if (e.repeat) return
           e.preventDefault()
           // The track list lives in the drawer now, so reveal it and focus its search field.
-          useUi.getState().openLibrary()
+          ui.openLibrary()
           window.setTimeout(focusSearch, 60)
+          return
+        }
+        case 'help': {
+          if (e.repeat) return
+          e.preventDefault()
+          if (ui.shortcutsOpen) ui.closeShortcuts()
+          else ui.openShortcuts()
+          return
+        }
+        case 'close': {
+          // Overlays (now-playing, sheets, menus, the help dialog) close themselves on Escape via
+          // their own handlers; only step in for the library drawer, and only when nothing else is
+          // on top, so a single press unwinds exactly one layer.
+          const overlayOpen =
+            ui.nowPlayingOpen || ui.shortcutsOpen || ui.gameOpen || ui.profileOpen || ui.authOpen || ui.queueOpen
+          if (overlayOpen) return
+          if (ui.libraryOpen) ui.closeLibrary()
           return
         }
       }
@@ -129,5 +173,5 @@ export function useGlobalShortcuts() {
 
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [navigate, bindings])
 }

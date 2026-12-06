@@ -1,0 +1,108 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+
+/** Every rebindable action. The id is stable and also keys the i18n label in the cheatsheet. */
+export type ShortcutAction =
+  | 'playPause'
+  | 'seekBack'
+  | 'seekForward'
+  | 'volumeUp'
+  | 'volumeDown'
+  | 'mute'
+  | 'next'
+  | 'prev'
+  | 'lyrics'
+  | 'repeat'
+  | 'fullscreen'
+  | 'settings'
+  | 'search'
+  | 'help'
+  | 'close'
+
+/** The `KeyboardEvent.key` bound to each action. An empty string means "unbound". */
+export type Bindings = Record<ShortcutAction, string>
+
+/** Factory-fresh bindings, and the target of "Reset to defaults". */
+export const DEFAULT_BINDINGS: Bindings = {
+  playPause: ' ',
+  seekBack: 'ArrowLeft',
+  seekForward: 'ArrowRight',
+  volumeUp: 'ArrowUp',
+  volumeDown: 'ArrowDown',
+  mute: 'm',
+  next: 'n',
+  prev: 'p',
+  lyrics: 'l',
+  repeat: 'r',
+  fullscreen: 'f',
+  settings: 's',
+  search: '/',
+  help: '?',
+  close: 'Escape',
+}
+
+/**
+ * Fold a `KeyboardEvent.key` into the value we store, so bindings compare the way a user expects:
+ * letters are case-insensitive ('M' from Shift+M still matches 'm'), everything else is verbatim.
+ */
+export function normalizeKey(key: string): string {
+  return key.length === 1 && /[a-zA-Z]/.test(key) ? key.toLowerCase() : key
+}
+
+/** The action currently bound to `key`, or `undefined` when nothing matches. */
+export function actionForKey(bindings: Bindings, key: string): ShortcutAction | undefined {
+  const pressed = normalizeKey(key)
+  if (!pressed) return undefined
+  return (Object.keys(bindings) as ShortcutAction[]).find(
+    (action) => normalizeKey(bindings[action]) === pressed,
+  )
+}
+
+interface ShortcutsState {
+  bindings: Bindings
+  /** The action awaiting a new key in the cheatsheet, or null when not capturing. Not persisted. */
+  rebinding: ShortcutAction | null
+  startRebind: (action: ShortcutAction) => void
+  cancelRebind: () => void
+  /** Bind `key` to `action`, swapping with whichever action held it so no two share a key. */
+  assign: (action: ShortcutAction, key: string) => void
+  reset: () => void
+}
+
+const STORAGE_KEY = 'monolith:shortcuts'
+
+export const useShortcuts = create<ShortcutsState>()(
+  persist(
+    (set) => ({
+      bindings: { ...DEFAULT_BINDINGS },
+      rebinding: null,
+      startRebind: (action) => set({ rebinding: action }),
+      cancelRebind: () => set({ rebinding: null }),
+      assign: (action, key) =>
+        set((state) => {
+          const normalized = normalizeKey(key)
+          const next = { ...state.bindings }
+          // Swap rather than drop: whoever held `key` inherits this action's old key, so every
+          // action keeps a working binding and the change is trivially reversible with Reset.
+          const holder = (Object.keys(next) as ShortcutAction[]).find(
+            (other) => other !== action && normalizeKey(next[other]) === normalized,
+          )
+          const previous = next[action]
+          next[action] = normalized
+          if (holder) next[holder] = previous
+          return { bindings: next, rebinding: null }
+        }),
+      reset: () => set({ bindings: { ...DEFAULT_BINDINGS }, rebinding: null }),
+    }),
+    {
+      name: STORAGE_KEY,
+      // Only the bindings are durable; the transient rebinding flag stays in memory.
+      partialize: (state) => ({ bindings: state.bindings }),
+      // Merge over the defaults so an older save (or a newly added action) is always complete.
+      merge: (persisted, current) => {
+        const saved = (persisted as { bindings?: Partial<Bindings> } | undefined)?.bindings
+        return { ...current, bindings: { ...DEFAULT_BINDINGS, ...saved } }
+      },
+    },
+  ),
+)
