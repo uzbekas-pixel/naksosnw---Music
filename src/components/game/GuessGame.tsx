@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { randomIndex, shuffled } from '@/audio/queue'
 import { CloseIcon, PlayIcon } from '@/components/icons'
 import { CheckIcon, GamepadIcon, ResetIcon } from '@/components/icons-extra'
@@ -11,11 +11,30 @@ import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
 
 const ROUNDS = 10
+/** Snippet length, counted in real playback time once the needle drops on the start point. */
 const SNIPPET_S = 4
-const SNIPPET_MS = SNIPPET_S * 1000
 const REVEAL_MS = 1500
 const HIGH_KEY = 'monolith:guessGame'
 const LIBRARY_CONTEXT: QueueContext = { type: 'library' }
+/** How long to wait for `loadedmetadata` before treating the track as unplayable. */
+const METADATA_TIMEOUT_MS = 5000
+/**
+ * A hidden tab throttles `requestAnimationFrame`, so the audio-time stop would never fire; this
+ * wall-clock net guarantees the snippet still ends even then.
+ */
+const SNIPPET_SAFETY_MS = (SNIPPET_S + 4) * 1000
+/** Consecutive dead tracks tolerated before giving up, so a broken library cannot loop forever. */
+const MAX_FALLBACKS = 6
+/** The snippet window, as a fraction of the track, leaving at least `MIN_REMAINING_S` after it. */
+const START_FRACTION = 0.15
+const END_FRACTION = 0.7
+const MIN_REMAINING_S = 10
+
+/** Ring geometry, shared so the parent can drive the dash offset from real playback progress. */
+const RING_SIZE = 112
+const RING_STROKE = 4
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2 - 1
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
 type Phase = 'playing' | 'revealed' | 'summary'
 
@@ -35,25 +54,23 @@ function loadHighScores(): HighScores {
   }
 }
 
-/** Snippet window, in seconds deep into the track. */
-const SNIPPET_START_MIN = 15
-const SNIPPET_START_MAX = 60
-
 /**
- * A random point to drop the needle on, so a round never gives the answer away with the opening bars
- * — and a track that comes back around plays a different phrase: somewhere 15–60s in, clamped to the
- * room the track actually has (short previews land proportionally later).
+ * A random point to drop the needle on, so a round never gives the answer away with the opening bars:
+ * somewhere 15%–70% in, clamped to leave at least 10s of track after it (short previews land
+ * proportionally earlier). Returns 0 when the track is too short to seek into meaningfully.
  */
 function snippetStart(duration: number): number {
-  if (!Number.isFinite(duration) || duration <= SNIPPET_S) return 0
-  const latest = duration - SNIPPET_S
-  const low = Math.min(SNIPPET_START_MIN, latest * 0.5)
-  const high = Math.min(SNIPPET_START_MAX, latest)
-  return low + Math.random() * (high - low)
+  if (!Number.isFinite(duration) || duration <= 0) return 0
+  const min = duration * START_FRACTION
+  const max = Math.min(duration * END_FRACTION, duration - MIN_REMAINING_S)
+  // A short preview can push the window past the end; clamp to whatever the track actually has.
+  const floor = Math.max(0, Math.min(min, duration - SNIPPET_S))
+  if (max <= floor) return floor
+  return floor + Math.random() * (max - floor)
 }
 
 /** Resolve once the element knows its duration, or fail fast on error / timeout. */
-function waitForMetadata(el: HTMLAudioElement, timeout = 5000): Promise<boolean> {
+function waitForMetadata(el: HTMLAudioElement, timeout = METADATA_TIMEOUT_MS): Promise<boolean> {
   return new Promise((resolve) => {
     if (el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0) {
       resolve(true)
@@ -115,40 +132,28 @@ function preloadCovers(round: { target: Track; options: Track[] }) {
   }
 }
 
-/** A ring that drains over the snippet length, restarted whenever `token` changes. */
-function CountdownRing({ token, size }: { token: number; size: number }) {
-  const stroke = 4
-  const r = (size - stroke) / 2 - 1
-  const c = 2 * Math.PI * r
-  const ringRef = useRef<SVGCircleElement | null>(null)
-
-  useEffect(() => {
-    const ring = ringRef.current
-    if (!ring || !token) return
-    const animation = ring.animate(
-      [{ strokeDashoffset: 0 }, { strokeDashoffset: c }],
-      { duration: SNIPPET_MS, easing: 'linear', fill: 'forwards' },
-    )
-    return () => animation.cancel()
-  }, [token, c])
-
+/**
+ * Presentational ring around the hidden disc. Its dash offset is written imperatively by the parent
+ * from the audio's real `currentTime`, so it stalls while the track buffers instead of desyncing.
+ */
+function CountdownRing({ circleRef }: { circleRef: RefObject<SVGCircleElement | null> }) {
   return (
     <svg
-      viewBox={`0 0 ${size} ${size}`}
+      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
     >
-      <circle cx="50%" cy="50%" r={r} fill="none" stroke="var(--color-line-strong)" strokeWidth={stroke} />
+      <circle cx="50%" cy="50%" r={RING_RADIUS} fill="none" stroke="var(--color-line-strong)" strokeWidth={RING_STROKE} />
       <circle
-        ref={ringRef}
+        ref={circleRef}
         cx="50%"
         cy="50%"
-        r={r}
+        r={RING_RADIUS}
         fill="none"
         stroke="var(--color-accent)"
-        strokeWidth={stroke}
+        strokeWidth={RING_STROKE}
         strokeLinecap="round"
-        strokeDasharray={c}
+        strokeDasharray={RING_CIRCUMFERENCE}
         strokeDashoffset={0}
       />
     </svg>
@@ -172,10 +177,15 @@ export function GuessGame() {
   // Locked in the moment a guess is made, so a later round change can never re-derive the
   // feedback from the next target (which briefly showed the wrong message in red).
   const [result, setResult] = useState<{ correct: boolean; name: string } | null>(null)
-  const [ringToken, setRingToken] = useState(0)
+  // True when the browser blocked autoplay: the round is armed and waiting for a user tap.
+  const [needsTap, setNeedsTap] = useState(false)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
-  const snippetTimer = useRef(0)
+  const ringRef = useRef<SVGCircleElement | null>(null)
+  const rafRef = useRef(0)
+  const stopTimer = useRef(0)
+  // Removes the per-attempt audio listeners the instant the snippet stops (AbortController handle).
+  const listenersRef = useRef<AbortController | null>(null)
   // Bumped by every `stopSnippet`, so an in-flight snippet can never resume once cancelled.
   const playSeq = useRef(0)
   const wasOpen = useRef(false)
@@ -187,12 +197,18 @@ export function GuessGame() {
   const usedRef = useRef<Set<string>>(new Set())
   // The source currently sitting in the <audio> element, so a primed round is never fetched twice.
   const primedSrc = useRef<string | null>(null)
+  // Where this snippet started, so progress = `currentTime - snippetStart`.
+  const snippetStartRef = useRef(0)
+  // Consecutive unplayable tracks; reset as soon as one loads, so a broken song is skipped silently.
+  const failRef = useRef(0)
   // Refs mirror the latest state so handlers/effects never read stale closures.
   const targetRef = useRef<Track | null>(null)
   const roundRef = useRef(1)
   const streakRef = useRef(0)
   const bestStreakRef = useRef(0)
   const scoreRef = useRef(0)
+  // Always the latest `startRound`, so the audio-error listener can recover without a stale closure.
+  const startRoundRef = useRef<() => void>(() => {})
 
   useEffect(() => { targetRef.current = target }, [target])
   useEffect(() => { roundRef.current = round }, [round])
@@ -200,30 +216,96 @@ export function GuessGame() {
   useEffect(() => { bestStreakRef.current = bestStreak }, [bestStreak])
   useEffect(() => { scoreRef.current = score }, [score])
 
-  // Stop the snippet and, optionally, release the source entirely.
+  // Stop the snippet: pause, rewind, drop its listeners, and (optionally) release the source. This
+  // is the single choke point that guarantees no two snippets ever overlap or leave a frozen ring.
   const stopSnippet = useCallback((release = false) => {
-    // Cancel any in-flight playSnippet: its awaits re-check this token and bail, so a snippet
-    // that was stopped mid-load can never resume and bleed into the next round.
+    // Cancel any in-flight playSnippet: its awaits re-check this token and bail, so a snippet that
+    // was stopped mid-load can never resume and bleed into the next round.
     playSeq.current += 1
+    listenersRef.current?.abort()
+    listenersRef.current = null
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
     const el = audioRef.current
     if (el) {
       el.pause()
+      try { el.currentTime = 0 } catch { /* not seekable yet */ }
       if (release) {
         el.removeAttribute('src')
         primedSrc.current = null
         try { el.load() } catch { /* element may already be torn down */ }
       }
     }
-    if (snippetTimer.current) {
-      window.clearTimeout(snippetTimer.current)
-      snippetTimer.current = 0
+    if (stopTimer.current) {
+      window.clearTimeout(stopTimer.current)
+      stopTimer.current = 0
     }
   }, [])
+
+  const resetRing = useCallback(() => {
+    if (ringRef.current) ringRef.current.style.strokeDashoffset = '0'
+  }, [])
+
+  // Drive the ring from the element's own clock: a buffering track stalls the ring instead of
+  // desyncing it, and the snippet ends at 4s of real audio rather than 4s of wall-clock time.
+  const startRing = useCallback(() => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    const tick = () => {
+      const el = audioRef.current
+      if (!el) return
+      const elapsed = el.currentTime - snippetStartRef.current
+      const progress = Math.max(0, Math.min(1, elapsed / SNIPPET_S))
+      if (ringRef.current) ringRef.current.style.strokeDashoffset = String(progress * RING_CIRCUMFERENCE)
+      if (progress >= 1 || el.ended) {
+        stopSnippet()
+        return
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    }
+    rafRef.current = requestAnimationFrame(tick)
+  }, [stopSnippet])
+
+  // A track with no playable stream/duration: count the miss and deal another round, unless the
+  // library is dead all the way through — then just stop cleanly.
+  const recover = useCallback(() => {
+    failRef.current += 1
+    if (failRef.current > MAX_FALLBACKS) {
+      stopSnippet()
+      return
+    }
+    startRoundRef.current()
+  }, [stopSnippet])
+
+  // Start (or resume) the snippet's audio and, on success, kick off the ring + safety stop.
+  const beginPlayback = useCallback(async (seq: number) => {
+    const el = audioRef.current
+    if (!el) return
+    try {
+      await el.play()
+    } catch (err) {
+      if (seq !== playSeq.current) return
+      // Autoplay policy blocked us: arm the round and let the user start it with a tap.
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        setNeedsTap(true)
+        return
+      }
+      recover()
+      return
+    }
+    if (seq !== playSeq.current) return
+    setNeedsTap(false)
+    startRing()
+    stopTimer.current = window.setTimeout(() => stopSnippet(), SNIPPET_SAFETY_MS)
+  }, [recover, startRing, stopSnippet])
 
   const playSnippet = useCallback(async (track: Track) => {
     const el = audioRef.current
     if (!el) return
     stopSnippet()
+    // A fresh attempt is never waiting on a tap; the flag is re-armed only if `play()` is refused.
+    setNeedsTap(false)
     // Captured after the reset above: if anything stops the snippet again (a guess, a new round,
     // closing the sheet) this token goes stale and the awaits below bail instead of resuming.
     const seq = playSeq.current
@@ -233,23 +315,40 @@ export function GuessGame() {
       primedSrc.current = track.src
       el.src = track.src
       el.load()
+    } else if (el.error) {
+      // The primed source already failed while it sat idle — skip it without a metadata timeout.
+      recover()
+      return
     }
-    // Only await metadata when the element cannot report a duration yet; a primed track is ready,
-    // and that wait is exactly what made remote rounds feel laggy.
+    // Tie these listeners to this attempt; `stopSnippet` aborts them so they never fire for a later
+    // round (which is exactly what used to leak an old track's error into the new one).
+    const controller = new AbortController()
+    listenersRef.current = controller
+    el.addEventListener('error', () => { if (seq === playSeq.current) recover() }, { signal: controller.signal })
+    // Wait for metadata before seeking — setting `currentTime` earlier is ignored and froze the round.
     if (el.readyState < 1) {
-      if (!(await waitForMetadata(el)) || seq !== playSeq.current) return
-    } else if (seq !== playSeq.current) return
+      if (!(await waitForMetadata(el))) {
+        if (seq === playSeq.current) recover()
+        return
+      }
+    }
+    if (seq !== playSeq.current) return
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (track.duration ?? 0)
-    try { el.currentTime = snippetStart(duration) } catch { /* not seekable yet */ }
+    if (!Number.isFinite(duration) || duration <= 0) {
+      recover()
+      return
+    }
+    // A real, seekable track: clear the miss counter and drop the needle on a random phrase.
+    failRef.current = 0
+    snippetStartRef.current = snippetStart(duration)
+    resetRing()
+    try { el.currentTime = snippetStartRef.current } catch { /* not seekable yet */ }
     if (seq !== playSeq.current) return
-    setRingToken((n) => n + 1)
-    try { await el.play() } catch { /* autoplay policy or decode error */ }
-    // Arm the auto-stop only while this snippet is still the live one.
-    if (seq !== playSeq.current) return
-    snippetTimer.current = window.setTimeout(() => stopSnippet(), SNIPPET_MS)
-  }, [stopSnippet])
+    await beginPlayback(seq)
+  }, [beginPlayback, recover, resetRing, stopSnippet])
 
   const startRound = useCallback((pending?: { target: Track; options: Track[] }) => {
+    if (!open) return
     const tracks = useLibrary.getState().tracks
     if (tracks.length < 4) return
     // A round dealt during the previous reveal pause is reused as-is; otherwise deal a fresh one,
@@ -264,7 +363,9 @@ export function GuessGame() {
     // swap the copy to the "wrong" branch mid-fade, which is exactly the red flash we are fixing.
     setPhase('playing')
     void playSnippet(next.target)
-  }, [playSnippet])
+  }, [open, playSnippet])
+
+  useEffect(() => { startRoundRef.current = startRound }, [startRound])
 
   const startSession = useCallback(() => {
     setRound(1)
@@ -275,6 +376,7 @@ export function GuessGame() {
     setResult(null)
     pendingRef.current = null
     usedRef.current = new Set()
+    failRef.current = 0
     startRound()
   }, [startRound])
 
@@ -292,7 +394,8 @@ export function GuessGame() {
     })
   }, [])
 
-  // Open: pause any playback and deal a fresh session. Close: release the snippet audio.
+  // Open: pause the main player (so two streams never fight) and deal a fresh session.
+  // Close: release the snippet audio entirely.
   useEffect(() => {
     if (open && !wasOpen.current) {
       usePlayer.getState().pause()
@@ -467,12 +570,24 @@ export function GuessGame() {
               </span>
             </div>
 
-            {/* Snippet: countdown ring wrapping a hidden cover disc */}
+            {/* Snippet: progress ring wrapping a hidden cover disc */}
             <div className="relative mx-auto mb-3 grid h-28 w-28 place-items-center">
-              <CountdownRing token={ringToken} size={112} />
+              <CountdownRing circleRef={ringRef} />
               <div className="hairline grid h-24 w-24 place-items-center rounded-full bg-raised-2 text-dim">
                 <GamepadIcon size={36} />
               </div>
+              {needsTap && (
+                <button
+                  type="button"
+                  onClick={() => void beginPlayback(playSeq.current)}
+                  className="absolute inset-0 grid place-items-center rounded-full bg-base/75 backdrop-blur-sm transition-colors hover:text-accent"
+                >
+                  <span className="flex flex-col items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-accent">
+                    <PlayIcon size={22} />
+                    {t('game.tapToPlay')}
+                  </span>
+                </button>
+              )}
             </div>
 
             <button
