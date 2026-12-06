@@ -1,11 +1,27 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { BackIcon, ArrowUpRightIcon, CheckIcon, PlusIcon, StatsIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
+import { ChevronRightIcon, CloseIcon } from '@/components/icons'
+import {
+  BackIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  GlobeIcon,
+  MoonIcon,
+  PaletteIcon,
+  PlusIcon,
+  StatsIcon,
+  TelegramIcon,
+  TrashIcon,
+} from '@/components/icons-extra'
+import { IconButton } from '@/components/ui/IconButton'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
-import { ACCENTS, THEMES, useSettings, type Language, type ThemeKey } from '@/store/settings'
+import { ACCENTS, THEMES, useSettings, type ThemeKey } from '@/store/settings'
 
 const APP_VERSION = 'naksosnw - Music v1.0'
+
+/** Which setting the pop-up picker sheet is currently editing. */
+type PickerKind = 'language' | 'theme' | 'accent'
 
 /** Best-effort cleanup of temporary browser storage: runtime caches + per-session state. */
 async function cleanCache(): Promise<number> {
@@ -23,96 +39,140 @@ async function cleanCache(): Promise<number> {
   return cleared
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** A quiet section strip inside the shared settings list — macOS "group header" style. */
+function GroupHeader({ title }: { title: string }) {
   return (
-    <section className="space-y-3">
-      <h3 className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{title}</h3>
-      <div className="hairline divide-y divide-line rounded-md bg-raised">{children}</div>
-    </section>
-  )
-}
-
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0">
-        <p className="text-sm text-fg">{label}</p>
-        {hint && <p className="mt-0.5 text-xs text-dim">{hint}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
+    <div className="bg-base/40 px-4 py-1.5">
+      <h3 className="font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{title}</h3>
     </div>
   )
 }
 
-function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T
-  options: { label: string; value: T }[]
-  onChange: (value: T) => void
-}) {
+/** Leading accent-tinted icon shared by the navigational rows. */
+function Chip({ children }: { children: ReactNode }) {
   return (
-    <div className="flex w-full items-center gap-1 rounded-full border border-line bg-base p-1 sm:w-auto">
-      {options.map((option) => {
-        const active = option.value === value
-        return (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(option.value)}
-            className={`flex-1 whitespace-nowrap rounded-full px-2 py-1 text-center text-[11px] transition-all duration-200 ease-out sm:flex-none sm:px-3 sm:text-xs ${
-              active
-                ? 'bg-raised-2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-fg/10'
-                : 'text-dim hover:text-fg'
-            }`}
-          >
-            {option.label}
-          </button>
-        )
-      })}
-    </div>
+    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent/15 text-accent transition-colors group-hover:bg-accent/25">
+      {children}
+    </span>
   )
 }
 
-/** Rainbow swatch at the end of the palette: opens the native picker and promotes any hex to the accent. */
-function AccentPicker() {
-  const t = useT()
-  const accent = useSettings((s) => s.accent)
-  const setAccent = useSettings((s) => s.setAccent)
-  const custom = !ACCENTS.some((option) => option.value === accent)
-  const label = t('settings.accentCustom')
-
-  return (
-    <label
-      title={label}
-      className={`relative grid h-7 w-7 cursor-pointer place-items-center rounded-full ring-offset-2 ring-offset-raised transition-shadow has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
-        custom ? 'ring-2 ring-fg' : 'ring-1 ring-fg/15 hover:ring-fg/40'
-      }`}
-      style={custom ? { background: accent } : undefined}
-    >
-      {!custom && (
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 rounded-full"
-          style={{ backgroundImage: 'conic-gradient(from 140deg, #ff5f6d, #ffc371, #7ef29d, #4facfe, #c471ed, #ff5f6d)' }}
-        />
-      )}
-      {custom ? (
-        <CheckIcon size={14} className="pointer-events-none relative text-black/70" />
-      ) : (
-        <PlusIcon size={13} className="pointer-events-none relative text-black/70" />
-      )}
-      <input
-        type="color"
-        value={accent.toLowerCase()}
-        aria-label={label}
-        onChange={(event) => setAccent(event.target.value.toUpperCase())}
-        className="absolute inset-0 h-full w-full cursor-pointer rounded-full opacity-0"
+/**
+ * Compact navigation row: icon chip, label, the current selection and a chevron. Renders a router
+ * link when `to` is given, otherwise a button that opens the matching picker via `onClick`.
+ */
+function NavRow({ icon, label, value, to, onClick }: { icon: ReactNode; label: string; value?: ReactNode; to?: string; onClick?: () => void }) {
+  const className = 'group flex w-full items-center gap-3 px-4 py-3 text-left text-fg transition-colors hover:bg-raised-2'
+  const content = (
+    <>
+      <Chip>{icon}</Chip>
+      <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
+      {value && <span className="flex min-w-0 items-center gap-1.5 text-sm text-dim">{value}</span>}
+      <ChevronRightIcon
+        size={16}
+        className="shrink-0 text-dim/70 transition-transform duration-150 group-hover:translate-x-0.5"
       />
-    </label>
+    </>
+  )
+  if (to) {
+    return (
+      <Link to={to} className={className}>
+        {content}
+      </Link>
+    )
+  }
+  return (
+    <button type="button" onClick={onClick} aria-haspopup="dialog" className={className}>
+      {content}
+    </button>
+  )
+}
+
+/**
+ * Single-line row whose control sits inline on the right (a slider, a value or an action icon).
+ * Renders a button when `onClick` is set, so the whole row stays a comfortable tap target.
+ */
+function ControlRow({ label, onClick, disabled, children }: { label: string; onClick?: () => void; disabled?: boolean; children: ReactNode }) {
+  const content = (
+    <>
+      <span className="min-w-0 flex-1 truncate text-sm text-fg">{label}</span>
+      <span className="flex shrink-0 items-center gap-2 text-dim">{children}</span>
+    </>
+  )
+  const base = 'group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors'
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} disabled={disabled} className={`${base} hover:bg-raised-2 disabled:opacity-50`}>
+        {content}
+      </button>
+    )
+  }
+  return <div className={base}>{content}</div>
+}
+
+/** A round colour chip, used to preview an accent inside the picker and the row. */
+function Swatch({ color, size = 16 }: { color: string; size?: number }) {
+  return (
+    <span
+      className="shrink-0 rounded-full ring-1 ring-inset ring-black/25"
+      style={{ width: size, height: size, background: color }}
+    />
+  )
+}
+
+/** One selectable option inside a picker sheet: optional leading swatch, label and a trailing check. */
+function OptionRow({ label, active, leading, onClick }: { label: string; active: boolean; leading?: ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition-colors ${
+        active ? 'bg-accent/10 font-medium text-accent' : 'text-fg hover:bg-raised-2'
+      }`}
+    >
+      {leading}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {active && <CheckIcon size={16} className="shrink-0 text-accent" />}
+    </button>
+  )
+}
+
+/**
+ * Bottom picker sheet: rises from the bottom edge with a dimmed backdrop, mirroring the queue sheet.
+ * A single-line title header keeps it ultra-compact; it closes on select or Escape.
+ */
+function PickerSheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+  const t = useT()
+  return (
+    <div className={`fixed inset-0 z-[90] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+      <div
+        className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
+          open ? 'opacity-100' : 'opacity-0'
+        }`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[80dvh] w-full max-w-lg flex-col rounded-t-xl border-t border-line bg-raised shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+          open ? 'translate-y-0' : 'translate-y-full'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <h2 className="min-w-0 truncate text-sm font-semibold text-fg">{title}</h2>
+          <IconButton label={t('action.close')} size="sm" onClick={onClose}>
+            <CloseIcon size={18} />
+          </IconButton>
+        </div>
+        <div role="listbox" aria-label={title} className="min-h-0 flex-1 overflow-y-auto py-1">
+          {children}
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -128,14 +188,33 @@ export function SettingsView() {
   const setLanguage = useSettings((s) => s.setLanguage)
 
   const hasTrack = usePlayer((s) => s.current !== null)
+  const [picker, setPicker] = useState<PickerKind | null>(null)
   const [cleaning, setCleaning] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+
+  // The current selection shown on the right of each navigation row.
+  const languageLabel = (LANGUAGES.find((item) => item.value === language) ?? LANGUAGES[0]).label
+  const accentOption = ACCENTS.find((item) => item.value.toUpperCase() === accent.toUpperCase())
+  const isCustomAccent = !accentOption
+  const accentLabel = accentOption ? t(accentOption.labelKey) : t('settings.accentCustom')
+
+  const closePicker = () => setPicker(null)
 
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(null), 3500)
     return () => window.clearTimeout(timer)
   }, [toast])
+
+  // Escape closes the open picker sheet, matching the backdrop tap.
+  useEffect(() => {
+    if (!picker) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPicker(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [picker])
 
   const onCleanCache = async () => {
     if (cleaning) return
@@ -155,124 +234,175 @@ export function SettingsView() {
     : 'bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
 
   return (
-    <section className="space-y-8 pb-4 pt-5">
+    <section className="space-y-4 pb-6 pt-4">
       <div className="flex items-center gap-3">
         <Link to="/" aria-label={t('settings.back')} className="text-dim transition-colors hover:text-fg">
           <BackIcon size={18} />
         </Link>
-        <h2 className="text-2xl font-semibold text-fg">{t('settings.title')}</h2>
+        <h2 className="text-xl font-semibold text-fg">{t('settings.title')}</h2>
       </div>
 
-      <Section title={t('settings.language')}>
-        <Row label={t('settings.language')} hint={t('settings.languageHint')}>
-          <Segmented<Language> value={language} onChange={setLanguage} options={LANGUAGES} />
-        </Row>
-      </Section>
+      {/* One list, many rows: group strips and hairline dividers replace per-setting cards. */}
+      <div className="hairline divide-y divide-line overflow-hidden rounded-lg bg-raised text-fg">
+        <GroupHeader title={t('settings.language')} />
+        <NavRow
+          icon={<GlobeIcon size={15} />}
+          label={t('settings.language')}
+          value={<span className="min-w-0 truncate">{languageLabel}</span>}
+          onClick={() => setPicker('language')}
+        />
 
-      <Section title={t('settings.appearance')}>
-        <Row label={t('settings.theme')} hint={t('settings.themeHint')}>
-          <Segmented<ThemeKey>
-            value={theme}
-            onChange={setTheme}
-            options={(Object.keys(THEMES) as ThemeKey[]).map((key) => ({ label: THEMES[key].label, value: key }))}
+        <GroupHeader title={t('settings.appearance')} />
+        <NavRow
+          icon={<MoonIcon size={15} />}
+          label={t('settings.theme')}
+          value={<span className="min-w-0 truncate">{THEMES[theme].label}</span>}
+          onClick={() => setPicker('theme')}
+        />
+        <NavRow
+          icon={<PaletteIcon size={15} />}
+          label={t('settings.accent')}
+          value={
+            <>
+              <Swatch color={accent} />
+              <span className="min-w-0 truncate">{accentLabel}</span>
+            </>
+          }
+          onClick={() => setPicker('accent')}
+        />
+
+        <GroupHeader title={t('settings.playback')} />
+        <ControlRow label={t('settings.crossfade')}>
+          <input
+            type="range"
+            min={0}
+            max={12}
+            step={1}
+            value={crossfade}
+            aria-label={t('settings.crossfadeAria')}
+            onChange={(e) => setCrossfade(Number(e.target.value))}
+            className="w-28 accent-[var(--color-accent)] sm:w-32"
           />
-        </Row>
-        <Row label={t('settings.accent')} hint={t('settings.accentHint')}>
-          <div className="flex items-center gap-2">
-            {ACCENTS.map((option) => {
-              const active = option.value === accent
-              const label = t(option.labelKey)
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={active}
-                  onClick={() => setAccent(option.value)}
-                  style={{ background: option.value }}
-                  className={`grid h-7 w-7 place-items-center rounded-full ring-offset-2 ring-offset-raised transition-shadow ${
-                    active ? 'ring-2 ring-fg' : 'ring-1 ring-fg/15 hover:ring-fg/40'
-                  }`}
-                >
-                  {active && <CheckIcon size={14} className="text-black/70" />}
-                </button>
-              )
-            })}
-            <AccentPicker />
-          </div>
-        </Row>
-      </Section>
+          <span className="tnum w-8 text-right text-xs">{crossfade === 0 ? t('common.off') : `${crossfade}s`}</span>
+        </ControlRow>
 
-      <Section title={t('settings.playback')}>
-        <Row label={t('settings.crossfade')} hint={t('settings.crossfadeHint')}>
-          <div className="flex items-center gap-3">
+        <GroupHeader title={t('settings.data')} />
+        <NavRow icon={<StatsIcon size={15} />} label={t('stats.title')} to="/stats" />
+        <ControlRow label={t('settings.cleanCache')} onClick={onCleanCache} disabled={cleaning}>
+          {cleaning ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent motion-reduce:animate-none" />
+          ) : (
+            <TrashIcon size={15} />
+          )}
+        </ControlRow>
+
+        <GroupHeader title={t('settings.about')} />
+        <ControlRow label={APP_VERSION}>
+          <span className="font-mono text-[11px] uppercase tracking-[0.18em]">{THEMES[theme].label}</span>
+        </ControlRow>
+        {/* Contact row: same list, Telegram-branded hover like the other actions. */}
+        <a
+          href="https://t.me/naksosnw"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="group flex items-center gap-3 px-4 py-3 text-sm text-fg transition-colors hover:bg-raised-2"
+        >
+          <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
+          <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
+          <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
+        </a>
+      </div>
+
+      {/* Language picker */}
+      <PickerSheet
+        open={picker === 'language'}
+        title={t('settings.language')}
+        onClose={closePicker}
+      >
+        {LANGUAGES.map((option) => (
+          <OptionRow
+            key={option.value}
+            label={option.label}
+            active={option.value === language}
+            onClick={() => {
+              setLanguage(option.value)
+              closePicker()
+            }}
+          />
+        ))}
+      </PickerSheet>
+
+      {/* Theme picker */}
+      <PickerSheet
+        open={picker === 'theme'}
+        title={t('settings.theme')}
+        onClose={closePicker}
+      >
+        {(Object.keys(THEMES) as ThemeKey[]).map((key) => (
+          <OptionRow
+            key={key}
+            label={THEMES[key].label}
+            active={key === theme}
+            onClick={() => {
+              setTheme(key)
+              closePicker()
+            }}
+          />
+        ))}
+      </PickerSheet>
+
+      {/* Accent picker: five presets plus a custom swatch backed by the native colour input. */}
+      <PickerSheet
+        open={picker === 'accent'}
+        title={t('settings.accent')}
+        onClose={closePicker}
+      >
+        {ACCENTS.map((option) => (
+          <OptionRow
+            key={option.value}
+            label={t(option.labelKey)}
+            active={option.value.toUpperCase() === accent.toUpperCase()}
+            leading={<Swatch color={option.value} size={20} />}
+            onClick={() => {
+              setAccent(option.value)
+              closePicker()
+            }}
+          />
+        ))}
+        <label
+          role="option"
+          aria-selected={isCustomAccent}
+          className={`flex cursor-pointer items-center gap-3 px-4 py-3 text-sm transition-colors ${
+            isCustomAccent ? 'bg-accent/10 font-medium text-accent' : 'text-fg hover:bg-raised-2'
+          }`}
+        >
+          <span
+            className="relative grid h-5 w-5 shrink-0 place-items-center rounded-full ring-1 ring-inset ring-black/25"
+            style={isCustomAccent ? { background: accent } : undefined}
+          >
+            {!isCustomAccent && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full"
+                style={{ backgroundImage: 'conic-gradient(from 140deg, #ff5f6d, #ffc371, #7ef29d, #4facfe, #c471ed, #ff5f6d)' }}
+              />
+            )}
+            <PlusIcon size={11} className="relative text-black/70" />
             <input
-              type="range"
-              min={0}
-              max={12}
-              step={1}
-              value={crossfade}
-              aria-label={t('settings.crossfadeAria')}
-              onChange={(e) => setCrossfade(Number(e.target.value))}
-              className="w-36 accent-[var(--color-accent)]"
+              type="color"
+              value={accent.toLowerCase()}
+              aria-label={t('settings.accentCustom')}
+              onChange={(e) => {
+                setAccent(e.target.value.toUpperCase())
+                closePicker()
+              }}
+              className="absolute inset-0 h-full w-full cursor-pointer rounded-full opacity-0"
             />
-            <span className="tnum w-8 text-right text-xs text-dim">
-              {crossfade === 0 ? t('common.off') : `${crossfade}s`}
-            </span>
-          </div>
-        </Row>
-      </Section>
-
-      <Section title={t('stats.title')}>
-        <Row label={t('stats.open')} hint={t('stats.hint')}>
-          <Link
-            to="/stats"
-            className="hairline inline-flex h-9 items-center gap-2 rounded-sm px-3 text-xs text-fg transition-colors hover:bg-raised-2"
-          >
-            <StatsIcon size={14} />
-            {t('stats.open')}
-          </Link>
-        </Row>
-      </Section>
-
-      <Section title={t('settings.data')}>
-        <Row label={t('settings.cleanCache')} hint={t('settings.cleanCacheHint')}>
-          <button
-            type="button"
-            onClick={onCleanCache}
-            disabled={cleaning}
-            className="hairline inline-flex h-9 items-center gap-2 rounded-sm px-3 text-xs text-fg transition-colors hover:bg-raised-2 disabled:opacity-40"
-          >
-            <TrashIcon size={14} />
-            {cleaning ? t('action.cleaning') : t('settings.cleanCache')}
-          </button>
-        </Row>
-      </Section>
-
-      <Section title={t('settings.about')}>
-        <div className="p-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <p className="text-sm text-fg">{APP_VERSION}</p>
-              <p className="mt-0.5 text-xs text-dim">{t('settings.aboutHint')}</p>
-            </div>
-            <span className="shrink-0 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">Obsidian</span>
-          </div>
-
-          {/* Contact action: same box as the "clear cache" button, with a Telegram-branded hover. */}
-          <a
-            href="https://t.me/naksosnw"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="hairline group mt-4 inline-flex h-9 items-center gap-2 rounded-sm px-3 text-xs text-fg transition-colors hover:border-[#2AABEE] hover:bg-raised-2 active:bg-raised-2"
-          >
-            <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-[#2AABEE]" />
-            {t('settings.telegram')}
-            <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-[#2AABEE]" />
-          </a>
-        </div>
-      </Section>
+          </span>
+          <span className="min-w-0 flex-1 truncate">{t('settings.accentCustom')}</span>
+          {isCustomAccent && <CheckIcon size={16} className="shrink-0 text-accent" />}
+        </label>
+      </PickerSheet>
 
       {toast && (
         <div

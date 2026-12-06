@@ -28,7 +28,7 @@ const BARS = [0.35, 0.6, 0.9, 0.5, 0.8, 0.4, 0.7, 1, 0.55, 0.85, 0.45, 0.75, 0.3
 
 /** One iOS-style grouped list of action rows, separated by theme-aware hairlines. */
 function MenuGroup({ children }: { children: ReactNode }) {
-  return <div className="hairline divide-y divide-line overflow-hidden rounded-md bg-base/40">{children}</div>
+  return <div className="hairline divide-y divide-line overflow-hidden rounded-md bg-base/40 text-fg">{children}</div>
 }
 
 /** A single tappable menu row: leading icon chip, label, optional value and a right chevron. */
@@ -54,7 +54,7 @@ function StatCard({ icon, label, value, onClick }: { icon: ReactNode; label: str
     <button
       type="button"
       onClick={onClick}
-      className="group flex flex-col items-center rounded-md border border-line bg-base/50 p-2.5 text-center transition-all duration-150 hover:border-accent/40 hover:bg-raised-2 active:scale-[0.97] sm:p-4"
+      className="group flex flex-col items-center rounded-md border border-line bg-base/50 p-2.5 text-center text-fg transition-all duration-150 hover:border-accent/40 hover:bg-raised-2 active:scale-[0.97] sm:p-4"
     >
       <span className="grid h-8 w-8 place-items-center rounded-full bg-accent/15 text-accent transition-colors group-hover:bg-accent/25">
         {icon}
@@ -195,14 +195,14 @@ export function ProfileSheet() {
           role="dialog"
           aria-modal="true"
           aria-label={t('auth.account')}
-          className={`glass pointer-events-auto relative flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-lg shadow-2xl transition-all duration-300 ease-out motion-reduce:transition-none ${
+          className={`glass pointer-events-auto relative flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-lg text-fg shadow-2xl transition-all duration-300 ease-out motion-reduce:transition-none ${
             open ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
           }`}
         >
           {/* Shared avatar file picker, triggered by the camera badges. */}
           <input ref={fileRef} type="file" accept="image/*" onChange={onAvatarFile} className="hidden" />
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto text-fg">
             {view === 'main' ? (
               <>
                 {/* Cover banner: accent gradient, soft glows, a drifting wave and a fade into the card. */}

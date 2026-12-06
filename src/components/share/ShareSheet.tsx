@@ -75,7 +75,7 @@ export function ShareSheet({ track, onClose }: { track: Track; onClose: () => vo
         onClick={onClose}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
       />
-      <div className="relative max-h-[92dvh] w-full max-w-sm animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
+      <div className="relative max-h-[92dvh] w-full max-w-sm animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] text-fg motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
         <div className="flex items-center justify-between">
           <h2 className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('share.title')}</h2>
           <button

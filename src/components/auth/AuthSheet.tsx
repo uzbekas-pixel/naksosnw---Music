@@ -115,7 +115,7 @@ export function AuthSheet() {
           role="dialog"
           aria-modal="true"
           aria-label={t('auth.title')}
-          className={`glass pointer-events-auto relative w-full max-w-sm overflow-hidden rounded-md p-6 shadow-2xl transition-all duration-300 ease-out motion-reduce:transition-none ${
+          className={`glass pointer-events-auto relative max-h-[90vh] w-full max-w-sm overflow-y-auto overflow-x-hidden rounded-md p-6 text-fg shadow-2xl transition-all duration-300 ease-out motion-reduce:transition-none ${
             open ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
           }`}
         >
@@ -139,7 +139,7 @@ export function AuthSheet() {
             {!available ? (
               <p className="mt-5 text-sm leading-relaxed text-dim">{t('auth.localOnly')}</p>
             ) : (
-              <div className="mt-5 space-y-4">
+              <div className="mt-4 space-y-3">
                 <p className="text-xs leading-relaxed text-dim">{t('auth.subtitle')}</p>
 
                 <div className="flex items-center gap-1 rounded-full border border-line bg-base/60 p-1">
@@ -151,7 +151,7 @@ export function AuthSheet() {
                   </button>
                 </div>
 
-                <form className="space-y-3" onSubmit={submit}>
+                <form className="space-y-2.5" onSubmit={submit}>
                   <label className="block">
                     <span className={LABEL}>{t('auth.email')}</span>
                     <input

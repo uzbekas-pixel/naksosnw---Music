@@ -79,9 +79,9 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
         </button>
       </div>
 
-      <p className="mt-4 text-xs leading-relaxed text-dim">{t('auth.subtitle')}</p>
+      <p className="mt-3 text-xs leading-relaxed text-dim">{t('auth.subtitle')}</p>
 
-      <form className="mt-4 space-y-3" onSubmit={submit}>
+      <form className="mt-3 space-y-2.5" onSubmit={submit}>
         <label className="block">
           <span className={LABEL}>{t('auth.email')}</span>
           <input
@@ -132,7 +132,7 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
         </button>
       </form>
 
-      <div className="my-4 flex items-center gap-3 text-[10px] uppercase tracking-[0.18em] text-dim">
+      <div className="my-3 flex items-center gap-3 text-[10px] uppercase tracking-[0.18em] text-dim">
         <span className="h-px flex-1 bg-line" />
         {t('auth.or')}
         <span className="h-px flex-1 bg-line" />
@@ -152,7 +152,7 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
       <button
         type="button"
         onClick={() => useAuth.getState().continueAsGuest()}
-        className="mt-4 w-full text-center text-xs text-dim underline-offset-4 transition-colors hover:text-fg hover:underline"
+        className="mt-3 w-full text-center text-xs text-dim underline-offset-4 transition-colors hover:text-fg hover:underline"
       >
         {t('auth.continueLocally')}
       </button>
@@ -255,7 +255,7 @@ export function AuthGate() {
   const [mode, setMode] = useState<Mode>('in')
 
   return (
-    <div className="fixed inset-0 z-[70] overflow-y-auto bg-base">
+    <div className="fixed inset-0 z-[70] overflow-y-auto bg-base text-fg">
       {/* Pre-auth language switcher: flip the whole UI language before signing in. */}
       <div className="fixed right-4 top-4 z-30 sm:right-6 sm:top-6">
         <LanguagePicker />
@@ -275,8 +275,8 @@ export function AuthGate() {
         </div>
 
         {/* Mobile: single-column card with a clean cross-fading form. */}
-        <div className="glass relative w-full max-w-sm overflow-hidden rounded-lg p-6 shadow-2xl md:hidden">
-          <div key={mode} className="animate-fade">
+        <div className="glass relative w-full max-w-sm overflow-hidden rounded-lg shadow-2xl md:hidden">
+          <div key={mode} className="animate-fade max-h-[90vh] overflow-y-auto p-6">
             <AuthForm mode={mode} onMode={setMode} />
           </div>
         </div>
@@ -288,7 +288,7 @@ export function AuthGate() {
               mode === 'in' ? 'translate-x-0' : '-translate-x-full'
             }`}
           >
-            <div key={mode} className="w-full max-w-sm animate-fade">
+            <div key={mode} className="max-h-[90vh] w-full max-w-sm animate-fade overflow-y-auto py-2">
               <AuthForm mode={mode} onMode={setMode} />
             </div>
           </div>

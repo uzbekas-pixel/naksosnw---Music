@@ -36,14 +36,6 @@ const TOUR: TourStep[] = [
     arrow: 'absolute -bottom-1 right-4 h-2 w-2 rotate-45 border-b border-r border-white/15 bg-raised',
     fallback: { corner: 'bottom-right', size: 56 },
   },
-  {
-    target: 'profile',
-    title: 'onboarding.profileTitle',
-    body: 'onboarding.profileBody',
-    panel: 'top-full mt-3',
-    arrow: 'absolute -top-1 right-4 h-2 w-2 rotate-45 border-l border-t border-white/15 bg-raised',
-    fallback: { corner: 'top-right', size: 32 },
-  },
 ]
 
 /** Offered on first launch, in the order they are shown. */

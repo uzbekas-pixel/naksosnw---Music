@@ -69,7 +69,7 @@ export function KeyboardShortcuts() {
         }`}
       />
       <div
-        className={`relative flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-md border border-line bg-raised shadow-2xl transition-all duration-200 motion-reduce:transition-none ${
+        className={`relative flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-md border border-line bg-raised text-fg shadow-2xl transition-all duration-200 motion-reduce:transition-none ${
           open ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
         }`}
       >

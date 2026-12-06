@@ -37,6 +37,12 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,json}'],
         navigateFallback: '/index.html',
+        // Cache-busting: a new build's worker activates without waiting for every tab to close,
+        // seizes control of open clients, and drops the previous precache — so a redeploy replaces
+        // the stale CSS/JS immediately instead of lingering until a manual DevTools "Clear site data".
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         // Audio is intentionally NOT precached (large + Range requests).
         // Offline audio gets its own strategy in a later step.
         // app-icon.png is the large master kept only for re-exports; the sized variants ship instead.
