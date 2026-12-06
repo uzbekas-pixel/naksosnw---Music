@@ -69,6 +69,19 @@ function writeGuest(value: boolean) {
   }
 }
 
+/**
+ * The Google OAuth redirect returns the session in the URL hash (`#access_token=…`). Supabase's
+ * `detectSessionInUrl` reads it, but the hash would otherwise linger in the address bar (and be
+ * re-parsed on every reload, or leaked if the URL is shared). Once the session is in hand we strip
+ * it, preserving the path and any query string. Only auth-callback hashes are touched, so ordinary
+ * in-app anchors are left alone.
+ */
+function clearOAuthHash() {
+  const { hash, pathname, search } = window.location
+  if (!/(^#|&)(access_token|refresh_token|provider_token|error|error_description)=/.test(hash)) return
+  window.history.replaceState(null, '', pathname + search)
+}
+
 /** Profile fields derived from the account for the profile view and the name prompt. */
 interface ProfileFields {
   /** Display name: `custom_display_name` → localStorage → Google `full_name` / `name`, else null. */
@@ -153,8 +166,12 @@ export const useAuth = create<AuthState>((set, get) => ({
     if (started || !supabase) return
     started = true
     // A resolved session always wins over a remembered "continue locally" choice: signing in (or
-    // arriving with a session) dismisses guest mode so cloud sync re-enables automatically.
+    // arriving with the Google redirect) dismisses guest mode so cloud sync re-enables automatically.
     const applySession = (user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null) => {
+      // Supabase has consumed the OAuth `#access_token=…` hash by the time this runs, so strip it
+      // from the address bar. Flipping `ready` here dismisses the splash straight to the player
+      // (signed in) or the gate (signed out) — never a flash of the wrong screen.
+      clearOAuthHash()
       if (user) writeGuest(false)
       set({
         userId: user?.id ?? null,
@@ -164,7 +181,13 @@ export const useAuth = create<AuthState>((set, get) => ({
         ready: true,
       })
     }
-    void supabase.auth.getSession().then(({ data }) => applySession(data.session?.user ?? null))
+    // `getSession` resolves the persisted session and awaits the URL-hash parse, so `ready` only
+    // flips once the OAuth redirect is fully handled. The catch keeps a transient failure from
+    // leaving the splash stuck on screen forever.
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => applySession(data.session?.user ?? null))
+      .catch(() => applySession(null))
     supabase.auth.onAuthStateChange((_event, session) => applySession(session?.user ?? null))
   },
 
