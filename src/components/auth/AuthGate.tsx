@@ -133,6 +133,15 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
         <GoogleGlyph size={18} />
         {t('auth.google')}
       </button>
+
+      {/* Escape hatch: use the app locally with no account (remembered across reloads). */}
+      <button
+        type="button"
+        onClick={() => useAuth.getState().continueAsGuest()}
+        className="mt-4 w-full text-center text-xs text-dim underline-offset-4 transition-colors hover:text-fg hover:underline"
+      >
+        {t('auth.continueLocally')}
+      </button>
     </div>
   )
 }

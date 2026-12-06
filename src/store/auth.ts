@@ -47,6 +47,28 @@ function writeLocalAvatar(userId: string, avatar: string) {
   }
 }
 
+/** LocalStorage key recording that the user chose to continue without an account. */
+const GUEST_KEY = 'guest_mode'
+
+/** Read the persisted "continue locally" choice (storage errors / private mode → not a guest). */
+function readGuest(): boolean {
+  try {
+    return localStorage.getItem(GUEST_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Persist the "continue locally" choice so the gate stays dismissed across reloads. */
+function writeGuest(value: boolean) {
+  try {
+    if (value) localStorage.setItem(GUEST_KEY, '1')
+    else localStorage.removeItem(GUEST_KEY)
+  } catch {
+    // Storage can be unavailable (private mode); guest mode simply won't survive a reload.
+  }
+}
+
 /** Profile fields derived from the account for the profile view and the name prompt. */
 interface ProfileFields {
   /** Display name: `custom_display_name` → localStorage → Google `full_name` / `name`, else null. */
@@ -70,12 +92,16 @@ interface AuthState extends ProfileFields {
   ready: boolean
   userId: string | null
   email: string | null
+  /** True when the user chose to continue without an account, so the sign-in gate stays dismissed. */
+  guest: boolean
   /** An in-flight sign-in / sign-up / OAuth / sign-out / profile update request. */
   busy: boolean
   error: string | null
   /** A transient success note (e.g. "confirm your email"), cleared on the next action. */
   message: string | null
   init: () => void
+  /** Dismiss the sign-in gate and use the app locally, remembering the choice across reloads. */
+  continueAsGuest: () => void
   signIn: (email: string, password: string) => Promise<void>
   signUp: (email: string, password: string) => Promise<void>
   signInWithGoogle: () => Promise<void>
@@ -113,6 +139,7 @@ export const useAuth = create<AuthState>((set, get) => ({
   ready: !isCloudEnabled,
   userId: null,
   email: null,
+  guest: readGuest(),
   name: null,
   avatarUrl: null,
   bio: null,
@@ -125,24 +152,26 @@ export const useAuth = create<AuthState>((set, get) => ({
   init: () => {
     if (started || !supabase) return
     started = true
-    void supabase.auth.getSession().then(({ data }) => {
-      const user = data.session?.user
+    // A resolved session always wins over a remembered "continue locally" choice: signing in (or
+    // arriving with a session) dismisses guest mode so cloud sync re-enables automatically.
+    const applySession = (user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null) => {
+      if (user) writeGuest(false)
       set({
         userId: user?.id ?? null,
         email: user?.email ?? null,
         ...readProfile(user?.id ?? null, user?.user_metadata),
+        guest: user ? false : get().guest,
         ready: true,
       })
-    })
-    supabase.auth.onAuthStateChange((_event, session) => {
-      const user = session?.user
-      set({
-        userId: user?.id ?? null,
-        email: user?.email ?? null,
-        ...readProfile(user?.id ?? null, user?.user_metadata),
-        ready: true,
-      })
-    })
+    }
+    void supabase.auth.getSession().then(({ data }) => applySession(data.session?.user ?? null))
+    supabase.auth.onAuthStateChange((_event, session) => applySession(session?.user ?? null))
+  },
+
+  /** Continue without an account: remember the choice so the gate never reappears on reload. */
+  continueAsGuest: () => {
+    writeGuest(true)
+    set({ guest: true })
   },
 
   signIn: async (email, password) => {

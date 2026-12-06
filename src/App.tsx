@@ -21,12 +21,14 @@ export default function App() {
   const available = useAuth((s) => s.available)
   const ready = useAuth((s) => s.ready)
   const userId = useAuth((s) => s.userId)
+  const guest = useAuth((s) => s.guest)
   const needsName = useAuth((s) => s.needsName)
 
   // Until the initial session lookup resolves, hold the branded splash so neither the sign-in gate
   // nor the player flashes for the wrong audience. Once resolved, a configured cloud with no
-  // session locks the app behind the gate; local-only mode (no Supabase) never gates.
-  const gated = available && !userId
+  // session and no explicit "continue locally" choice locks the app behind the gate; local-only
+  // mode (no Supabase) and guest mode both skip the gate.
+  const gated = available && !userId && !guest
 
   return (
     <>
