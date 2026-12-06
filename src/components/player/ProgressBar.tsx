@@ -5,7 +5,7 @@ import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 
-export function ProgressBar({ showTimes = true }: { showTimes?: boolean }) {
+export function ProgressBar({ showTimes = true, compact = false }: { showTimes?: boolean; compact?: boolean }) {
   const t = useT()
   const currentTime = useProgress((s) => s.currentTime)
   const duration = useProgress((s) => s.duration)
@@ -18,12 +18,15 @@ export function ProgressBar({ showTimes = true }: { showTimes?: boolean }) {
   const shownTime = preview !== null ? preview * duration : currentTime
 
   return (
-    <div className="flex w-full items-center gap-3">
+    <div className={`flex w-full items-center ${compact ? 'gap-2' : 'gap-3'}`}>
       {showTimes && (
-        <span className="tnum w-10 text-right font-mono text-[11px] text-dim">{formatTime(shownTime)}</span>
+        <span className={`tnum w-10 text-right font-mono text-dim ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+          {formatTime(shownTime)}
+        </span>
       )}
       <Slider
         className="flex-1"
+        compact={compact}
         label={t('action.seek')}
         disabled={!ready}
         value={ready ? currentTime / duration : 0}
@@ -33,7 +36,11 @@ export function ProgressBar({ showTimes = true }: { showTimes?: boolean }) {
         onScrub={setPreview}
         onCommit={(v) => seek(v * duration)}
       />
-      {showTimes && <span className="tnum w-10 font-mono text-[11px] text-dim">{formatTime(duration)}</span>}
+      {showTimes && (
+        <span className={`tnum w-10 font-mono text-dim ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+          {formatTime(duration)}
+        </span>
+      )}
     </div>
   )
 }

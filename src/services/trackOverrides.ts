@@ -7,7 +7,7 @@ import type { Track } from '@/data/types'
 export interface TrackOverride {
   title?: string
   artist?: string
-  /** Data URL of the custom cover, or `null` to explicitly fall back to the generative art. */
+  /** Data URL of the custom cover, or `null` to explicitly fall back to the built-in cover. */
   cover?: string | null
 }
 

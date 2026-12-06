@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { Flag } from '@/components/ui/Flag'
 import { LANGUAGES, useT, type TKey } from '@/lib/i18n'
 import { useSettings, type Language } from '@/store/settings'
 
@@ -156,8 +157,9 @@ export function Onboarding() {
                   writeFlag(LANG_KEY)
                   setStep(readFlag(ONBOARD_KEY) ? 'done' : 'guide')
                 }}
-                className="hairline h-11 w-full rounded-sm bg-raised text-sm text-fg transition-colors hover:bg-raised-2 hover:text-accent"
+                className="hairline flex h-11 w-full items-center justify-center gap-2 rounded-sm bg-raised text-sm text-fg transition-colors hover:bg-raised-2 hover:text-accent"
               >
+                <Flag lang={lang} size={20} />
                 {nativeName(lang)}
               </button>
             ))}

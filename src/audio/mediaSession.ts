@@ -40,7 +40,19 @@ function mimeFromUrl(url: string): string | undefined {
   return undefined
 }
 
-const FALLBACK_ART = '/icons/icon-512.png'
+/**
+ * The app's official icons, used as the lock-screen / notification artwork for a track that has no
+ * real cover — so the shade shows `naksosnw - Music` instead of a generic browser placeholder.
+ */
+const APP_ICONS: readonly MediaImage[] = [
+  { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+  { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+]
+
+/** `/icons/...` resolved to an absolute URL the Media Session can load. */
+function absolute(path: string): string {
+  return new URL(path, location.href).href
+}
 
 /** Title / artist / album (or playlist) / cover for the lock screen and notification shade. */
 export function setMetadata(track: Track | null, extra?: { album?: string; artwork?: string }) {
@@ -50,12 +62,15 @@ export function setMetadata(track: Track | null, extra?: { album?: string; artwo
     try { ms.setPositionState() } catch { /* noop */ }
     return
   }
-  const art = new URL(extra?.artwork ?? FALLBACK_ART, location.href).href
+  // Real artwork (embedded / uploaded) wins; with none, the app's own icon stands in.
+  const artwork: MediaImage[] = extra?.artwork
+    ? [{ src: absolute(extra.artwork), sizes: '512x512', type: mimeFromUrl(extra.artwork) }]
+    : APP_ICONS.map((icon) => ({ ...icon, src: absolute(icon.src) }))
   ms.metadata = new MediaMetadata({
     title: track.title,
     artist: track.artist,
     album: extra?.album ?? '',
-    artwork: [{ src: art, sizes: '512x512', type: mimeFromUrl(art) }],
+    artwork,
   })
 }
 

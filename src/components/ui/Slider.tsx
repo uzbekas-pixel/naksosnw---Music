@@ -15,6 +15,8 @@ interface SliderProps {
   valueText?: string
   /** Keyboard step as a fraction of the range. */
   step?: number
+  /** Tighter hit area, for dense surfaces like the slim bottom player bar. */
+  compact?: boolean
   className?: string
 }
 
@@ -29,6 +31,7 @@ export function Slider({
   label,
   valueText,
   step = 0.05,
+  compact = false,
   className = '',
 }: SliderProps) {
   const ref = useRef<HTMLDivElement>(null)
@@ -102,9 +105,9 @@ export function Slider({
       aria-valuetext={valueText}
       aria-disabled={disabled}
       data-drag={drag !== null}
-      className={`group relative flex h-7 w-full touch-none select-none items-center ${
-        disabled ? 'opacity-40' : 'cursor-pointer'
-      } ${className}`}
+      className={`group relative flex w-full touch-none select-none items-center ${
+        compact ? 'h-5' : 'h-7'
+      } ${disabled ? 'opacity-40' : 'cursor-pointer'} ${className}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => finish(e, true)}
@@ -120,7 +123,9 @@ export function Slider({
       </div>
       {/* fader cap */}
       <div
-        className="pointer-events-none absolute top-1/2 h-3.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-[1px] bg-accent opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[drag=true]:opacity-100"
+        className={`pointer-events-none absolute top-1/2 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-[1px] bg-accent opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[drag=true]:opacity-100 ${
+          compact ? 'h-3' : 'h-3.5'
+        }`}
         style={{ left: `${pct}%` }}
       />
     </div>

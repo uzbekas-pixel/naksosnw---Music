@@ -28,7 +28,7 @@ function HeroFallback() {
 
 /**
  * Hero image: the verified artist portrait when one was found, otherwise the clean dark surface.
- * No track artwork or generative shapes stand in — an unverified image would misrepresent the artist.
+ * No track artwork or placeholder stands in — an unverified image would misrepresent the artist.
  */
 function HeroArt({ name }: { name: string }) {
   const photo = useArtistAvatar(name)

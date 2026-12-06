@@ -29,7 +29,7 @@ export interface ImportNotice {
 export interface TrackMetadataPatch {
   title?: string
   artist?: string
-  /** New cover image, or `null` to fall back to the default generative cover. */
+  /** New cover image, or `null` to fall back to the built-in cover. */
   coverBlob?: Blob | File | null
 }
 
@@ -407,7 +407,7 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
 
       let cover: Blob | null | undefined
       if (requested === null) {
-        cover = null // explicit "back to the generative cover"
+        cover = null // explicit "back to the built-in cover"
       } else if (requested) {
         const resized = await resizeCoverImage(requested, 600)
         if (!resized) {

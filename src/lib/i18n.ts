@@ -379,6 +379,9 @@ const en = {
   'stats.reset': 'Reset stats',
   'stats.resetConfirm': 'Tap again to reset',
   'stats.playCount': 'Plays: {n}',
+  'stats.rangeAll': 'All time',
+  'stats.rangeMonth': 'This month',
+  'stats.rangeYear': 'This year',
 
   'accent.amber': 'Amber',
   'accent.apple': 'Apple Music',
@@ -837,6 +840,9 @@ const uz: Dict = {
   'stats.reset': 'Statistikani tiklash',
   'stats.resetConfirm': 'Tiklash uchun yana bosing',
   'stats.playCount': 'Ijro: {n}',
+  'stats.rangeAll': 'Butun vaqt',
+  'stats.rangeMonth': 'Shu oy',
+  'stats.rangeYear': 'Shu yil',
 
   'accent.amber': 'Amber',
   'accent.apple': 'Apple Music',
@@ -1297,6 +1303,9 @@ const ru: Dict = {
   'stats.reset': 'Сбросить статистику',
   'stats.resetConfirm': 'Нажмите ещё раз',
   'stats.playCount': 'Прослушиваний: {n}',
+  'stats.rangeAll': 'Всё время',
+  'stats.rangeMonth': 'Этот месяц',
+  'stats.rangeYear': 'Этот год',
 
   'accent.amber': 'Янтарный',
   'accent.apple': 'Apple Music',

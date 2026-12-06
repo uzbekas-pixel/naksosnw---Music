@@ -17,11 +17,12 @@ export function VolumeControl() {
   }
 
   return (
-    <div className="flex w-40 items-center gap-1">
+    <div className="flex w-32 items-center gap-1">
       <IconButton size="sm" label={muted ? t('action.unmute') : t('action.mute')} onClick={toggleMute}>
-        {shown === 0 ? <VolumeMuteIcon size={18} /> : <VolumeIcon size={18} />}
+        {shown === 0 ? <VolumeMuteIcon size={16} /> : <VolumeIcon size={16} />}
       </IconButton>
       <Slider
+        compact
         label={t('action.volume')}
         value={shown}
         valueText={`${Math.round(shown * 100)}%`}

@@ -1,33 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDownIcon } from '@/components/icons'
 import { CheckIcon } from '@/components/icons-extra'
+import { Flag } from '@/components/ui/Flag'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { useSettings } from '@/store/settings'
 
-/** Small globe glyph for the trigger; inherits `currentColor`, so the accent applies cleanly. */
-function GlobeIcon({ size = 16, className }: { size?: number; className?: string }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.75}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3 12h18" />
-      <ellipse cx="12" cy="12" rx="4" ry="9" />
-    </svg>
-  )
-}
-
 /**
- * Compact, glassmorphic language switcher. A pill trigger (globe + current native name) opens a
+ * Compact, glassmorphic language switcher. A pill trigger (flag + current native name) opens a
  * small accent-highlighted menu that flips the UI language instantly. Native names never change, so
  * only the accessible label is translated — no hardcoded UI strings.
  */
@@ -67,7 +46,7 @@ export function LanguagePicker() {
         onClick={() => setOpen((v) => !v)}
         className="glass group flex items-center gap-2 rounded-full py-1.5 pl-3 pr-2.5 text-sm text-fg shadow-lg transition-colors hover:border-accent/40 hover:text-accent"
       >
-        <GlobeIcon size={15} className="text-accent" />
+        <Flag lang={current.value} size={18} />
         <span className="font-medium">{current.label}</span>
         <ChevronDownIcon
           size={16}
@@ -97,7 +76,10 @@ export function LanguagePicker() {
                   active ? 'bg-accent/15 font-medium text-accent' : 'text-fg hover:bg-raised-2 hover:text-accent'
                 }`}
               >
-                <span>{option.label}</span>
+                <span className="flex items-center gap-2">
+                  <Flag lang={option.value} size={18} />
+                  {option.label}
+                </span>
                 {active && <CheckIcon size={15} />}
               </button>
             )

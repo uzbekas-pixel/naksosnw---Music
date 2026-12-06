@@ -95,7 +95,7 @@ export function NowPlayingModal({
       aria-modal="true"
       aria-label={t('nowPlaying.title')}
       inert={!open}
-      className={`fixed inset-0 z-50 ${open ? '' : 'pointer-events-none'}`}
+      className={`fixed inset-0 z-50 overflow-hidden ${open ? '' : 'pointer-events-none'}`}
     >
       {/* Bottom sheet: rises from the bottom edge and slides back down when closed. */}
       <div

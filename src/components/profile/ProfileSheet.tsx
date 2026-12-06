@@ -42,8 +42,19 @@ function MenuRow({ icon, label, onClick }: { icon: ReactNode; label: string; onC
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-accent/15 text-accent transition-colors group-hover:bg-accent/25">
         {icon}
       </span>
-      <span className="mr-2 min-w-0 flex-1 text-sm font-medium leading-snug text-fg transition-colors group-hover:text-accent sm:text-base">{label}</span>
-      <ChevronRightIcon size={16} className="shrink-0 text-dim transition-transform duration-150 group-hover:translate-x-0.5" />
+      {/* Hard-locked to the theme foreground: the inline `color`/`opacity` override beats any
+          inherited dim/muted class or hover colour shift, so the title stays fully opaque and
+          legible in every theme and state. Hover feedback lives on the icon chip and chevron. */}
+      <span
+        className="mr-2 min-w-0 flex-1 text-sm font-medium leading-snug sm:text-base"
+        style={{ color: 'var(--color-fg)', opacity: 1 }}
+      >
+        {label}
+      </span>
+      <ChevronRightIcon
+        size={16}
+        className="shrink-0 text-dim transition-[color,transform] duration-150 group-hover:translate-x-0.5 group-hover:text-accent"
+      />
     </button>
   )
 }

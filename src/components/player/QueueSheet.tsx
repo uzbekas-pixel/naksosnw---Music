@@ -32,7 +32,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
   }, [entries, current])
 
   return (
-    <div className={`fixed inset-0 z-[60] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    <div className={`fixed inset-0 z-[60] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
       {/* Backdrop fades with the sheet. */}
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${

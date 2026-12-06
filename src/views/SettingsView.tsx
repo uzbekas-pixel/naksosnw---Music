@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { ChevronRightIcon, CloseIcon } from '@/components/icons'
 import {
@@ -13,6 +14,7 @@ import {
   TelegramIcon,
   TrashIcon,
 } from '@/components/icons-extra'
+import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
@@ -145,8 +147,12 @@ function OptionRow({ label, active, leading, onClick }: { label: string; active:
  */
 function PickerSheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
   const t = useT()
-  return (
-    <div className={`fixed inset-0 z-[90] ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+  // Portal to <body> like the other overlays (ShareSheet / ArtistLink). Rendering it inside the
+  // route's scroll container is what let an ancestor re-anchor the `fixed` panel; mounting it at the
+  // document root guarantees it is positioned against the viewport, so its bottom edge can never be
+  // pushed away from the screen bottom leaving dead space underneath.
+  return createPortal(
+    <div className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
           open ? 'opacity-100' : 'opacity-0'
@@ -154,25 +160,28 @@ function PickerSheet({ open, title, onClose, children }: { open: boolean; title:
         onClick={onClose}
         aria-hidden="true"
       />
+      {/* Content-height sheet: `h-auto` + a capped flex column, so the panel hugs its options with
+          no dead space underneath; only the list scrolls once it would exceed the cap. */}
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[80dvh] w-full max-w-lg flex-col rounded-t-xl border-t border-line bg-raised shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`absolute inset-x-0 bottom-0 mx-auto flex h-auto max-h-[80dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-xl border-t border-line bg-raised shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
           <h2 className="min-w-0 truncate text-sm font-semibold text-fg">{title}</h2>
           <IconButton label={t('action.close')} size="sm" onClick={onClose}>
             <CloseIcon size={18} />
           </IconButton>
         </div>
-        <div role="listbox" aria-label={title} className="min-h-0 flex-1 overflow-y-auto py-1">
+        <div role="listbox" aria-label={title} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {children}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -323,6 +332,7 @@ export function SettingsView() {
           <OptionRow
             key={option.value}
             label={option.label}
+            leading={<Flag lang={option.value} />}
             active={option.value === language}
             onClick={() => {
               setLanguage(option.value)

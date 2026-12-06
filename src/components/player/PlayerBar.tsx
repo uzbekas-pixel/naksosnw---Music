@@ -65,7 +65,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         aria-label={t('player.region')}
         aria-hidden={hidden || undefined}
         inert={hidden}
-        className={`glass pb-safe fixed inset-x-0 bottom-0 z-30 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`bg-raised pb-safe fixed inset-x-0 bottom-0 z-30 overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           hidden ? 'pointer-events-none translate-y-full' : 'translate-y-0'
         }`}
       >
@@ -94,31 +94,33 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
           </div>
         </div>
 
-        {/* Desktop: info | transport + scrubber | volume + queue */}
-        <div className="hidden grid-cols-[1fr_auto_1fr] items-center gap-6 px-6 md:grid md:h-[90px]">
+        {/* Desktop: info | scrubber + transport | volume + queue. Slim, padding-driven row so it
+            reads like a modern Spotify/Apple-Music bar: 40px artwork, compact scrubber above the
+            controls, and matched compact icon sizes on both flanks. */}
+        <div className="hidden grid-cols-[1fr_auto_1fr] items-center gap-6 px-6 py-1.5 md:grid">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={openNowPlaying}
               aria-label={t('player.openNowPlaying')}
-              className="flex min-w-0 items-center gap-3 text-left"
+              className="flex min-w-0 items-center gap-2.5 text-left"
             >
-              <Artwork track={current} className="h-[52px] w-[52px] shrink-0" />
+              <Artwork track={current} className="h-10 w-10 shrink-0" />
               <TrackText track={current} />
             </button>
-            <LikeButton trackId={current.id} />
+            <LikeButton trackId={current.id} size="sm" />
           </div>
-          <div className="flex flex-col items-center justify-center gap-2">
-            <TransportControls />
-            <div className="w-[320px] md:w-[420px]">
-              <ProgressBar />
+          <div className="flex flex-col items-center justify-center gap-1">
+            <div className="w-[300px] lg:w-[420px]">
+              <ProgressBar compact />
             </div>
+            <TransportControls size="sm" />
           </div>
-          <div className="flex items-center justify-end gap-3">
+          <div className="flex items-center justify-end gap-2">
             <SleepTimerBadge />
             <VolumeControl />
-            <IconButton label={t('queue.open')} onClick={() => useUi.getState().openQueue()}>
-              <ListIcon size={20} />
+            <IconButton size="sm" label={t('queue.open')} onClick={() => useUi.getState().openQueue()}>
+              <ListIcon size={18} />
             </IconButton>
           </div>
         </div>
