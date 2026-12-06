@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { ChevronRightIcon, CloseIcon } from '@/components/icons'
@@ -17,6 +17,7 @@ import {
 import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
 import { LANGUAGES, useT } from '@/lib/i18n'
+import { sendFeedback } from '@/services/feedback'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, THEMES, useSettings, type ThemeKey } from '@/store/settings'
 
@@ -185,6 +186,87 @@ function PickerSheet({ open, title, onClose, children }: { open: boolean; title:
   )
 }
 
+/**
+ * One disclosure row of the help guide: the question stays a compact row, and tapping it reveals
+ * the answer. Each item owns its open state so several answers can stay expanded at once.
+ */
+function FaqItem({ q, a }: { q: string; a: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="group flex w-full items-center gap-3 px-4 py-3 text-left text-fg transition-colors hover:bg-raised-2"
+      >
+        <span className="min-w-0 flex-1 text-sm font-medium">{q}</span>
+        <ChevronRightIcon
+          size={16}
+          className={`shrink-0 text-dim transition-transform duration-200 group-hover:text-accent ${
+            open ? 'rotate-90' : ''
+          }`}
+        />
+      </button>
+      {open && <p className="animate-fade px-4 pb-3 text-sm leading-relaxed text-dim">{a}</p>}
+    </div>
+  )
+}
+
+/**
+ * Feedback / bug-report form: a textarea plus a "Yuborish" button that posts through
+ * `sendFeedback`. It reports the outcome via `onDone` so the surrounding screen shows the shared
+ * toast — the thank-you note on success, a graceful error otherwise.
+ */
+function FeedbackForm({ onDone }: { onDone: (message: string) => void }) {
+  const t = useT()
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const trimmed = text.trim()
+
+  const onSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!trimmed || sending) return
+    setSending(true)
+    const ok = await sendFeedback({ message: trimmed })
+    setSending(false)
+    if (ok) {
+      setText('')
+      onDone(t('help.feedback.thanks'))
+    } else {
+      onDone(t('help.feedback.error'))
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-3 px-4 py-3">
+      <p className="text-xs leading-relaxed text-dim">{t('help.feedback.hint')}</p>
+      <textarea
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        rows={4}
+        maxLength={2000}
+        placeholder={t('help.feedback.placeholder')}
+        aria-label={t('help.feedback.placeholder')}
+        className="w-full resize-y rounded-md border border-line bg-base/60 px-3 py-2 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent focus:outline-none"
+      />
+      <div className="flex items-center justify-between gap-3">
+        <span className="tnum text-[11px] text-dim">{text.length}/2000</span>
+        <button
+          type="submit"
+          disabled={!trimmed || sending}
+          className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
+        >
+          {sending && (
+            <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent/40 border-t-on-accent motion-reduce:animate-none" />
+          )}
+          {sending ? t('help.feedback.sending') : t('help.feedback.submit')}
+        </button>
+      </div>
+    </form>
+  )
+}
+
 export function SettingsView() {
   const t = useT()
   const theme = useSettings((s) => s.theme)
@@ -320,6 +402,16 @@ export function SettingsView() {
           <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
           <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
         </a>
+
+        {/* Help & Guide: an expandable FAQ for the issues users hit most — lyrics matching, playback. */}
+        <GroupHeader title={t('settings.help')} />
+        <FaqItem q={t('help.lyrics.q')} a={t('help.lyrics.a')} />
+        <FaqItem q={t('help.playback.q')} a={t('help.playback.a')} />
+        <FaqItem q={t('help.offline.q')} a={t('help.offline.a')} />
+
+        {/* Feedback & Bug Reports: posts to `/api/feedback` so the developer can review and fix it. */}
+        <GroupHeader title={t('settings.feedback')} />
+        <FeedbackForm onDone={setToast} />
       </div>
 
       {/* Language picker */}

@@ -41,17 +41,21 @@ const DOT_DELAYS = [
   '[animation-delay:450ms]',
 ]
 
-/** Pulsing 4-dot wave shown through an instrumental intro, letting the user know vocals are coming. */
-function IntroDots() {
+/**
+ * Pulsing 4-dot wave: a staggered opacity + scale ripple. Shared by the instrumental intro and the
+ * instrumental breaks between vocal lines, so a musical pause never leaves a dead screen. The dots
+ * inherit `currentColor`, so the caller tints them with a `text-*` utility.
+ */
+function DotsWave({ className }: { className?: string }) {
   return (
-    <div className="flex items-center gap-2">
+    <span className={`inline-flex items-center gap-2 ${className ?? ''}`}>
       {DOT_DELAYS.map((delay) => (
         <span
           key={delay}
-          className={`h-2.5 w-2.5 rounded-full bg-fg animate-dot motion-reduce:animate-none ${delay}`}
+          className={`h-2.5 w-2.5 rounded-full bg-current animate-dot motion-reduce:animate-none ${delay}`}
         />
       ))}
-    </div>
+    </span>
   )
 }
 
@@ -69,7 +73,7 @@ function IntroIndicator({ stage }: { stage: number }) {
           {stage}
         </span>
       ) : (
-        <IntroDots />
+        <DotsWave className="text-fg" />
       )}
     </div>
   )
@@ -269,7 +273,18 @@ export function LyricsView({ track }: { track: Track }) {
                       : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
                   }`}
                 >
-                  {line.text || '\u00A0'}
+                  {line.text ? (
+                    line.text
+                  ) : (
+                    // Empty line = instrumental break. Swap the blank slot for the pulsing dots,
+                    // faded only while this line is the active one, so they dissolve in as the vocals
+                    // stop and out again when they resume — a smooth hand-off instead of a dead line.
+                    <DotsWave
+                      className={`transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+                        active ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  )}
                 </button>
               )
             })}

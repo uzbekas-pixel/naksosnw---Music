@@ -4,12 +4,14 @@ import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'node:path'
 import { musicApi } from './server/musicApi.ts'
+import { feedbackApi } from './server/feedbackApi.ts'
 
 
 export default defineConfig({
   resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
   plugins: [
     musicApi(),
+    feedbackApi(),
     react(),
     tailwindcss(),
     VitePWA({

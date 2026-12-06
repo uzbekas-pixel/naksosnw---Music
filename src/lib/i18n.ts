@@ -309,6 +309,24 @@ const en = {
   'settings.cacheClearedPlain': 'Cache cleared',
   'settings.cacheFailed': 'Could not clear the cache',
 
+  'settings.help': 'Help & Guide',
+  'settings.feedback': 'Feedback & Bug Reports',
+  'help.lyrics.q': 'Why are the lyrics not showing?',
+  'help.lyrics.a':
+    'Lyrics are matched by the track title and artist, so the spelling has to match exactly. Enter the song name correctly and precisely (“Ashula nomini to‘g‘ri va aniq kiriting”) and check the artist name too — one typo or an extra word is enough to break the match.',
+  'help.playback.q': 'A track will not play or there is no sound',
+  'help.playback.a':
+    'First check your connection and the volume. Online tracks stream from the network, so a weak link pauses playback; offline downloads play without it. If a single track fails, try another — that tells a bad source apart from a network issue.',
+  'help.offline.q': 'How do I get my own music to show up?',
+  'help.offline.a':
+    'Import your audio files from the library screen, or drop them into the app folder. Tracks are grouped by the artist and album tags inside each file, so correct tags keep your albums and artists tidy.',
+  'help.feedback.hint': 'Found a bug or have an idea? Write to us — every message goes straight to the developer.',
+  'help.feedback.placeholder': 'Describe the problem or your suggestion…',
+  'help.feedback.submit': 'Send',
+  'help.feedback.sending': 'Sending…',
+  'help.feedback.thanks': 'Thank you for your message!',
+  'help.feedback.error': 'Could not send. Please try again.',
+
   'quality.normal': 'Normal',
   'quality.high': 'High',
   'quality.lossless': 'Lossless',
@@ -769,6 +787,24 @@ const uz: Dict = {
   'settings.cacheCleared': 'Kesh tozalandi · {n} ta o‘chirildi',
   'settings.cacheClearedPlain': 'Kesh tozalandi',
   'settings.cacheFailed': 'Keshni tozalab bo‘lmadi',
+
+  'settings.help': 'Yordam va Qo‘llanma',
+  'settings.feedback': 'Taklif va Shikoyatlar',
+  'help.lyrics.q': 'Nega qo‘shiq matni ko‘rinmayapti?',
+  'help.lyrics.a':
+    'Qo‘shiq matni trek nomi va ijrochi bo‘yicha topiladi, shuning uchun imlo aniq mos kelishi kerak. Ashula nomini to‘g‘ri va aniq kiriting va ijrochi ismini ham tekshiring — bitta xato yoki ortiqcha so‘z moslikni buzadi.',
+  'help.playback.q': 'Trek ijro etilmayapti yoki ovozi yo‘q',
+  'help.playback.a':
+    'Avval internet aloqasi va ovoz balandligini tekshiring. Onlayn treklar tarmoqdan uzatiladi, shuning uchun sekin aloqa ijroni to‘xtatadi; oflayn yuklamalar esa tarmoqsiz ijro etiladi. Bitta trek ishlamasa, boshqasini sinab ko‘ring — shunda muammo manbada yoki tarmoqda ekanini aniqlaysiz.',
+  'help.offline.q': 'O‘z musiqam ro‘yxatda qanday paydo bo‘ladi?',
+  'help.offline.a':
+    'Kutubxona ekranidan audio fayllarni yuklang yoki ularni ilova papkasiga tashlang. Treklar har bir fayldagi ijrochi va albom teglari bo‘yicha guruhlanadi, shuning uchun to‘g‘ri tegler albom va ijrochilarni tartibli saqlaydi.',
+  'help.feedback.hint': 'Xatolik topdingizmi yoki taklifingiz bormi? Yozing — har bir xabar to‘g‘ridan-to‘g‘ri dasturchiga boradi.',
+  'help.feedback.placeholder': 'Muammo yoki taklifingizni yozing…',
+  'help.feedback.submit': 'Yuborish',
+  'help.feedback.sending': 'Yuborilmoqda…',
+  'help.feedback.thanks': 'Xabaringiz uchun rahmat!',
+  'help.feedback.error': 'Yuborib bo‘lmadi. Iltimos, qayta urinib ko‘ring.',
 
   'quality.normal': 'Oddiy',
   'quality.high': `O'rta`,
@@ -1232,6 +1268,24 @@ const ru: Dict = {
   'settings.cacheCleared': 'Кэш очищен · удалено: {n}',
   'settings.cacheClearedPlain': 'Кэш очищен',
   'settings.cacheFailed': 'Не удалось очистить кэш',
+
+  'settings.help': 'Помощь и руководство',
+  'settings.feedback': 'Отзывы и сообщения об ошибках',
+  'help.lyrics.q': 'Почему не отображается текст песни?',
+  'help.lyrics.a':
+    'Текст подбирается по названию трека и исполнителю, поэтому написание должно совпадать точно. Введите название песни правильно и точно и проверьте имя исполнителя — одной опечатки или лишнего слова достаточно, чтобы совпадение не нашлось.',
+  'help.playback.q': 'Трек не воспроизводится или нет звука',
+  'help.playback.a':
+    'Сначала проверьте подключение к интернету и громкость. Онлайн-треки передаются по сети, поэтому слабое соединение останавливает воспроизведение; офлайн-загрузки играют без сети. Если не работает один трек, попробуйте другой — так вы поймёте, проблема в источнике или в сети.',
+  'help.offline.q': 'Как добавить свою музыку?',
+  'help.offline.a':
+    'Импортируйте аудиофайлы с экрана библиотеки или перетащите их в папку приложения. Треки группируются по тегам исполнителя и альбома в каждом файле, поэтому правильные теги сохраняют порядок в альбомах и исполнителях.',
+  'help.feedback.hint': 'Нашли ошибку или есть идея? Напишите — каждое сообщение попадает прямо к разработчику.',
+  'help.feedback.placeholder': 'Опишите проблему или вашу идею…',
+  'help.feedback.submit': 'Отправить',
+  'help.feedback.sending': 'Отправка…',
+  'help.feedback.thanks': 'Спасибо за ваше сообщение!',
+  'help.feedback.error': 'Не удалось отправить. Попробуйте ещё раз.',
 
   'quality.normal': 'Обычное',
   'quality.high': 'Высокое',
