@@ -70,15 +70,21 @@ function writeGuest(value: boolean) {
 }
 
 /**
- * The Google OAuth redirect returns the session in the URL hash (`#access_token=…`). Supabase's
- * `detectSessionInUrl` reads it, but the hash would otherwise linger in the address bar (and be
- * re-parsed on every reload, or leaked if the URL is shared). Once the session is in hand we strip
- * it, preserving the path and any query string. Only auth-callback hashes are touched, so ordinary
- * in-app anchors are left alone.
+ * Strip the OAuth redirect data from the address bar once Supabase has consumed it.
+ *
+ * The Google redirect returns the session in the URL hash (`#access_token=…`). This MUST only run
+ * after Supabase has read that hash: the client emits an initial null session (from storage) before
+ * it parses the URL, so clearing the hash on that first pass would destroy the token and strand the
+ * user on the sign-in gate. We therefore clean up only when the hash actually yielded a session, or
+ * when it carries an OAuth error the provider returned (nothing left to exchange). Ordinary in-app
+ * anchors are never touched.
  */
-function clearOAuthHash() {
+function clearOAuthHash(signedIn: boolean) {
   const { hash, pathname, search } = window.location
-  if (!/(^#|&)(access_token|refresh_token|provider_token|error|error_description)=/.test(hash)) return
+  const isAuthResult = /(^#|&)(access_token|refresh_token|provider_token|error|error_description)=/.test(hash)
+  if (!isAuthResult) return
+  const isError = /(^#|&)error(_description)?=/.test(hash)
+  if (!signedIn && !isError) return
   window.history.replaceState(null, '', pathname + search)
 }
 
@@ -167,12 +173,17 @@ export const useAuth = create<AuthState>((set, get) => ({
     started = true
     // A resolved session always wins over a remembered "continue locally" choice: signing in (or
     // arriving with the Google redirect) dismisses guest mode so cloud sync re-enables automatically.
-    const applySession = (user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null) => {
-      // Supabase has consumed the OAuth `#access_token=…` hash by the time this runs, so strip it
-      // from the address bar. Flipping `ready` here dismisses the splash straight to the player
-      // (signed in) or the gate (signed out) — never a flash of the wrong screen.
-      clearOAuthHash()
+    //
+    // Profile data is derived synchronously from `user_metadata` (see `readProfile`) — there is no
+    // `profiles` row to fetch — so the gate can never be blocked by profile persistence: the moment a
+    // `session.user` exists we record its `userId` and the gate is gone. `clearOAuthHash` only fires
+    // once the session is actually in hand, so it can never consume the token before Supabase does.
+    const applySession = (
+      event: string,
+      user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null,
+    ) => {
       if (user) writeGuest(false)
+      clearOAuthHash(user !== null)
       set({
         userId: user?.id ?? null,
         email: user?.email ?? null,
@@ -180,15 +191,21 @@ export const useAuth = create<AuthState>((set, get) => ({
         guest: user ? false : get().guest,
         ready: true,
       })
+      // Transition breadcrumb: lets us verify `ready` / `userId` / `session` in production.
+      console.info('[auth]', event, { ready: true, userId: user?.id ?? null, hasSession: user !== null })
     }
+    console.info('[auth]', 'init — awaiting initial session')
     // `getSession` resolves the persisted session and awaits the URL-hash parse, so `ready` only
     // flips once the OAuth redirect is fully handled. The catch keeps a transient failure from
     // leaving the splash stuck on screen forever.
     void supabase.auth
       .getSession()
-      .then(({ data }) => applySession(data.session?.user ?? null))
-      .catch(() => applySession(null))
-    supabase.auth.onAuthStateChange((_event, session) => applySession(session?.user ?? null))
+      .then(({ data }) => applySession('getSession', data.session?.user ?? null))
+      .catch((err) => {
+        console.warn('[auth]', 'getSession failed', err)
+        applySession('getSession:error', null)
+      })
+    supabase.auth.onAuthStateChange((event, session) => applySession(event, session?.user ?? null))
   },
 
   /** Continue without an account: remember the choice so the gate never reappears on reload. */
@@ -219,10 +236,12 @@ export const useAuth = create<AuthState>((set, get) => ({
   signInWithGoogle: async () => {
     if (!supabase) return
     set({ busy: true, error: null, message: null })
+    console.info('[auth]', 'starting Google OAuth', { redirectTo: window.location.origin })
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: { redirectTo: window.location.origin },
     })
+    if (error) console.warn('[auth]', 'Google OAuth failed to start', error.message)
     set({ busy: false, error: error ? error.message : null })
   },
 

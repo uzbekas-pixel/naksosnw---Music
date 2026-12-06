@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { NoteIcon } from '@/components/icons'
+import { EyeIcon, EyeOffIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
 import { useAuth } from '@/store/auth'
 import { GoogleGlyph } from './AuthSheet'
@@ -52,6 +53,7 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -94,16 +96,28 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
         </label>
         <label className="block">
           <span className={LABEL}>{t('auth.password')}</span>
-          <input
-            type="password"
-            required
-            minLength={6}
-            autoComplete={mode === 'in' ? 'current-password' : 'new-password'}
-            value={password}
-            placeholder={t('auth.passwordPlaceholder')}
-            onChange={(e) => setPassword(e.target.value)}
-            className={FIELD}
-          />
+          <span className="relative block">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={6}
+              autoComplete={mode === 'in' ? 'current-password' : 'new-password'}
+              value={password}
+              placeholder={t('auth.passwordPlaceholder')}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`${FIELD} pr-10`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+              aria-pressed={showPassword}
+              title={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+              className="absolute bottom-0 right-0 top-1.5 grid w-10 place-items-center rounded-sm text-dim transition-colors duration-100 hover:text-fg"
+            >
+              {showPassword ? <EyeOffIcon size={18} /> : <EyeIcon size={18} />}
+            </button>
+          </span>
         </label>
 
         {error && <p className="text-xs leading-relaxed text-red-500">{error}</p>}
