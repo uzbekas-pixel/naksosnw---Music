@@ -13,6 +13,11 @@
  * Every provider answers with `Access-Control-Allow-Origin: *` on its JSON API, and the stream
  * URLs we keep are likewise CORS-enabled, so these tracks are marked `online`: the engine fetches
  * them in CORS mode and the shared Web Audio graph stays usable (see `audio/graph.ts`).
+ *
+ * Artwork is deliberately never the provider's remote thumbnail. Every discovered / imported track
+ * is given the built-in generated cover (`defaultCover`) instead, so a card cannot 403, letterbox a
+ * cropped 16:9 YouTube frame, or depend on an external host — the same clean cover renders for
+ * YouTube, Deezer and Audius alike (see `services/defaultCovers.ts`).
  */
 
 import type { Track } from '@/data/types'
@@ -193,7 +198,7 @@ function toTrack(dz: DeezerTrack): Track | null {
     title: dz.title,
     artist: dz.artist?.name ?? 'Unknown artist',
     src: dz.preview,
-    artwork: dz.album?.cover_big ?? dz.album?.cover_medium ?? defaultCover(id),
+    artwork: defaultCover(id),
     online: true,
   }
 }
@@ -266,7 +271,7 @@ function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
     artist: tr.user?.name ?? tr.user?.handle ?? 'Unknown artist',
     // The stream endpoint redirects to the content node; the audio element follows it for us.
     src: `${host}/v1/tracks/${tr.id}/stream?app_name=${AUDIUS_APP}`,
-    artwork: tr.artwork?.['480x480'] ?? tr.artwork?.['150x150'] ?? defaultCover(id),
+    artwork: defaultCover(id),
     duration: tr.duration && tr.duration > 0 ? tr.duration : undefined,
     online: true,
   }
@@ -309,7 +314,7 @@ function backendToTrack(track: BackendTrack): Track | null {
     title: track.title,
     artist: track.artist || 'YouTube',
     src: `${API_BASE}/stream?id=${track.videoId}`,
-    artwork: track.thumbnail ?? defaultCover(id),
+    artwork: defaultCover(id),
     duration: track.duration && track.duration > 0 ? track.duration : undefined,
     online: true,
   }
@@ -349,7 +354,7 @@ function resolvedToTrack(row: ResolvedApiTrack): Track | null {
     title: row.title,
     artist: row.artist || 'YouTube',
     src: row.src,
-    artwork: row.artwork ?? defaultCover(row.id),
+    artwork: defaultCover(row.id),
     duration: typeof row.duration === 'number' && row.duration > 0 ? Math.round(row.duration) : undefined,
     online: true,
   }
@@ -427,12 +432,41 @@ function pickThumbnail(thumbs: InvidiousThumbnail[] | undefined): string | undef
   return best?.url
 }
 
-/** Audio-only format with the highest bitrate and a usable URL, or undefined when none qualify. */
-function bestAudio<T extends { url?: string }>(formats: T[], bitrate: (f: T) => number): T | undefined {
+/** Strip codec parameters: `audio/mp4; codecs="…"` -> `audio/mp4`. */
+function baseMime(mime: string | undefined): string {
+  return (mime ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+}
+
+/**
+ * Codec preference for browser playback. `audio/mp4` (m4a/AAC) decodes on every browser, whereas
+ * `webm`/`opus` fails on iOS, Safari and most Android WebViews with "Source not found or not
+ * supported" — so a decodable m4a must always beat a higher-bitrate Opus stream.
+ */
+function codecPreference(mime: string | undefined): number {
+  const base = baseMime(mime)
+  if (base.includes('mp4') || base.includes('m4a') || base.includes('aac')) return 2
+  if (base.includes('mpeg') || base.includes('mp3')) return 1
+  return 0
+}
+
+/**
+ * Audio-only format with a usable URL: the most compatible codec wins, then the highest bitrate.
+ * Returns undefined when none qualify.
+ */
+function bestAudio<T extends { url?: string }>(
+  formats: T[],
+  mime: (f: T) => string | undefined,
+  bitrate: (f: T) => number,
+): T | undefined {
   let best: T | undefined
   for (const format of formats) {
     if (!isStreamUrl(format.url)) continue
-    if (!best || bitrate(format) > bitrate(best)) best = format
+    if (!best) {
+      best = format
+      continue
+    }
+    const preference = codecPreference(mime(format)) - codecPreference(mime(best))
+    if (preference > 0 || (preference === 0 && bitrate(format) > bitrate(best))) best = format
   }
   return best
 }
@@ -453,7 +487,7 @@ async function invidiousResolve(id: string, exclude: ReadonlySet<string> = new S
   for (const host of INVIDIOUS_INSTANCES) {
     const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`)
     const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
-    const best = bestAudio(audio, (f) => Number(f.bitrate ?? 0))
+    const best = bestAudio(audio, (f) => f.type, (f) => Number(f.bitrate ?? 0))
     if (!best?.url || exclude.has(best.url)) continue
     return {
       url: best.url,
@@ -470,7 +504,7 @@ async function pipedResolve(id: string, exclude: ReadonlySet<string> = new Set()
   for (const host of PIPED_INSTANCES) {
     const data = await getJson<PipedStreams>(`${host}/streams/${id}`)
     const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
-    const best = bestAudio(audio, (s) => s.bitrate ?? 0)
+    const best = bestAudio(audio, (s) => s.mimeType, (s) => s.bitrate ?? 0)
     if (!best?.url || exclude.has(best.url)) continue
     return { url: best.url, title: data?.title, artist: data?.uploader, thumbnail: data?.thumbnailUrl }
   }
@@ -484,7 +518,7 @@ function youtubeTrack(id: string, stream: ResolvedStream): Track {
     title: stream.title ?? 'YouTube',
     artist: stream.artist ?? 'YouTube',
     src: stream.url,
-    artwork: stream.thumbnail ?? defaultCover(trackId),
+    artwork: defaultCover(trackId),
     online: true,
   }
 }
@@ -601,7 +635,7 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
     // A canonical placeholder: the real URL (backend proxy or a fresh public stream) is resolved
     // right before playback, so the stored one never has to stay valid across sessions.
     src: backendStreamUrl(id),
-    artwork: pickThumbnail(entry.thumbnails) ?? defaultCover(trackId),
+    artwork: defaultCover(trackId),
     duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
     online: true,
   }

@@ -1,11 +1,11 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { CONTAINER } from './layout'
-import { GamepadIcon } from '@/components/icons-extra'
+import { GamepadIcon, UserIcon } from '@/components/icons-extra'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { useT } from '@/lib/i18n'
+import { useAuth } from '@/store/auth'
 import { useLocalTracks } from '@/store/localTracks'
-import { useProfile } from '@/store/profile'
 import { useUi } from '@/store/ui'
 
 // iOS-style segmented control: a dark pill wrapper with a raised highlight on the active tab.
@@ -25,9 +25,20 @@ export function Header() {
   // The Home/Albums tabs are a top-level affordance: shown on those two routes only, so detail
   // views (artist, album, playlist, settings…) keep a quiet header with just the brand and profile.
   const showTabs = location.pathname === '/' || location.pathname === '/albums'
-  const profileName = useProfile((s) => s.name)
-  const avatarId = useProfile((s) => s.avatarId)
-  const avatarImage = useProfile((s) => s.avatarImage)
+  const accountAvailable = useAuth((s) => s.available)
+  const userId = useAuth((s) => s.userId)
+  const accountName = useAuth((s) => s.name)
+  const avatarUrl = useAuth((s) => s.avatarUrl)
+  const accountEmail = useAuth((s) => s.email)
+
+  // One button for the whole account: signed out it opens the sign-in modal, signed in it reveals
+  // the profile. It only exists when the cloud backend is configured.
+  const accountLabel = userId ? t('auth.account') : t('auth.signIn')
+  const openAccount = () => {
+    const ui = useUi.getState()
+    if (userId) ui.openProfile()
+    else ui.openAuth()
+  }
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
@@ -46,22 +57,31 @@ export function Header() {
             naksosnw
           </button>
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              data-onboard="profile"
-              onClick={() => useUi.getState().openProfile()}
-              aria-label={t('profile.open')}
-              title={t('profile.open')}
-              className="hairline grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full text-dim transition-colors hover:border-line-strong"
-            >
-              <ProfileAvatar
-                name={profileName}
-                avatarId={avatarId}
-                avatarImage={avatarImage}
-                className="h-full w-full"
-                iconSize={16}
-              />
-            </button>
+            {accountAvailable && (
+              <button
+                type="button"
+                data-onboard="profile"
+                onClick={openAccount}
+                aria-label={accountLabel}
+                title={userId ? (accountEmail ?? accountLabel) : accountLabel}
+                className={`grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full transition-colors ${
+                  userId
+                    ? 'ring-1 ring-accent/40 hover:ring-accent/70'
+                    : 'hairline text-dim hover:border-line-strong hover:text-fg'
+                }`}
+              >
+                {userId ? (
+                  <ProfileAvatar
+                    name={accountName || accountEmail || ''}
+                    avatarUrl={avatarUrl}
+                    className="h-full w-full"
+                    iconSize={16}
+                  />
+                ) : (
+                  <UserIcon size={16} />
+                )}
+              </button>
+            )}
           </div>
         </div>
         {showTabs && (

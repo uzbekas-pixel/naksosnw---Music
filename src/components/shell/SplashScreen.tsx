@@ -18,19 +18,25 @@ const BARS = [12, 26, 38, 20, 30, 14]
 
 type Phase = 'shown' | 'closing' | 'gone'
 
-export function SplashScreen() {
+/**
+ * @param hold While true the overlay stays fully visible and never auto-dismisses. Used to cover
+ * the moment the initial Supabase session check is still in flight, so a signed-out welcome screen
+ * (or a signed-in player) is revealed exactly once, already resolved.
+ */
+export function SplashScreen({ hold = false }: { hold?: boolean }) {
   const [phase, setPhase] = useState<Phase>('shown')
 
   useEffect(() => {
-    const hold = window.setTimeout(() => setPhase('closing'), HOLD_MS)
-    return () => window.clearTimeout(hold)
-  }, [])
+    if (hold) return
+    const timer = window.setTimeout(() => setPhase('closing'), HOLD_MS)
+    return () => window.clearTimeout(timer)
+  }, [hold])
 
   useEffect(() => {
-    if (phase !== 'closing') return
+    if (hold || phase !== 'closing') return
     const done = window.setTimeout(() => setPhase('gone'), FADE_MS)
     return () => window.clearTimeout(done)
-  }, [phase])
+  }, [phase, hold])
 
   if (phase === 'gone') return null
 

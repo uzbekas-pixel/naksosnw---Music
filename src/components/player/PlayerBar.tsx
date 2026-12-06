@@ -32,14 +32,15 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const current = usePlayer((s) => s.current)
   const open = useUi((s) => s.nowPlayingOpen)
   const openNowPlaying = useUi((s) => s.openNowPlaying)
-  const [queueOpen, setQueueOpen] = useState(false)
+  // Listening history lives in the ui store so the profile modal can open it too.
+  const queueOpen = useUi((s) => s.queueOpen)
   const [eqOpen, setEqOpen] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
   const [sleepOpen, setSleepOpen] = useState(false)
   const close = useCallback(() => {
     useUi.getState().closeNowPlaying()
-    setQueueOpen(false)
+    useUi.getState().closeQueue()
     setEqOpen(false)
     setSpeedOpen(false)
     setQualityOpen(false)
@@ -116,7 +117,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
           <div className="flex items-center justify-end gap-3">
             <SleepTimerBadge />
             <VolumeControl />
-            <IconButton label={t('queue.open')} onClick={() => setQueueOpen(true)}>
+            <IconButton label={t('queue.open')} onClick={() => useUi.getState().openQueue()}>
               <ListIcon size={20} />
             </IconButton>
           </div>
@@ -126,7 +127,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
       <NowPlayingModal
         open={open}
         onClose={close}
-        onOpenQueue={() => setQueueOpen(true)}
+        onOpenQueue={() => useUi.getState().openQueue()}
         onOpenEq={() => setEqOpen(true)}
         onOpenQuality={() => setQualityOpen(true)}
         onOpenSleep={() => setSleepOpen(true)}
@@ -144,7 +145,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
       <ToolSheet open={sleepOpen} onClose={() => setSleepOpen(false)} title={t('sleep.title')}>
         <SleepTimerOptions onPick={() => setSleepOpen(false)} />
       </ToolSheet>
-      <QueueSheet open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <QueueSheet open={queueOpen} onClose={() => useUi.getState().closeQueue()} />
     </>
   )
 }

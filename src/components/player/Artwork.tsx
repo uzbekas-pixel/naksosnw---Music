@@ -5,25 +5,26 @@ import { useLibrary } from '@/store/library'
 import { useSettings } from '@/store/settings'
 import type { Track } from '@/data/types'
 
-/** Acceptable aspect ratio (width / height) — rejects wide 16:9 thumbnails and tall crops alike. */
-const MIN_RATIO = 0.85
-const MAX_RATIO = 1.18
-/** Below this the cover is too blurry to blow up in the player, so the default art wins instead. */
-const MIN_EDGE = 250
+/** An external (http/https) cover. Deliberately never fetched — the built-in cover shows instead. */
+const EXTERNAL = /^https?:\/\//i
 
+/**
+ * Track cover art. Only a locally available image is shown: a built-in generated cover (re-rendered
+ * in the live accent), an embedded cover from an imported file, or a user-uploaded cover — all of
+ * which resolve to a `data:` / `blob:` URL. Remote provider artwork (a YouTube / Deezer / Audius
+ * thumbnail) is never fetched, so a missing, disabled, 403-blocked or cropped external image falls
+ * back to the built-in generative cover instantly instead of leaving a broken or letterboxed card.
+ */
 export function Artwork({ track, className = '' }: { track: Track; className?: string }) {
   const album = useLibrary((s) => (track.albumId ? s.albumsById[track.albumId] : undefined))
   const accent = useSettings((s) => s.accent)
   // Re-render a built-in generated cover in the live accent, so it re-tints the moment the theme
-  // changes instead of keeping the colour it was stored with. Real artwork passes straight through.
+  // changes; embedded / uploaded covers pass straight through.
   const src = resolveArtwork(track.artwork ?? album?.artwork, accent)
-  // A src that failed to load or flunked the quality check; compared against `src`, so switching
-  // tracks re-evaluates automatically without a remount.
+  // The last src that failed to load; compared against `src`, so switching tracks re-evaluates
+  // automatically without a remount.
   const [rejectedSrc, setRejectedSrc] = useState<string | null>(null)
-  const showImage = Boolean(src) && rejectedSrc !== src
-  // Only covers fetched automatically from remote providers (http/https) get the square/resolution
-  // check; a user-uploaded or hand-picked cover (data: / blob: URL) is always shown as-is.
-  const isRemote = /^https?:\/\//i.test(src ?? '')
+  const showImage = Boolean(src) && !EXTERNAL.test(src ?? '') && rejectedSrc !== src
   // Album tracks share one cover; singles get their own.
   const seed = `${album?.title ?? track.title}|${track.artist}`
 
@@ -36,22 +37,6 @@ export function Artwork({ track, className = '' }: { track: Track; className?: s
           draggable={false}
           className="h-full w-full object-cover"
           onError={() => setRejectedSrc(src ?? null)}
-          // Reject cropped (16:9) or low-resolution remote covers on load so they never blow up
-          // blurry or letterboxed in the player; the built-in generative cover takes over instead.
-          // User-chosen covers skip this and are always shown, whatever their shape.
-          onLoad={(e) => {
-            if (!isRemote) return
-            const { naturalWidth, naturalHeight } = e.currentTarget
-            const ratio = naturalHeight > 0 ? naturalWidth / naturalHeight : 0
-            if (
-              naturalWidth < MIN_EDGE ||
-              naturalHeight < MIN_EDGE ||
-              ratio < MIN_RATIO ||
-              ratio > MAX_RATIO
-            ) {
-              setRejectedSrc(src ?? null)
-            }
-          }}
         />
       ) : (
         <CoverArt seed={seed} className="h-full w-full" />

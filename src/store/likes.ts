@@ -7,6 +7,8 @@ import { useLibrary } from '@/store/library'
 interface LikesState {
   likedAt: Record<string, number>   // trackId -> timestamp (for "recently liked" ordering)
   toggle: (id: string) => void
+  /** Union in likes pulled from the cloud, keeping the newest timestamp per track. */
+  merge: (incoming: Record<string, number>) => void
 }
 
 const STORAGE_KEY = 'monolith:likes'
@@ -21,6 +23,18 @@ export const useLikes = create<LikesState>()(
           if (id in next) delete next[id]
           else next[id] = Date.now()
           return { likedAt: next }
+        }),
+      merge: (incoming) =>
+        set((s) => {
+          const next = { ...s.likedAt }
+          let changed = false
+          for (const [id, at] of Object.entries(incoming)) {
+            if ((next[id] ?? 0) < at) {
+              next[id] = at
+              changed = true
+            }
+          }
+          return changed ? { likedAt: next } : s
         }),
     }),
     { name: STORAGE_KEY, version: 1 },

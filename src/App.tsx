@@ -1,6 +1,9 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/components/shell/AppShell'
 import { SplashScreen } from '@/components/shell/SplashScreen'
+import { AuthGate } from '@/components/auth/AuthGate'
+import { NameOnboarding } from '@/components/auth/NameOnboarding'
+import { useAuth } from '@/store/auth'
 import { HomeView } from '@/views/HomeView'
 import { LikedView } from '@/views/LikedView'
 import { AlbumsView } from '@/views/AlbumsView'
@@ -15,28 +18,46 @@ import { SettingsView } from '@/views/SettingsView'
 import { StatsView } from '@/views/StatsView'
 
 export default function App() {
+  const available = useAuth((s) => s.available)
+  const ready = useAuth((s) => s.ready)
+  const userId = useAuth((s) => s.userId)
+  const needsName = useAuth((s) => s.needsName)
+
+  // Until the initial session lookup resolves, hold the branded splash so neither the sign-in gate
+  // nor the player flashes for the wrong audience. Once resolved, a configured cloud with no
+  // session locks the app behind the gate; local-only mode (no Supabase) never gates.
+  const gated = available && !userId
+
   return (
     <>
-      <SplashScreen />
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route index element={<HomeView />} />
-            <Route path="albums" element={<AlbumsView />} />
-            <Route path="albums/:id" element={<AlbumDetailView />} />
-            <Route path="artists/:name" element={<ArtistView />} />
-            <Route path="playlists/:id" element={<PlaylistDetailView />} />
-            <Route path="liked" element={<LikedView />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-            <Route path="my-playlists" element={<MyPlaylistsView />} />
-            <Route path="my-playlists/:id" element={<MyPlaylistView />} />
-            <Route path="saved" element={<SavedTracksView />} />
-            <Route path="smart/:id" element={<SmartPlaylistView />} />
-            <Route path="settings" element={<SettingsView />} />
-            <Route path="stats" element={<StatsView />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+      <SplashScreen hold={available && !ready} />
+      {!ready ? null : gated ? (
+        <AuthGate />
+      ) : (
+        <>
+          <BrowserRouter>
+            <Routes>
+              <Route element={<AppShell />}>
+                <Route index element={<HomeView />} />
+                <Route path="albums" element={<AlbumsView />} />
+                <Route path="albums/:id" element={<AlbumDetailView />} />
+                <Route path="artists/:name" element={<ArtistView />} />
+                <Route path="playlists/:id" element={<PlaylistDetailView />} />
+                <Route path="liked" element={<LikedView />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+                <Route path="my-playlists" element={<MyPlaylistsView />} />
+                <Route path="my-playlists/:id" element={<MyPlaylistView />} />
+                <Route path="saved" element={<SavedTracksView />} />
+                <Route path="smart/:id" element={<SmartPlaylistView />} />
+                <Route path="settings" element={<SettingsView />} />
+                <Route path="stats" element={<StatsView />} />
+              </Route>
+            </Routes>
+          </BrowserRouter>
+          {/* First-run prompt: shown over the app until the signed-in user picks a name. */}
+          {needsName && <NameOnboarding />}
+        </>
+      )}
     </>
   )
 }

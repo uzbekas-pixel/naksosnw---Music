@@ -15,6 +15,7 @@ import { ImportToast } from '@/components/import/ImportToast'
 import { GuessGame } from '@/components/game/GuessGame'
 import { Onboarding } from '@/components/onboarding/Onboarding'
 import { ProfileSheet } from '@/components/profile/ProfileSheet'
+import { AuthSheet } from '@/components/auth/AuthSheet'
 import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
@@ -63,7 +64,7 @@ export function AppShell() {
     void useOnlineTracks.getState().init() // [7] load discovered tracks, or seed the chart on a first run
   }, [])
   return (
-    <div className="flex h-dvh flex-col">
+    <div className="flex h-dvh animate-fade flex-col">
       {!onArtistRoute && <Header />}
       {/* Only the content scrolls; header and player bar stay put. */}
       <main
@@ -85,6 +86,7 @@ export function AppShell() {
       <Onboarding />
       <KeyboardShortcuts />
       <ProfileSheet />
+      <AuthSheet />
       <ImportToast />
     </div>
   )

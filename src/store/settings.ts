@@ -210,6 +210,9 @@ export function applyAppearance(theme: ThemeKey, accent: string): void {
   root.style.setProperty('--color-line-strong', palette.lineStrong)
   root.style.setProperty('--color-accent', accent)
   root.style.setProperty('--color-on-accent', onAccentFor(accent))
+  // Keep native widgets (scrollbars, form controls, the UA `buttontext` fallback) in the same
+  // light/dark mode as the theme, so their text can never go dark on a dark surface.
+  root.style.colorScheme = theme === 'light' ? 'light' : 'dark'
 }
 
 /** Keep the document language in sync for screen readers and hyphenation. */

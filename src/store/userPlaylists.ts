@@ -16,6 +16,8 @@ interface UserPlaylistsState {
   removeTrack: (id: string, trackId: string) => void
   /** Set a custom cover (data URL), or pass undefined to fall back to the derived cover. */
   setArtwork: (id: string, artwork: string | undefined) => void
+  /** Union in playlists pulled from the cloud; the newer `updatedAt` wins per id. */
+  mergeFromCloud: (incoming: UserPlaylist[]) => void
 }
 
 const STORAGE_KEY = 'monolith:playlists'
@@ -76,6 +78,23 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
         set((s) => ({
           playlists: s.playlists.map((p) => (p.id === id ? { ...p, artwork, updatedAt: Date.now() } : p)),
         })),
+
+      mergeFromCloud: (incoming) =>
+        set((s) => {
+          const byId = new Map(s.playlists.map((p) => [p.id, p]))
+          let changed = false
+          for (const p of incoming) {
+            const existing = byId.get(p.id)
+            if (!existing) {
+              byId.set(p.id, p)
+              changed = true
+            } else if (p.updatedAt > existing.updatedAt) {
+              byId.set(p.id, p)
+              changed = true
+            }
+          }
+          return changed ? { playlists: Array.from(byId.values()) } : s
+        }),
     }),
     { name: STORAGE_KEY, version: 1 },
   ),

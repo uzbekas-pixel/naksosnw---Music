@@ -60,6 +60,9 @@
   html, body, #root { height: 100%; }
   html, body {
     overflow-x: hidden;
+    /* Match UA-rendered widgets (scrollbars, form controls, the `buttontext` fallback used by
+       native buttons) to the default dark theme, so text never flips to the OS light default. */
+    color-scheme: dark;
   }
   body {
     background: var(--color-base);
@@ -114,6 +117,28 @@
     background-size: 220% 220%;
     animation: vibe-flow 14s ease-in-out infinite;
   }
+
+  /* Auth branding panel: drifting accent mesh orbs, floating notes and a wave sweep. */
+  .auth-orb {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(64px);
+    will-change: transform;
+    animation: auth-orb 18s ease-in-out infinite alternate;
+  }
+  .auth-orb-1 { top: -18%; left: -14%; }
+  .auth-orb-2 { right: -18%; bottom: -22%; animation-delay: -6s; }
+  .auth-orb-3 { top: 30%; left: 30%; animation-delay: -12s; }
+  .auth-wave { animation: auth-wave 14s ease-in-out infinite alternate; }
+  .auth-note {
+    opacity: 0;
+    animation: auth-note 16s ease-in-out infinite both;
+  }
+
+  /* Active karaoke line: a soft accent halo that lifts it off the dimmed lines around it. */
+  .lyric-glow {
+    text-shadow: 0 0 30px color-mix(in srgb, var(--color-accent) 60%, transparent);
+  }
 }
 
 /*
@@ -165,7 +190,30 @@
   to   { transform: translate3d(4%, -3%, 0) scale(calc(1.08 + var(--aura-level, 0) * 0.14)); }
 }
 
+/* Accent mesh orb: drifts diagonally while slowly breathing. */
+@keyframes auth-orb {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(7%, -6%, 0) scale(1.2); }
+}
+
+/* Sound-wave lines gliding gently from side to side. */
+@keyframes auth-wave {
+  from { transform: translateX(-5%); }
+  to   { transform: translateX(5%); }
+}
+
+/* Music note rising up through the panel, fading in at the bottom and out at the top. */
+@keyframes auth-note {
+  0%   { transform: translate3d(0, 12%, 0) rotate(-8deg); opacity: 0; }
+  15%  { opacity: 0.6; }
+  85%  { opacity: 0.6; }
+  100% { transform: translate3d(14px, -130%, 0) rotate(10deg); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aura-blob { animation: none; }
   .vibe-flow { animation: none; }
+  .auth-orb, .auth-wave, .auth-note { animation: none; }
+  /* Without motion the notes would stay invisible, so show a faint static row instead. */
+  .auth-note { opacity: 0.35; }
 }

@@ -8,7 +8,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { audioStreamUrl, CORS_HEADERS, preflight, requestUrl, sendJson } from './_providers.ts'
+import { audioStreamUrl, CORS_HEADERS, preflight, requestUrl, sendJson, type AudioStream } from './_providers.ts'
 import { VIDEO_ID } from '../../src/services/youtubeFilter.ts'
 
 /** A hung upstream socket must not leave the audio element "playing" forever with no sound. */
@@ -35,19 +35,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return
   }
 
-  let target: string | null = null
+  let stream: AudioStream | null = null
   try {
-    target = await audioStreamUrl(id)
+    stream = await audioStreamUrl(id)
   } catch {
-    target = null
+    stream = null
   }
-  if (!target) {
+  if (!stream) {
     sendJson(res, 502, { error: 'No audio stream for this video' })
     return
   }
 
   try {
-    await proxy(req, res, target)
+    await proxy(req, res, stream)
   } catch {
     // The client may already be receiving bytes; only fall back to JSON when nothing was sent.
     if (!res.headersSent) sendJson(res, 502, { error: 'Stream failed' })
@@ -55,23 +55,29 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 }
 
-/** Content type for the proxy response; googlevideo advertises it on the URL as `mime=audio%2F…`. */
-function contentType(target: string, upstream: string | null): string {
-  if (upstream) return upstream
+/**
+ * Content type for the proxy response. The resolved MIME (from the actual format) wins, so the
+ * browser sees exactly what it is being fed — `audio/mp4` vs `audio/webm` decides whether iOS can
+ * decode it at all. The upstream header is the next best signal, then googlevideo's `mime=` query.
+ */
+function contentType(stream: AudioStream, upstream: string | null): string {
+  if (stream.mime) return stream.mime
+  if (upstream && /^(?:audio|video)\//i.test(upstream)) return upstream
   try {
-    const mime = new URL(target).searchParams.get('mime')
+    const mime = new URL(stream.url).searchParams.get('mime')
     if (mime) return mime
   } catch {
     /* not a parseable URL: fall through to the default */
   }
-  return 'audio/webm'
+  return 'audio/mp4'
 }
 
 /**
  * Copy the audio bytes upstream -> client, preserving Range semantics so seeking works. The upstream
  * connection is bounded by a time-to-first-byte timeout.
  */
-async function proxy(req: IncomingMessage, res: ServerResponse, target: string): Promise<void> {
+async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStream): Promise<void> {
+  const target = stream.url
   const range = req.headers.range
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
@@ -96,7 +102,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, target: string):
   }
 
   const headers: Record<string, string> = {
-    'Content-Type': contentType(target, upstream.headers.get('content-type')),
+    'Content-Type': contentType(stream, upstream.headers.get('content-type')),
     'Accept-Ranges': 'bytes',
     ...CORS_HEADERS,
   }

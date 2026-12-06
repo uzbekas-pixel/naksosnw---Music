@@ -138,6 +138,39 @@ function firstResult<T>(tasks: Promise<T | null>[]): Promise<T | null> {
   })
 }
 
+/**
+ * Resolve with the first result that satisfies `preferred`; otherwise, once every task has settled,
+ * with the first non-null (non-preferred) result, or null. Lets the stream race stay parallel while
+ * making a browser-compatible stream beat a faster one: a decodable `audio/mp4` wins as soon as it
+ * answers, and a `webm`/opus stream is only accepted after nothing better turned up anywhere.
+ */
+function firstPreferred<T>(tasks: Promise<T | null>[], preferred: (value: T) => boolean): Promise<T | null> {
+  if (tasks.length === 0) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let pending = tasks.length
+    let fallback: T | null = null
+    let settled = false
+    const finish = (value: T | null) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    for (const task of tasks) {
+      void task
+        .then((value) => {
+          if (value !== null) {
+            if (preferred(value)) { finish(value); return }
+            fallback ??= value
+          }
+          if (--pending === 0) finish(fallback)
+        })
+        .catch(() => {
+          if (--pending === 0) finish(fallback)
+        })
+    }
+  })
+}
+
 /* ----------------------------------------- normalization --------------------------------------- */
 
 interface Thumb {
@@ -304,33 +337,71 @@ interface PipedStreams {
   audioStreams?: PipedStream[]
 }
 
+/** One resolved, browser-playable audio stream and the MIME the proxy must advertise for it. */
+export interface AudioStream {
+  url: string
+  mime?: string
+}
+
 /** What an instance can tell us about one video, in one request. */
 interface ProviderVideo {
   title?: string
   artist?: string
   duration?: number
   thumbnail?: string
-  streamUrl?: string
+  stream?: AudioStream
 }
 
-/** Highest-bitrate audio-only stream with a usable URL, or undefined when none qualify. */
-function bestInvidiousAudio(formats: InvidiousFormat[]): InvidiousFormat | undefined {
+/** Strip codec parameters: `audio/mp4; codecs="…"` -> `audio/mp4`. */
+function baseMime(mime: string | undefined): string | undefined {
+  if (!mime) return undefined
+  const base = mime.split(';')[0]?.trim().toLowerCase()
+  return base || undefined
+}
+
+/**
+ * Codec preference for browser playback. `audio/mp4` (m4a/AAC) plays everywhere, including iOS,
+ * Safari and most Android WebViews; `webm`/`opus` is rejected by them with "Source not found or not
+ * supported", so a higher-bitrate Opus stream must never win over a decodable m4a one.
+ */
+function codecPreference(mime: string | undefined): number {
+  const base = baseMime(mime)
+  if (!base) return 0
+  if (base.includes('mp4') || base.includes('m4a') || base.includes('aac')) return 2
+  if (base.includes('mpeg') || base.includes('mp3')) return 1
+  return 0
+}
+
+/** True when candidate A is the better pick: a more compatible codec wins, then the higher bitrate. */
+function isBetterAudio(
+  mimeA: string | undefined,
+  bitrateA: string | number | undefined,
+  mimeB: string | undefined,
+  bitrateB: string | number | undefined,
+): boolean {
+  const preference = codecPreference(mimeA) - codecPreference(mimeB)
+  if (preference !== 0) return preference > 0
+  return Number(bitrateA ?? 0) > Number(bitrateB ?? 0)
+}
+
+/** Best (most compatible, then highest-bitrate) audio-only Invidious format, or undefined. */
+function bestInvidiousAudio(formats: InvidiousFormat[]): AudioStream | undefined {
   let best: InvidiousFormat | undefined
   for (const format of formats) {
     if (!(format.type ?? '').startsWith('audio') || !isStreamUrl(format.url)) continue
-    if (!best || Number(format.bitrate ?? 0) > Number(best.bitrate ?? 0)) best = format
+    if (!best || isBetterAudio(format.type, format.bitrate, best.type, best.bitrate)) best = format
   }
-  return best
+  return best?.url ? { url: best.url, mime: baseMime(best.type) } : undefined
 }
 
-/** Highest-bitrate Piped audio-only stream with a usable URL, or undefined when none qualify. */
-function bestPipedAudio(formats: PipedStream[]): PipedStream | undefined {
+/** Best (most compatible, then highest-bitrate) audio-only Piped stream, or undefined. */
+function bestPipedAudio(formats: PipedStream[]): AudioStream | undefined {
   let best: PipedStream | undefined
   for (const format of formats) {
     if (!(format.mimeType ?? '').startsWith('audio') || !isStreamUrl(format.url)) continue
-    if (!best || (format.bitrate ?? 0) > (best.bitrate ?? 0)) best = format
+    if (!best || isBetterAudio(format.mimeType, format.bitrate, best.mimeType, best.bitrate)) best = format
   }
-  return best
+  return best?.url ? { url: best.url, mime: baseMime(best.mimeType) } : undefined
 }
 
 /** One Invidious instance's metadata + stream URL. `local=true` keeps the stream on the instance. */
@@ -342,7 +413,7 @@ async function invidiousVideoHost(host: string, id: string): Promise<ProviderVid
     artist: data.author,
     duration: data.lengthSeconds,
     thumbnail: pickThumbnail(data.videoThumbnails),
-    streamUrl: bestInvidiousAudio(data.adaptiveFormats ?? [])?.url,
+    stream: bestInvidiousAudio(data.adaptiveFormats ?? []),
   }
 }
 
@@ -355,7 +426,7 @@ async function pipedVideoHost(host: string, id: string): Promise<ProviderVideo |
     artist: data.uploader,
     duration: data.duration,
     thumbnail: data.thumbnailUrl,
-    streamUrl: bestPipedAudio(data.audioStreams ?? [])?.url,
+    stream: bestPipedAudio(data.audioStreams ?? []),
   }
 }
 
@@ -389,15 +460,46 @@ export async function videoInfo(id: string): Promise<ApiTrack | null> {
   }
 }
 
-/** The best audio-only stream URL for a video, from whichever instance returns one first. */
-export async function audioStreamUrl(id: string): Promise<string | null> {
+/**
+ * Probe a resolved stream URL with a tiny Range request. A googlevideo URL routinely answers 403 to
+ * a datacenter IP (Vercel), and handing such a URL to the audio element is precisely what surfaced
+ * as "Source not found or not supported" — so only a URL that really answers 200/206 is accepted.
+ */
+async function verifyStream(url: string, timeoutMs = 6000): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      headers: { Range: 'bytes=0-1', 'User-Agent': USER_AGENT, Referer: 'https://www.youtube.com/' },
+      signal: controller.signal,
+    })
+    void res.body?.cancel()
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The best audio stream for a video that both resolves *and* actually answers. Instances are asked
+ * in parallel; each candidate is verified before it is handed back, so the proxy never returns a
+ * 403 body. A browser-compatible `audio/mp4` (m4a/AAC) — or an mp3 — beats a faster `webm`/opus
+ * stream, because iOS, Safari and Android WebViews reject webm/opus outright (see `codecPreference`);
+ * the winning MIME travels with the URL so the proxy can forward it verbatim.
+ */
+export async function audioStreamUrl(id: string): Promise<AudioStream | null> {
   if (!VIDEO_ID.test(id)) return null
   const tasks = [
     ...INVIDIOUS_INSTANCES.map((host) => invidiousVideoHost(host, id)),
     ...PIPED_INSTANCES.map((host) => pipedVideoHost(host, id)),
-  ].map((video) => video.then((hit) => (hit?.streamUrl ? { url: hit.streamUrl } : null)))
-  const result = await firstResult<{ url: string }>(tasks)
-  return result?.url ?? null
+  ].map(async (video) => {
+    const stream = (await video)?.stream
+    if (!stream) return null
+    return (await verifyStream(stream.url)) ? stream : null
+  })
+  return firstPreferred<AudioStream>(tasks, (stream) => codecPreference(stream.mime) >= 1)
 }
 
 /* ------------------------------------------ playlists ------------------------------------------ */

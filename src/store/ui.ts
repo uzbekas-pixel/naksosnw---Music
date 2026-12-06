@@ -17,10 +17,18 @@ interface UiState {
   shortcutsOpen: boolean
   openShortcuts: () => void
   closeShortcuts: () => void
-  /** The local profile drawer, opened from the header avatar. */
+  /** The account profile modal, opened from the header account button when signed in. */
   profileOpen: boolean
   openProfile: () => void
   closeProfile: () => void
+  /** The cloud account / auth modal, opened from the header account button. */
+  authOpen: boolean
+  openAuth: () => void
+  closeAuth: () => void
+  /** The listening-history bottom sheet (queue + recently played), also opened from the profile. */
+  queueOpen: boolean
+  openQueue: () => void
+  closeQueue: () => void
 }
 
 /** Small cross-component UI state that is not worth lifting into a view's props. */
@@ -40,4 +48,10 @@ export const useUi = create<UiState>((set) => ({
   profileOpen: false,
   openProfile: () => set({ profileOpen: true }),
   closeProfile: () => set({ profileOpen: false }),
+  authOpen: false,
+  openAuth: () => set({ authOpen: true }),
+  closeAuth: () => set({ authOpen: false }),
+  queueOpen: false,
+  openQueue: () => set({ queueOpen: true }),
+  closeQueue: () => set({ queueOpen: false }),
 }))

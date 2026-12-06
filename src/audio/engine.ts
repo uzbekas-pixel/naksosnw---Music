@@ -5,11 +5,17 @@ export type EngineEvent =
 
 export type PlayResult = 'started' | 'aborted' | 'blocked'
 
-const ERROR_MESSAGES: Record<number, string> = {
-  1: 'Playback aborted',
-  2: 'Network error',
-  3: 'Decoding error',
-  4: 'Source not found or not supported',
+/**
+ * A page served over HTTPS cannot load an `http://` media source — the browser blocks it as mixed
+ * content before the element receives a single byte, so the track silently fails and is skipped.
+ * Public providers (Invidious / Piped instances, a pasted audio link) still hand out plain-HTTP
+ * URLs on occasion while serving the identical resource over TLS, so on a secure origin the scheme
+ * is upgraded to `https://`. Relative, `blob:` and `data:` URLs — and anything on an insecure page
+ * — are returned untouched.
+ */
+function secureSrc(src: string): string {
+  if (window.location.protocol !== 'https:' || !src.startsWith('http://')) return src
+  return `https://${src.slice('http://'.length)}`
 }
 
 class AudioEngine {
@@ -48,10 +54,12 @@ class AudioEngine {
    */
   load(src: string, cors = false) {
     this.switching = true
-    if (this.currentSrc !== src) {
-      this.currentSrc = src
+    // Upgrade an insecure plain-HTTP source before it reaches the element (see `secureSrc`).
+    const next = secureSrc(src)
+    if (this.currentSrc !== next) {
+      this.currentSrc = next
       this.el.crossOrigin = cors ? 'anonymous' : null
-      this.el.src = src
+      this.el.src = next
     } else {
       this.el.load()
     }
@@ -136,9 +144,13 @@ class AudioEngine {
     return 0
   }
 
-  get errorMessage(): string | null {
-    const err = this.el.error
-    return err ? (ERROR_MESSAGES[err.code] ?? 'Playback error') : null
+  /**
+   * The `MediaError` code while the element sits on a failed source, else null: 1 = aborted,
+   * 2 = network, 3 = decode, 4 = source not supported. Kept as a bare code so the caller can render
+   * a localised message — this low-level module ships no user-facing English string.
+   */
+  get errorCode(): number | null {
+    return this.el.error ? this.el.error.code : null
   }
 
   /**

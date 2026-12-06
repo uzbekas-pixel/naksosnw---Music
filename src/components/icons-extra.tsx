@@ -124,6 +124,21 @@ export const ArrowUpRightIcon = (p: IconProps) => (
     <path d="M8 7h9v9" />
   </Svg>
 )
+export const ShareIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="18" cy="5" r="3" />
+    <circle cx="6" cy="12" r="3" />
+    <circle cx="18" cy="19" r="3" />
+    <path d="M8.59 13.51l6.83 3.98" />
+    <path d="M15.41 6.51L8.59 10.49" />
+  </Svg>
+)
+export const LinkIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  </Svg>
+)
 /** Telegram paper-plane mark (single-path official logo, 240×240 source box). */
 export const TelegramIcon = ({ size = 20, ...rest }: IconProps) => (
   <svg width={size} height={size} viewBox="0 0 240 240" fill="currentColor" aria-hidden="true" {...rest}>

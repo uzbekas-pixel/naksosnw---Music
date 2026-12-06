@@ -1,4 +1,5 @@
 import { engine } from '@/audio/engine'
+import { youtubeAudio } from '@/audio/youtube'
 import { activateAudioGraph } from '@/audio/graph'
 import { initCrossfade } from '@/audio/crossfade'
 import { startOutputGuard } from '@/audio/outputGuard'
@@ -8,7 +9,7 @@ import { t } from '@/lib/i18n'
 import { resolveArtwork } from '@/services/defaultCovers'
 import { useHistory } from '@/store/history'
 import { useLocalTracks } from '@/store/localTracks'
-import { engineHandlers, usePlayer } from '@/store/player'
+import { engineHandlers, usePlayer, youtubeHandlers } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
 import { useSettings } from '@/store/settings'
@@ -67,6 +68,17 @@ export function initAudio() {
   engine.on('durationchange', () => progress.setDuration(engine.duration))
   engine.on('progress', () => progress.setBuffered(engine.bufferedEnd))
 
+  // 3b. Hidden IFrame fallback -> player / progress. Wired like the engine, so a track that fell
+  //     back to the iframe drives the same status, loading state, seek bar and duration a direct
+  //     stream would — the UI cannot tell the two sources apart.
+  youtubeAudio.on('playing', youtubeHandlers.playing)
+  youtubeAudio.on('paused', youtubeHandlers.paused)
+  youtubeAudio.on('buffering', youtubeHandlers.buffering)
+  youtubeAudio.on('ended', youtubeHandlers.ended)
+  youtubeAudio.on('error', youtubeHandlers.error)
+  youtubeAudio.on('timeupdate', () => progress.setTime(youtubeAudio.currentTime))
+  youtubeAudio.on('duration', () => progress.setDuration(youtubeAudio.duration))
+
   // 4. Media Session: lock-screen buttons call the SAME store actions as the UI.
   registerActions({
     play: () => usePlayer.getState().play(),
@@ -93,9 +105,16 @@ export function initAudio() {
   const positionEvents = ['loadedmetadata', 'durationchange', 'play', 'pause', 'seeked', 'ratechange'] as const
   for (const e of positionEvents) engine.on(e, () => updatePositionState(engine.el))
 
-  // 7. Returning from background: timers may have been throttled, so re-sync from the element.
+  // 7. Returning from background: timers may have been throttled, so re-sync from the active source.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
+    // The hidden IFrame is the source: the engine's fields are stale, so read from the iframe and
+    // let its own events own the play/pause status.
+    if (youtubeAudio.activeVideoId !== null) {
+      progress.setTime(youtubeAudio.currentTime)
+      progress.setDuration(youtubeAudio.duration)
+      return
+    }
     progress.setTime(engine.currentTime)
     progress.setDuration(engine.duration)
     progress.setBuffered(engine.bufferedEnd)
@@ -126,9 +145,15 @@ export function initAudio() {
     if (state.errorSeq === seenErrorSeq) return
     seenErrorSeq = state.errorSeq
     const reason = state.error
+    // A network / unsupported-source failure on an online or imported track is nearly always the
+    // browser blocking an insecure (http) or CORS-denied stream, so name that cause explicitly
+    // instead of showing only the generic "couldn't play" skip line.
+    const blocked = reason === 'player.error.network' || reason === 'player.error.source'
     const message = state.fatal
       ? t('player.playbackStopped')
-      : t('player.playbackFailed', { title: state.current?.title ?? '' })
-    useLocalTracks.getState().notify('error', message, reason ? [reason] : [])
+      : blocked && state.current?.online
+        ? t('player.streamUnavailable')
+        : t('player.playbackFailed', { title: state.current?.title ?? '' })
+    useLocalTracks.getState().notify('error', message, reason ? [t(reason)] : [])
   })
 }

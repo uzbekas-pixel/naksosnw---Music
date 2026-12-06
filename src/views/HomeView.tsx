@@ -11,9 +11,9 @@ import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { resolveArtwork } from '@/services/defaultCovers'
+import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
-import { useProfile } from '@/store/profile'
 import { useSettings } from '@/store/settings'
 import { useUi } from '@/store/ui'
 
@@ -192,7 +192,7 @@ export function HomeView() {
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
-  const profileName = useProfile((s) => s.name)
+  const accountName = useAuth((s) => s.name)
   const accent = useSettings((s) => s.accent)
 
   // The whole page is tinted by the cover of whatever is playing right now. A generated cover is
@@ -210,8 +210,8 @@ export function HomeView() {
 
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          {/* Only greets once a nickname exists, so a fresh install stays neutral. */}
-          {profileName && <p className="text-sm text-dim">{t('profile.welcome', { name: profileName })}</p>}
+          {/* Only greets once the account has a display name, so a signed-out install stays neutral. */}
+          {accountName && <p className="text-sm text-dim">{t('auth.welcomeBack', { name: accountName })}</p>}
           <h1 className="min-w-0 text-2xl font-semibold text-fg">{t('home.title')}</h1>
         </div>
         <button

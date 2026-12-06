@@ -189,7 +189,9 @@ async function directStreamUrl(videoId: string): Promise<string | null> {
   try {
     raw = await youtubeDl(
       `https://www.youtube.com/watch?v=${videoId}`,
-      { getUrl: true, format: 'bestaudio/best', noWarnings: true, noPlaylist: true },
+      // Prefer an m4a/AAC audio-only stream: it decodes on every browser, while yt-dlp's default
+      // `bestaudio` is often webm/opus, which iOS, Safari and Android WebViews reject outright.
+      { getUrl: true, format: 'bestaudio[ext=m4a]/bestaudio', noWarnings: true, noPlaylist: true },
       { timeout: UPSTREAM_TIMEOUT_MS },
     )
   } catch (error) {
@@ -216,7 +218,7 @@ function contentType(target: string, upstream: string | null): string {
   if (upstream) return upstream
   const mime = new URL(target).searchParams.get('mime')
   if (mime) return mime
-  return 'audio/webm'
+  return 'audio/mp4'
 }
 
 /**

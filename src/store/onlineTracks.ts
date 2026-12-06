@@ -45,9 +45,15 @@ function youtubeId(id: string): string | null {
   return match ? match[1] : null
 }
 
-/** Guarantee every online track shows a cover: keep provider artwork, else a built-in default. */
+/**
+ * Every online track is given the built-in generated cover — its provider thumbnail is discarded.
+ * External artwork (a YouTube `i.ytimg.com` frame, a Deezer / Audius image) is deliberately never
+ * fetched, so a card cannot 403, letterbox a cropped 16:9 frame, or depend on a remote host. The
+ * stored value is a theme-agnostic marker re-tinted at render time (see `services/defaultCovers.ts`).
+ * Applied on every read and add, so a previously saved remote thumbnail is repaired on next launch.
+ */
 function withCover(track: Track): Track {
-  return track.artwork ? track : { ...track, artwork: defaultCover(track.id) }
+  return { ...track, artwork: defaultCover(track.id) }
 }
 
 /**
@@ -133,9 +139,13 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
     // (offline) simply leaves the library to the demo / imported tracks.
     const chart = await chartTracks()
     if (chart.length === 0) return
-    set({ tracks: chart })
-    write(chart)
-    publish(chart)
+    // Merge rather than replace: a cloud sync may have restored saved tracks from the account
+    // while the chart was in flight, and those must survive (skip ids already present).
+    const known = new Set(get().tracks.map((t) => t.id))
+    const seed = [...get().tracks, ...chart.filter((t) => !known.has(t.id))]
+    set({ tracks: seed })
+    write(seed)
+    publish(seed)
   },
 
   add: (incoming) => {

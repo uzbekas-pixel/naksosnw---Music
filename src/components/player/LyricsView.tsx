@@ -265,8 +265,8 @@ export function LyricsView({ track }: { track: Track }) {
                   onClick={() => seek(line.time)}
                   className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
                     active
-                      ? 'scale-105 text-lg font-bold text-accent md:text-2xl lg:text-3xl'
-                      : 'text-lg font-medium text-fg opacity-40 hover:opacity-70 md:text-xl lg:text-2xl'
+                      ? 'lyric-glow scale-105 text-xl font-bold text-accent sm:text-2xl lg:text-3xl'
+                      : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
                   }`}
                 >
                   {line.text || '\u00A0'}

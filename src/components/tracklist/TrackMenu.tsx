@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, ShareIcon, TrashIcon } from '@/components/icons-extra'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
+import { ShareSheet } from '@/components/share/ShareSheet'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
 import { useT } from '@/lib/i18n'
 import { useUserPlaylists } from '@/store/userPlaylists'
@@ -37,6 +38,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('main')
   const [editing, setEditing] = useState(false)
+  const [sharing, setSharing] = useState(false)
   const [desktop, setDesktop] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -158,6 +160,18 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     <PencilIcon size={16} className="text-dim" />
                     {t('menu.editInfo')}
                   </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => {
+                      setOpen(false)
+                      setSharing(true)
+                    }}
+                  >
+                    <ShareIcon size={16} className="text-dim" />
+                    {t('menu.share')}
+                  </button>
                   {track.online && (
                     <button
                       role="menuitem"
@@ -256,6 +270,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
         )}
 
       {editing && <TrackInfoEditor track={track} onClose={() => setEditing(false)} />}
+      {sharing && <ShareSheet track={track} onClose={() => setSharing(false)} />}
     </>
   )
 }
