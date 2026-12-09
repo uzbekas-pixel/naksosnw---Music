@@ -3,7 +3,7 @@ import { useHistory } from '@/store/history'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
-import { ChevronDownIcon, PauseIcon, PlayIcon } from '@/components/icons'
+import { ChevronDownIcon, PauseIcon, PlayIcon, RadioIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { Artwork } from './Artwork'
 import type { Track } from '@/data/types'
@@ -17,6 +17,9 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
   const t = useT()
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
+  const smartAutoplay = usePlayer((s) => s.smartAutoplay)
+  const autoplayLoading = usePlayer((s) => s.autoplayLoading)
+  const toggleSmartAutoplay = usePlayer((s) => s.toggleSmartAutoplay)
   const entries = useHistory((s) => s.entries)
   const clearHistory = useHistory((s) => s.clear)
 
@@ -54,6 +57,36 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
           <IconButton label={t('queue.close')} size="sm" onClick={onClose}>
             <ChevronDownIcon size={20} />
           </IconButton>
+        </div>
+
+        {/* Smart Autoplay: keep the queue going with related online tracks when it runs out. */}
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <RadioIcon size={16} className={smartAutoplay ? 'shrink-0 text-accent' : 'shrink-0 text-dim'} />
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-fg">{t('autoplay.title')}</p>
+              <p className={`truncate text-[11px] ${autoplayLoading ? 'text-accent' : 'text-dim'}`}>
+                {autoplayLoading ? t('autoplay.loading') : t('autoplay.hint')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={smartAutoplay}
+            aria-label={t('autoplay.title')}
+            onClick={toggleSmartAutoplay}
+            className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors ${
+              smartAutoplay ? 'border-accent/60 bg-accent/30' : 'border-line bg-raised-2'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-all duration-200 motion-reduce:transition-none ${
+                smartAutoplay ? 'left-[20px] bg-accent' : 'left-[2px] bg-dim'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Content */}

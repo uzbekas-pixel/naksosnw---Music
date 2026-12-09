@@ -9,6 +9,32 @@ export type AudioQuality = 'normal' | 'high' | 'lossless'
 /** Interface language. User content (titles, artists, playlist names) is never translated. */
 export type Language = 'en' | 'uz' | 'ru'
 
+/** Curated UI typefaces. */
+export type FontKey = 'default' | 'geometric' | 'editorial' | 'mono' | 'display'
+
+export interface FontOption {
+  id: FontKey
+  labelKey: TKey
+  /**
+   * Every stack leads with a bundled face (Geist) where sensible and otherwise walks through widely
+   * installed system faces, so Latin, Cyrillic and Uzbek glyphs (`o'`, `g'`, `sh`, `ch`) always
+   * resolve — a missing glyph falls through to the next family in the list.
+   */
+  stack: string
+}
+
+/** The selectable fonts, in picker order. */
+export const FONTS: readonly FontOption[] = [
+  { id: 'default', labelKey: 'settings.font.default', stack: '"Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { id: 'geometric', labelKey: 'settings.font.geometric', stack: '"Century Gothic", "Avenir Next", "Futura", "Trebuchet MS", "Geist Variable", ui-sans-serif, system-ui, sans-serif' },
+  { id: 'editorial', labelKey: 'settings.font.editorial', stack: 'Georgia, "Times New Roman", "Noto Serif", ui-serif, serif' },
+  { id: 'mono', labelKey: 'settings.font.mono', stack: '"Geist Mono Variable", ui-monospace, "SF Mono", Consolas, "Cascadia Mono", Menlo, monospace' },
+  { id: 'display', labelKey: 'settings.font.display', stack: '"SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "Geist Variable", ui-sans-serif, system-ui, sans-serif' },
+]
+
+/** Which custom backdrop layer (if any) is shown behind the app. */
+export type BackdropKind = 'none' | 'image' | 'video'
+
 export type EqPreset = 'flat' | 'bassBoost' | 'vocal' | 'pop' | 'rock' | 'electronic' | 'custom'
 
 /** Speed/vibe presets. Anything tweaked by hand becomes 'custom'. */
@@ -116,6 +142,8 @@ export const ACCENTS: AccentOption[] = [
 const DEFAULT_THEME: ThemeKey = 'obsidian'
 const DEFAULT_ACCENT = '#FFB020'
 const DEFAULT_LANGUAGE: Language = 'en'
+const DEFAULT_FONT: FontKey = 'default'
+const DEFAULT_BACKDROP_KIND: BackdropKind = 'none'
 const STORAGE_KEY = 'monolith:settings'
 
 interface SettingsState {
@@ -136,6 +164,14 @@ interface SettingsState {
   reverbMix: number
   /** The active quick vibe, or 'custom' once a control is tweaked by hand. */
   vibePreset: VibePreset
+  /** UI typeface preference. */
+  fontFamily: FontKey
+  /** Which custom backdrop is active (none / a still image / a muted looping video). */
+  backdropKind: BackdropKind
+  /** Custom background image as a URL or a stored data URL; null when unset. */
+  backdropImage: string | null
+  /** Custom background video as a URL or a stored data URL; null when unset. */
+  backdropVideo: string | null
   setTheme: (theme: ThemeKey) => void
   setAccent: (accent: string) => void
   setQuality: (quality: AudioQuality) => void
@@ -147,6 +183,13 @@ interface SettingsState {
   setPlaybackRate: (rate: number) => void
   setPreservesPitch: (preserve: boolean) => void
   setReverbMix: (mix: number) => void
+  setFontFamily: (font: FontKey) => void
+  /** Set (or clear with null) the custom background image; enables the image backdrop. */
+  setBackdropImage: (src: string | null) => void
+  /** Set (or clear with null) the custom background video; enables the video backdrop. */
+  setBackdropVideo: (src: string | null) => void
+  /** Drop both custom backdrops and return to the plain theme background. */
+  resetBackdrop: () => void
 }
 
 /** Push the curve into the Web Audio graph, building it on first use. */
@@ -197,13 +240,17 @@ export function onAccentFor(accent: string): string {
 }
 
 /** Override the design tokens the Tailwind utilities read from. */
-export function applyAppearance(theme: ThemeKey, accent: string): void {
+export function applyAppearance(theme: ThemeKey, accent: string, backdropActive = false): void {
   if (typeof document === 'undefined') return
   const palette = THEMES[theme] ?? THEMES[DEFAULT_THEME]
   const root = document.documentElement
-  root.style.setProperty('--color-base', palette.base)
-  root.style.setProperty('--color-raised', palette.raised)
-  root.style.setProperty('--color-raised-2', palette.raised2)
+  // While a custom backdrop is behind the app the surfaces turn translucent so it shows through
+  // everywhere (shell, drawers, cards), not just at the edges. The canvas — which seeds the page
+  // background — stays fully opaque so the page still reads correctly if the media never loads.
+  root.style.setProperty('--color-canvas', palette.base)
+  root.style.setProperty('--color-base', surfaceTint(palette.base, SURFACE_MIX.base, backdropActive))
+  root.style.setProperty('--color-raised', surfaceTint(palette.raised, SURFACE_MIX.raised, backdropActive))
+  root.style.setProperty('--color-raised-2', surfaceTint(palette.raised2, SURFACE_MIX.raised2, backdropActive))
   root.style.setProperty('--color-fg', palette.fg)
   root.style.setProperty('--color-dim', palette.dim)
   root.style.setProperty('--color-line', palette.line)
@@ -215,10 +262,47 @@ export function applyAppearance(theme: ThemeKey, accent: string): void {
   root.style.colorScheme = theme === 'light' ? 'light' : 'dark'
 }
 
+/**
+ * How opaque each surface stays while a custom backdrop is active, as a percentage of its theme
+ * colour. Deliberately low, so the photo or clip reads clearly through the shell, drawers, cards
+ * and detail views instead of being buried under a dark box; copy stays legible because the scrim
+ * is light and `[data-backdrop='on']` adds a theme-adaptive text shadow (see index.css).
+ */
+const SURFACE_MIX = { base: 34, raised: 28, raised2: 44 } as const
+
+/** The theme colour at full strength, or a translucent tint of it while a backdrop is active. */
+function surfaceTint(color: string, percent: number, backdropActive: boolean): string {
+  return backdropActive ? `color-mix(in srgb, ${color} ${percent}%, transparent)` : color
+}
+
+/** True when a custom backdrop is selected *and* actually has a source to render. */
+export function hasCustomBackdrop(state: {
+  backdropKind: BackdropKind
+  backdropImage: string | null
+  backdropVideo: string | null
+}): boolean {
+  if (state.backdropKind === 'video') return Boolean(state.backdropVideo)
+  if (state.backdropKind === 'image') return Boolean(state.backdropImage)
+  return false
+}
+
+/** Re-paint the document from the current store state (theme, accent and backdrop translucency). */
+function syncAppearance(state: SettingsState): void {
+  applyAppearance(state.theme, state.accent, hasCustomBackdrop(state))
+}
+
 /** Keep the document language in sync for screen readers and hyphenation. */
 export function applyLanguage(language: Language): void {
   if (typeof document === 'undefined') return
   document.documentElement.lang = language
+}
+
+/** Override the UI typeface. Setting `--font-sans` at the root cascades to `body` and every
+ * `font-sans` utility, so the whole interface (player, lyrics, lists) follows the preference. */
+export function applyFont(font: FontKey): void {
+  if (typeof document === 'undefined') return
+  const stack = (FONTS.find((option) => option.id === font) ?? FONTS[0]).stack
+  document.documentElement.style.setProperty('--font-sans', stack)
 }
 
 export const useSettings = create<SettingsState>()(
@@ -235,14 +319,18 @@ export const useSettings = create<SettingsState>()(
       preservesPitch: DEFAULT_PRESERVES_PITCH,
       reverbMix: DEFAULT_REVERB_MIX,
       vibePreset: DEFAULT_VIBE,
+      fontFamily: DEFAULT_FONT,
+      backdropKind: DEFAULT_BACKDROP_KIND,
+      backdropImage: null,
+      backdropVideo: null,
 
       setTheme: (theme) => {
         set({ theme })
-        applyAppearance(theme, get().accent)
+        syncAppearance(get())
       },
       setAccent: (accent) => {
         set({ accent })
-        applyAppearance(get().theme, accent)
+        syncAppearance(get())
       },
       setQuality: (quality) => set({ quality }),
       setCrossfade: (crossfade) => set({ crossfade }),
@@ -281,13 +369,38 @@ export const useSettings = create<SettingsState>()(
         set({ reverbMix: clamped, vibePreset: 'custom' })
         syncVibe(get().playbackRate, get().preservesPitch, clamped)
       },
+      setFontFamily: (fontFamily) => {
+        set({ fontFamily })
+        applyFont(fontFamily)
+      },
+      setBackdropImage: (backdropImage) => {
+        // Clearing the image falls back to a stored video (if any), else the plain theme background.
+        const backdropKind: BackdropKind = backdropImage ? 'image' : get().backdropVideo ? 'video' : 'none'
+        set({ backdropImage, backdropKind })
+        syncAppearance(get())
+      },
+      setBackdropVideo: (backdropVideo) => {
+        const backdropKind: BackdropKind = backdropVideo ? 'video' : get().backdropImage ? 'image' : 'none'
+        set({ backdropVideo, backdropKind })
+        syncAppearance(get())
+      },
+      resetBackdrop: () => {
+        set({ backdropImage: null, backdropVideo: null, backdropKind: 'none' })
+        syncAppearance(get())
+      },
     }),
     {
       name: STORAGE_KEY,
       version: 1,
       onRehydrateStorage: () => (state) => {
-        applyAppearance(state?.theme ?? DEFAULT_THEME, state?.accent ?? DEFAULT_ACCENT)
+        // A restored custom backdrop makes the surfaces translucent again from the very first paint.
+        applyAppearance(
+          state?.theme ?? DEFAULT_THEME,
+          state?.accent ?? DEFAULT_ACCENT,
+          state ? hasCustomBackdrop(state) : false,
+        )
         applyLanguage(state?.language ?? DEFAULT_LANGUAGE)
+        applyFont(state?.fontFamily ?? DEFAULT_FONT)
         // Seed the saved curve; the graph itself is built on the first playback gesture.
         setEqGains(state?.eqGains ?? DEFAULT_EQ_GAINS)
         // Restore the saved speed / pitch / reverb on the audio element and the graph.

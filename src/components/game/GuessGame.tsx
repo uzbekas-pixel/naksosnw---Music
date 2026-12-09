@@ -501,7 +501,7 @@ export function GuessGame() {
       />
 
       <div
-        className={`hairline relative z-10 flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-md bg-raised p-4 shadow-float transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`backdrop-glass hairline relative z-10 flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-md bg-raised p-4 shadow-float transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
         }`}
       >

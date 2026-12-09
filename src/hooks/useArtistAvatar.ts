@@ -17,9 +17,14 @@ export function useArtistAvatar(name: string): string | null | undefined {
   useEffect(() => {
     if (readCachedArtistAvatar(name) !== undefined) return
     let cancelled = false
-    void fetchArtistAvatar(name).then((url) => {
-      if (!cancelled) setResolved({ name, url })
-    })
+    void fetchArtistAvatar(name)
+      .then((url) => {
+        if (!cancelled) setResolved({ name, url })
+      })
+      .catch(() => {
+        // A failed lookup (offline / CORS / timeout) is a normal miss — resolve to null silently.
+        if (!cancelled) setResolved({ name, url: null })
+      })
     return () => {
       cancelled = true
     }

@@ -51,7 +51,7 @@ export function NowPlayingModal({
     (scrollRef.current?.scrollTop ?? 0) <= 0 &&
     !(
       target instanceof Element &&
-      target.closest('button, a, input, [role="slider"], [role="menu"]')
+      target.closest('button, a, input, textarea, [role="slider"], [role="menu"]')
     )
 
   // Swipe down anywhere on the sheet to minimize back to the mini-bar.
@@ -107,7 +107,7 @@ export function NowPlayingModal({
       <div
         onTouchStart={sheetSwipe.onTouchStart}
         onTouchEnd={sheetSwipe.onTouchEnd}
-        className={`absolute inset-x-0 top-0 flex h-[100dvh] w-full touch-pan-y flex-col overflow-x-hidden bg-base text-fg transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`backdrop-glass absolute inset-x-0 top-0 flex h-[100dvh] w-full touch-pan-y flex-col overflow-x-hidden bg-base text-fg transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >

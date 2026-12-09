@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { PauseIcon, PlayIcon } from '@/components/icons'
+import { LyricsIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { CheckIcon, PlusIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { formatTime } from '@/lib/format'
@@ -19,9 +19,11 @@ interface RowProps {
   query: string
   /** Already in the library: the save action becomes a no-op "Saved" state. */
   added: boolean
+  /** Lyric line that matched the query, when this track came from a lyrics search. */
+  snippet?: string
 }
 
-const OnlineRow = memo(function OnlineRow({ track, index, results, query, added }: RowProps) {
+const OnlineRow = memo(function OnlineRow({ track, index, results, query, added, snippet }: RowProps) {
   const t = useT()
   const isCurrent = usePlayer((s) => s.current?.id === track.id)
   const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
@@ -64,6 +66,13 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added 
             <span className="truncate">{track.artist}</span>
             {track.duration ? <span className="tnum shrink-0 font-mono text-[11px] text-dim/70">{formatTime(track.duration)}</span> : null}
           </span>
+          {/* Why a lyrics search surfaced this track: the line the query was found in. */}
+          {snippet ? (
+            <span className="mt-1 flex items-start gap-1.5 text-xs italic text-dim">
+              <LyricsIcon size={12} className="mt-0.5 shrink-0 text-accent/70" />
+              <span className="line-clamp-2">{snippet}</span>
+            </span>
+          ) : null}
         </button>
 
         <button
@@ -86,40 +95,97 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added 
   )
 })
 
+/** Row placeholders rendered while the online lookup is in flight (a fixed set of stable keys). */
+const SKELETON_ROWS = [0, 1, 2, 3, 4]
+
+/** A shimmering placeholder row shown while the online lookup is in flight. */
+function SkeletonRow() {
+  return (
+    <li className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-2 py-2">
+      <span className="h-10 w-10 animate-pulse rounded-sm bg-raised-2 motion-reduce:animate-none" />
+      <span className="min-w-0 space-y-1.5">
+        <span className="block h-3 w-2/3 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
+        <span className="block h-2.5 w-1/3 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
+      </span>
+      <span className="h-6 w-12 animate-pulse rounded-sm bg-raised-2 motion-reduce:animate-none" />
+    </li>
+  )
+}
+
 /**
  * Playable tracks found online for the current search text, shown above the local library
- * matches. Each row streams on click, and the trailing button saves it into the library.
+ * matches. Each row streams on click, and the trailing button saves it into the library. Direct
+ * title/artist hits and tracks surfaced by a lyric-snippet match are shown as two clear sections.
  */
 export function OnlineResults() {
   const t = useT()
   const status = useOnlineSearch((s) => s.status)
   const results = useOnlineSearch((s) => s.results)
+  const snippets = useOnlineSearch((s) => s.snippets)
   const query = useLibrary((s) => s.query)
   const tracksById = useLibrary((s) => s.tracksById)
 
   const trimmed = query.trim()
   if (!trimmed || status === 'idle') return null
-  if (status === 'ready' && results.length === 0) return null
+
+  const loading = status === 'loading'
+  // A lyric match carries the snippet that earned its place; everything else is a direct hit.
+  const direct = results.filter((track) => !snippets[track.id])
+  const lyricMatches = results.filter((track) => snippets[track.id])
+  if (!loading && results.length === 0) return null
 
   return (
     <section className="mt-3" aria-label={t('search.online')}>
       <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-3">
         <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.online')}</h3>
-        {status === 'loading' && <span className="text-xs text-dim">{t('search.searching')}</span>}
+        {loading && <span className="text-xs text-dim">{t('search.searching')}</span>}
       </div>
-      {results.length > 0 && (
+
+      {loading && (
+        <ul aria-hidden="true">
+          {SKELETON_ROWS.map((row) => (
+            <SkeletonRow key={row} />
+          ))}
+        </ul>
+      )}
+
+      {direct.length > 0 && (
         <ul>
-          {results.map((track, i) => (
+          {direct.map((track) => (
             <OnlineRow
               key={track.id}
               track={track}
-              index={i}
+              index={results.indexOf(track)}
               results={results}
               query={trimmed}
               added={Boolean(tracksById[track.id])}
             />
           ))}
         </ul>
+      )}
+
+      {lyricMatches.length > 0 && (
+        <>
+          <div className="px-2 pb-2 pt-4">
+            <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-dim">
+              <LyricsIcon size={13} className="shrink-0 text-accent/70" />
+              {t('search.lyrics')}
+            </h3>
+          </div>
+          <ul>
+            {lyricMatches.map((track) => (
+              <OnlineRow
+                key={track.id}
+                track={track}
+                index={results.indexOf(track)}
+                results={results}
+                query={trimmed}
+                added={Boolean(tracksById[track.id])}
+                snippet={snippets[track.id]}
+              />
+            ))}
+          </ul>
+        </>
       )}
     </section>
   )

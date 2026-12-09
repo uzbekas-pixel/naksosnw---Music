@@ -13,6 +13,7 @@ import { useSettings } from '@/store/settings'
 const tail = document.createElement('audio')
 tail.preload = 'auto'
 tail.setAttribute('playsinline', '')
+tail.setAttribute('webkit-playsinline', '')
 tail.hidden = true
 document.body.appendChild(tail)
 

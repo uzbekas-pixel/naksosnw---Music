@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/components/shell/AppShell'
+import { BackdropLayer } from '@/components/shell/BackdropLayer'
 import { SplashScreen } from '@/components/shell/SplashScreen'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { NameOnboarding } from '@/components/auth/NameOnboarding'
@@ -32,6 +33,7 @@ export default function App() {
 
   return (
     <>
+      <BackdropLayer />
       <SplashScreen hold={available && !ready} />
       {!ready ? null : gated ? (
         <AuthGate />

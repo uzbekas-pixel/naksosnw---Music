@@ -65,7 +65,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         aria-label={t('player.region')}
         aria-hidden={hidden || undefined}
         inert={hidden}
-        className={`bg-raised pb-safe fixed inset-x-0 bottom-0 z-30 overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`backdrop-glass bg-raised pb-safe fixed inset-x-0 bottom-0 z-30 overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           hidden ? 'pointer-events-none translate-y-full' : 'translate-y-0'
         }`}
       >

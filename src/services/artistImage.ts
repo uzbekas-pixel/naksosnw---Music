@@ -6,7 +6,7 @@
  * localStorage, so later visits and offline sessions render instantly without touching the net.
  */
 
-const CACHE_KEY = 'monolith:artist-avatars-v4'
+const CACHE_KEY = 'monolith:artist-avatars-v5'
 const CACHE_LIMIT = 250
 const TIMEOUT_MS = 6000
 /** Ask for a handful of hits so a better-matching artist can win over the top-ranked stranger. */
@@ -151,6 +151,18 @@ async function getJson<T>(url: string): Promise<{ reachable: boolean; data: T | 
   }
 }
 
+/**
+ * Rewrite a known music-CDN thumbnail to its largest variant, so hero banners and avatars stay crisp
+ * on retina screens. Deezer carries the size in the path ("…/<hash>/250x250-000000-80-0-0.jpg") and
+ * iTunes artwork ends in an "<n>x<n>bb" suffix; both are widened to 1000px. Any other host is
+ * returned untouched, so a URL we do not understand is never mangled.
+ */
+function hiResArtwork(url: string): string {
+  return url
+    .replace(/(dzcdn\.net\/[^?#]*?\/)\d+x\d+/, '$11000x1000')
+    .replace(/\/\d+x\d+bb\.(jpe?g|png|webp)/i, '/1000x1000bb.$1')
+}
+
 // --- Wikipedia ----------------------------------------------------------------------------------
 
 /** Lead-image sources, tried in order: the artist's likely home language first, then the others. */
@@ -187,9 +199,17 @@ const MUSICIAN_HINTS = [
   'singer', 'musician', 'rapper', 'band', 'songwriter', 'vocalist', 'composer', 'duo',
 ]
 
-/** Whether a lead paragraph reads as a description of a musician, singer or band. */
-function looksMusical(extract: string): boolean {
-  const text = extract.toLowerCase().replace(APOSTROPHE, "'")
+/**
+ * Whether any of the given texts — a Wikipedia description and/or its lead paragraph — reads as a
+ * description of a musician, singer, rapper or band. Shared with the biography lookup, which must
+ * reject a namesake (Aga is also a toad) exactly as an avatar must.
+ */
+export function readsAsMusician(...texts: (string | undefined)[]): boolean {
+  const text = texts
+    .filter((part): part is string => Boolean(part))
+    .join(' ')
+    .toLowerCase()
+    .replace(APOSTROPHE, "'")
   return MUSICIAN_HINTS.some((hint) => text.includes(hint))
 }
 
@@ -197,7 +217,8 @@ function looksMusical(extract: string): boolean {
  * Wikipedia's action API, searched in ru → uz → en. Its lead image is a curated, high-resolution
  * portrait, so it is tried before the music databases — but only for a page whose title closely
  * matches the artist *and* whose intro reads as a musician, so a namesake's article is never
- * mistaken for them. Returns the intro's original image, or the 1000px thumbnail when there is none.
+ * mistaken for them. Returns the 1000px thumbnail (large enough for the hero and avatars, but far
+ * lighter than a multi-megabyte original), or the original image when no thumbnail was generated.
  */
 async function fromWikipedia(name: string): Promise<Lookup> {
   let reachable = false
@@ -209,9 +230,9 @@ async function fromWikipedia(name: string): Promise<Lookup> {
     for (const page of pages) {
       if (!page.title || !isVerifiedMatch(name, page.title)) continue
       // Exact title, or a musical intro: a same-named non-musician's article is not our artist.
-      if (foldName(name) !== foldName(page.title) && !looksMusical(page.extract ?? '')) continue
-      const url = page.original?.source ?? page.thumbnail?.source
-      if (url) return { url, reachable: true }
+      if (foldName(name) !== foldName(page.title) && !readsAsMusician(page.extract)) continue
+      const url = page.thumbnail?.source ?? page.original?.source
+      if (url) return { url: hiResArtwork(url), reachable: true }
     }
   }
   return { url: null, reachable }
@@ -242,7 +263,7 @@ async function fromDeezer(name: string): Promise<Lookup> {
       Boolean(hit.picture_xl || hit.picture_big || hit.picture_medium || hit.picture),
   )
   const url = match?.picture_xl || match?.picture_big || match?.picture_medium || match?.picture || null
-  return { url, reachable: true }
+  return { url: url ? hiResArtwork(url) : null, reachable: true }
 }
 
 // A single in-flight lookup per artist, so several components asking at once share one request.

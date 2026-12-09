@@ -1,16 +1,50 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { TrashIcon } from '@/components/icons'
+import { QuoteIcon } from '@/components/icons-extra'
+import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
-import { fetchLyrics, readCachedLyrics, writeCachedLyrics } from '@/services/lyrics'
+import {
+  deleteCachedLyrics,
+  deleteSubmittedLyrics,
+  fetchLyrics,
+  readCachedLyrics,
+  readSubmittedLyrics,
+  refineWithEnvelope,
+  submitLyrics,
+  writeCachedLyrics,
+} from '@/services/lyrics'
 import type { LyricLine, Lyrics } from '@/services/lyrics'
-import { usePlayer } from '@/store/player'
+import { scanEnergy } from '@/audio/scan'
+import { useAdmin } from '@/store/admin'
+import { useLocalTracks } from '@/store/localTracks'
+import { isYouTubeFallbackActive, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import type { Track } from '@/data/types'
+import { AddLyricsSheet } from './AddLyricsSheet'
 
 type Status = 'loading' | 'ready' | 'empty' | 'error'
+
+/** Add-lyrics flow: idle → paste (compose) → live preview → thank-you. */
+type Phase = 'idle' | 'compose' | 'preview' | 'thanks'
 
 interface State {
   lyrics: Lyrics | null
   status: Status
+}
+
+/**
+ * One karaoke row: a single line, or a run of identical back-to-back lines collapsed into one row.
+ * `times` keeps every occurrence so the highlight follows the real song progression all the way
+ * through a repeated chorus instead of sticking on the first instance; `times.length` drives the
+ * `×N` repetition badge.
+ */
+interface LyricRow {
+  /** Earliest occurrence, in seconds — the scroll anchor and row sort key. */
+  time: number
+  /** Every occurrence in this run, ascending (length > 1 means the line repeats). */
+  times: number[]
+  text: string
 }
 
 /** How long the auto-scroll stays paused after the user scrolls the lyrics by hand. */
@@ -79,14 +113,14 @@ function IntroIndicator({ stage }: { stage: number }) {
   )
 }
 
-/** Index of the last line whose timestamp has been reached (-1 before the first line). */
-function activeLineIndex(lines: LyricLine[], time: number): number {
+/** Index of the last row whose timestamp has been reached (-1 before the first row). */
+function activeRowIndex(rows: LyricRow[], time: number): number {
   let lo = 0
-  let hi = lines.length - 1
+  let hi = rows.length - 1
   let idx = -1
   while (lo <= hi) {
     const mid = (lo + hi) >> 1
-    if (lines[mid].time <= time + 0.05) {
+    if (rows[mid].time <= time + 0.05) {
       idx = mid
       lo = mid + 1
     } else {
@@ -94,6 +128,31 @@ function activeLineIndex(lines: LyricLine[], time: number): number {
     }
   }
   return idx
+}
+
+/** Case/whitespace-insensitive key so cosmetic differences don't split a repeated line apart. */
+function lineKey(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/**
+ * Collapse runs of identical back-to-back lines into one row. A chorus written once in the raw LRC
+ * but sung twice (two timestamps) becomes a single row carrying both times, so the panel shows the
+ * line once with a `×2` badge while the highlight still spans the whole repeat. Empty lines
+ * (instrumental breaks) are never merged, so each keeps its own slot and dots.
+ */
+function buildRows(lines: LyricLine[]): LyricRow[] {
+  const rows: LyricRow[] = []
+  for (const line of lines) {
+    const prev = rows[rows.length - 1]
+    const key = lineKey(line.text)
+    if (prev && key && key === lineKey(prev.text)) {
+      prev.times.push(line.time)
+      continue
+    }
+    rows.push({ time: line.time, times: [line.time], text: line.text })
+  }
+  return rows
 }
 
 /**
@@ -107,13 +166,32 @@ export function LyricsView({ track }: { track: Track }) {
 
   const [state, setState] = useState<State>(() => {
     const cached = readCachedLyrics(track.id)
-    return cached ? { lyrics: cached, status: 'ready' } : { lyrics: null, status: 'loading' }
+    if (cached) return { lyrics: cached, status: 'ready' }
+    // A previously shared submission (matched by normalised track key) counts as already found.
+    const submitted = readSubmittedLyrics(track.title, track.artist)
+    if (submitted) return { lyrics: submitted.lyrics, status: 'ready' }
+    return { lyrics: null, status: 'loading' }
   })
   const [reloadKey, setReloadKey] = useState(0)
 
+  // Add-lyrics flow state: the paste panel, the generated draft, and the text kept for re-editing.
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [draft, setDraft] = useState<Lyrics | null>(null)
+  const [draftText, setDraftText] = useState('')
+  // True while a calibration pass is scanning the track: disables the button and shows progress.
+  const [calibrating, setCalibrating] = useState(false)
+
+  // Admin moderation: the delete action is gated behind admin mode and a two-tap confirmation.
+  const isAdmin = useAdmin((s) => s.isAdmin)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+
+  // Lyrics share card builder (1–4 quoted lines rendered to a PNG).
+  const [showCard, setShowCard] = useState(false)
+
   useEffect(() => {
-    // The cache already resolved this track — nothing to fetch.
+    // The cache (or a submitted set) already resolved this track — nothing to fetch.
     if (readCachedLyrics(track.id)) return
+    if (readSubmittedLyrics(track.title, track.artist)) return
     let cancelled = false
     void fetchLyrics({
       trackName: track.title,
@@ -138,14 +216,39 @@ export function LyricsView({ track }: { track: Track }) {
   }, [track.id, track.title, track.artist, track.duration, reloadKey])
 
   const { lyrics, status } = state
-  const lines: LyricLine[] | null = lyrics && lyrics.synced.length > 0 ? lyrics.synced : null
+  // Prefer the track's own duration; fall back to the live progress duration until it is known.
+  const liveDuration = useProgress((s) => s.duration)
+  const durationForTiming = track.duration && track.duration > 0 ? track.duration : liveDuration
 
-  // Re-render only at line boundaries, not on every 4 Hz progress tick.
-  const activeIndex = useProgress((s) => (lines ? activeLineIndex(lines, s.currentTime) : -1))
+  // While previewing/submitting, the panel renders the generated draft; otherwise the fetched lyrics.
+  const activeLyrics = phase === 'preview' || phase === 'thanks' ? draft : lyrics
+  // Rows collapse back-to-back repeats; stable per track (the panel is remounted via `key`).
+  const rows = useMemo<LyricRow[] | null>(
+    () => (activeLyrics && activeLyrics.synced.length > 0 ? buildRows(activeLyrics.synced) : null),
+    [activeLyrics],
+  )
+
+  // Re-render only when the active row changes, not on every 4 Hz tick.
+  const activeIndex = useProgress((s) => (rows ? activeRowIndex(rows, s.currentTime) : -1))
+
+  // Lines offered to the lyrics share card: the visible (non-empty) rows, or the plain lines.
+  const shareLines = useMemo(() => {
+    if (rows) return rows.map((row) => row.text.trim()).filter(Boolean)
+    return activeLyrics ? activeLyrics.plain.map((line) => line.trim()).filter(Boolean) : []
+  }, [rows, activeLyrics])
+  // Index of the active line inside `shareLines` (empty rows are skipped), or -1 when unknown.
+  const activeLineIndex = useMemo(() => {
+    if (!rows || activeIndex < 0) return -1
+    let n = -1
+    for (let i = 0; i <= activeIndex && i < rows.length; i++) {
+      if (rows[i].text.trim()) n++
+    }
+    return n
+  }, [rows, activeIndex])
 
   // Intro stage, derived so it only re-renders when the value flips: 0 = dots (still >3s out),
   // 3/2/1 = countdown, -1 = first line reached (overlay hidden).
-  const firstTime = lines?.[0]?.time
+  const firstTime = rows?.[0]?.time
   const introStage = useProgress((s) => {
     if (firstTime === undefined) return -1
     const left = firstTime - s.currentTime
@@ -153,8 +256,83 @@ export function LyricsView({ track }: { track: Track }) {
     return left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
   })
 
+  /** Seek to the next still-upcoming occurrence of a repeated row, else restart it from the top. */
+  const seekRow = (row: LyricRow) => {
+    const now = useProgress.getState().currentTime
+    seek(row.times.find((time) => time > now + 0.05) ?? row.time)
+  }
+
+  // Add-lyrics handlers: paste → live preview → share, then save under the normalised track key.
+  const startPreview = (text: string, generated: Lyrics) => {
+    setDraftText(text)
+    setDraft(generated)
+    setPhase('preview')
+  }
+  const shareDraft = () => {
+    if (!draft || draft.synced.length === 0) return
+    submitLyrics(track.title, track.artist, draft)
+    writeCachedLyrics(track.id, draft)
+    setState({ lyrics: draft, status: 'ready' })
+    setPhase('thanks')
+  }
+
+  /**
+   * Admin moderation: forget every stored lyric artifact for this track — the submission under its
+   * normalised key and the cached copy — then drop the panel back to its clean "not found" state,
+   * with a brief confirmation toast. Gated by admin mode plus a two-tap confirmation so an
+   * accidental tap can never wipe lyrics.
+   */
+  const deleteLyrics = () => {
+    deleteSubmittedLyrics(track.title, track.artist)
+    deleteCachedLyrics(track.id)
+    setState({ lyrics: null, status: 'empty' })
+    setDraft(null)
+    setDraftText('')
+    setPhase('idle')
+    setConfirmingDelete(false)
+    useLocalTracks.getState().notify('ok', t('lyrics.deleted'))
+  }
+
+  /**
+   * Run a calibration pass without disturbing the listener: remember the exact playhead and play
+   * state, let the pass seek freely through the track, then snap back to where the user was — so a
+   * calibration never kicks them to another song or leaves them at the wrong timestamp.
+   */
+  const runPreservingPlayback = async (pass: () => Promise<void>) => {
+    const player = usePlayer.getState()
+    const savedTime = useProgress.getState().currentTime
+    const wasPlaying = player.status === 'playing'
+    player.pause()
+    try {
+      await pass()
+    } finally {
+      const live = usePlayer.getState()
+      live.seek(savedTime)
+      if (wasPlaying) live.play()
+    }
+  }
+
+  /**
+   * Quick calibration pass: scan the track's loudness envelope and snap each generated line to the
+   * nearest vocal onset, refining the draft so the highlight lines up with the singing. A device
+   * without the Web Audio analyser — or a YouTube-iframe source — keeps the structural estimate.
+   */
+  const calibrate = async () => {
+    if (!draft || draft.synced.length === 0 || calibrating) return
+    setCalibrating(true)
+    try {
+      await runPreservingPlayback(async () => {
+        const envelope = isYouTubeFallbackActive() ? null : await scanEnergy(durationForTiming)
+        const synced = refineWithEnvelope(draft.synced, durationForTiming, envelope)
+        setDraft((current) => (current ? { ...current, synced } : current))
+      })
+    } finally {
+      setCalibrating(false)
+    }
+  }
+
   const containerRef = useRef<HTMLDivElement>(null)
-  const lineRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([])
   const activeRef = useRef(-1)
   const autoScroll = useRef(true)
   const resumeTimer = useRef<number>(0)
@@ -165,21 +343,21 @@ export function LyricsView({ track }: { track: Track }) {
   const [panelHeight, setPanelHeight] = useState(0)
   useLayoutEffect(() => {
     const el = containerRef.current
-    // The scroller only exists once synced lines are rendered, so measure after that point.
-    if (!el || !lines) return
+    // The scroller only exists once synced rows are rendered, so measure after that point.
+    if (!el || !rows) return
     const measure = () => setPanelHeight(el.clientHeight)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [lines])
+  }, [rows])
 
   // Scroll the container itself (never the sheet behind it) so the active line rests at `ACTIVE_RATIO`.
   const center = (index: number) => {
     const el = containerRef.current
-    const line = lineRefs.current[index]
-    if (!el || !line) return
-    el.scrollTo({ top: line.offsetTop + line.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO, behavior: 'smooth' })
+    const row = rowRefs.current[index]
+    if (!el || !row) return
+    el.scrollTo({ top: row.offsetTop + row.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO, behavior: 'smooth' })
   }
 
   // A manual scroll pauses auto-scroll, then it quietly snaps back to the active line.
@@ -213,97 +391,243 @@ export function LyricsView({ track }: { track: Track }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIndex, panelHeight])
 
-  if (status === 'loading') {
-    return (
+  let body: ReactNode
+  if (status === 'loading' && phase === 'idle') {
+    body = (
       <div className="grid h-full w-full place-items-center">
         <p className="animate-pulse text-sm text-dim">{t('lyrics.loading')}</p>
       </div>
     )
-  }
-
-  if (status !== 'ready' || !lyrics) {
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
+  } else if ((status !== 'ready' || !lyrics) && phase !== 'preview' && phase !== 'thanks') {
+    // Missing lyrics. Offer the paste-only flow; a failed lookup still gets a retry.
+    body = (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
         <p className="text-sm text-dim">{t('lyrics.none')}</p>
-        {status === 'error' && (
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setState((s) => ({ ...s, status: 'loading' }))
-              setReloadKey((k) => k + 1)
-            }}
-            className="rounded-full border border-line px-4 py-1.5 text-xs text-fg transition-colors duration-100 hover:bg-raised"
+            onClick={() => setPhase('compose')}
+            className="rounded-full bg-accent px-4 py-1.5 text-xs font-medium text-on-accent"
           >
-            {t('lyrics.retry')}
+            {t('lyrics.add')}
           </button>
-        )}
-      </div>
-    )
-  }
-
-  if (lines) {
-    return (
-      <div className="relative h-full min-h-0 w-full">
-        <div
-          ref={containerRef}
-          className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
-        >
-          <div
-            className="flex flex-col gap-4 px-3 text-center"
-            // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
-            // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
-            // the first child, in the flow above line 1, so the dots/countdown own their own slot and
-            // never overlap the lyrics.
-            style={{ paddingTop: panelHeight * ACTIVE_RATIO, paddingBottom: panelHeight * (1 - ACTIVE_RATIO) }}
-          >
-            {introStage >= 0 && <IntroIndicator stage={introStage} />}
-            {lines.map((line, i) => {
-              const active = i === activeIndex
-              return (
-                <button
-                  key={`${line.time}-${i}`}
-                  ref={(el) => {
-                    lineRefs.current[i] = el
-                  }}
-                  type="button"
-                  onClick={() => seek(line.time)}
-                  className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
-                    active
-                      ? 'lyric-glow scale-105 text-xl font-bold text-accent sm:text-2xl lg:text-3xl'
-                      : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
-                  }`}
-                >
-                  {line.text ? (
-                    line.text
-                  ) : (
-                    // Empty line = instrumental break. Swap the blank slot for the pulsing dots,
-                    // faded only while this line is the active one, so they dissolve in as the vocals
-                    // stop and out again when they resume — a smooth hand-off instead of a dead line.
-                    <DotsWave
-                      className={`transition-opacity duration-500 ease-out motion-reduce:transition-none ${
-                        active ? 'opacity-100' : 'opacity-0'
-                      }`}
-                    />
-                  )}
-                </button>
-              )
-            })}
-          </div>
+          {status === 'error' && (
+            <button
+              type="button"
+              onClick={() => {
+                setState((s) => ({ ...s, status: 'loading' }))
+                setReloadKey((k) => k + 1)
+              }}
+              className="rounded-full border border-line px-4 py-1.5 text-xs text-fg transition-colors duration-100 hover:bg-raised"
+            >
+              {t('lyrics.retry')}
+            </button>
+          )}
         </div>
       </div>
     )
+  } else if (rows) {
+    body = (
+      <div
+        ref={containerRef}
+        className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
+      >
+        <div
+          className="flex flex-col gap-4 px-3 text-center"
+          // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
+          // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
+          // the first child, in the flow above line 1, so the dots/countdown own their own slot and
+          // never overlap the lyrics.
+          style={{ paddingTop: panelHeight * ACTIVE_RATIO, paddingBottom: panelHeight * (1 - ACTIVE_RATIO) }}
+        >
+          {introStage >= 0 && <IntroIndicator stage={introStage} />}
+          {rows.map((row, i) => {
+            const active = i === activeIndex
+            const repeats = row.times.length
+            return (
+              <button
+                key={`${row.time}-${i}`}
+                ref={(el) => {
+                  rowRefs.current[i] = el
+                }}
+                type="button"
+                onClick={() => seekRow(row)}
+                className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
+                  active
+                    ? 'lyric-glow scale-105 text-xl font-bold text-accent sm:text-2xl lg:text-3xl'
+                    : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
+                }`}
+              >
+                {row.text ? (
+                  // A repeated line is drawn once; the `×N` badge keeps the repeat explicit while
+                  // the highlight spans every occurrence (see `buildRows`).
+                  <span className="inline-flex items-baseline">
+                    {row.text}
+                    {repeats > 1 && (
+                      <span
+                        className={`ml-2 text-xs font-semibold tnum ${active ? 'text-accent/80' : 'text-dim/60'}`}
+                      >
+                        ×{repeats}
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  // Empty line = instrumental break. Swap the blank slot for the pulsing dots,
+                  // faded only while this line is the active one, so they dissolve in as the vocals
+                  // stop and out again when they resume — a smooth hand-off instead of a dead line.
+                  <DotsWave
+                    className={`transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+                      active ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
+  } else if (activeLyrics) {
+    // Plain (untimed) lyrics: a clean, non-interactive scroll with the same edge fade.
+    body = (
+      <div className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}>
+        <div className="flex flex-col gap-4 px-3 py-6 text-center">
+          {activeLyrics.plain.map((line, i) => (
+            <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
+              {line}
+            </p>
+          ))}
+        </div>
+      </div>
+    )
+  } else {
+    body = (
+      <div className="grid h-full w-full place-items-center px-6 text-center">
+        <p className="text-sm text-dim">{t('lyrics.none')}</p>
+      </div>
+    )
   }
 
-  // Plain (untimed) lyrics: a clean, non-interactive scroll.
   return (
-    <div className="relative h-full min-h-0 w-full overflow-y-auto overscroll-contain">
-      <div className="flex flex-col gap-4 px-3 py-6 text-center">
-        {lyrics.plain.map((line, i) => (
-          <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
-            {line}
-          </p>
-        ))}
+    <div className="relative h-full w-full">
+      {body}
+
+      {/* Top-right actions: the lyrics share card (whenever lyrics are available), plus the
+          admin-only moderation pill with its two-tap confirmation. */}
+      <div className="absolute right-2 top-2 z-20 flex flex-col items-end gap-2">
+        {phase === 'idle' && shareLines.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowCard(true)}
+            aria-label={t('lyrics.card')}
+            title={t('lyrics.card')}
+            className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
+          >
+            <QuoteIcon size={14} />
+            <span className="hidden sm:inline">{t('lyrics.card')}</span>
+          </button>
+        )}
+
+        {isAdmin && phase === 'idle' && lyrics && (
+          <div>
+            {confirmingDelete ? (
+              <div className="glass animate-fade flex items-center gap-2 rounded-full py-1 pl-3 pr-1">
+                <span className="text-xs text-fg">{t('lyrics.deleteConfirm')}</span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="rounded-full border border-line px-2.5 py-1 text-xs text-fg transition-colors hover:bg-raised"
+                >
+                  {t('action.cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={deleteLyrics}
+                  className="rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-on-accent"
+                >
+                  {t('lyrics.delete')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                aria-label={t('lyrics.delete')}
+                title={t('lyrics.delete')}
+                className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
+              >
+                <TrashIcon size={14} />
+                <span className="hidden sm:inline">{t('lyrics.delete')}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Preview bar: the generated lyrics render live above, so the user can check the sync. */}
+      {rows && phase === 'preview' && (
+        <div className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-gradient-to-b from-base/95 via-base/70 to-transparent px-3 pb-8 pt-2">
+          <button
+            type="button"
+            onClick={() => setPhase('compose')}
+            className="shrink-0 text-xs text-dim transition-colors hover:text-fg"
+          >
+            {t('action.back')}
+          </button>
+          <span className="min-w-0 flex-1 truncate text-center text-[11px] text-dim">{t('lyrics.previewHint')}</span>
+          <button
+            type="button"
+            onClick={calibrate}
+            disabled={calibrating}
+            className="shrink-0 rounded-full border border-line px-2.5 py-1 text-xs text-fg transition-colors hover:bg-raised disabled:opacity-50"
+          >
+            {calibrating ? t('lyrics.calibrating') : t('lyrics.calibrate')}
+          </button>
+          <button
+            type="button"
+            onClick={shareDraft}
+            className="shrink-0 rounded-full bg-accent px-3 py-1 text-xs font-medium text-on-accent"
+          >
+            {t('lyrics.share')}
+          </button>
+        </div>
+      )}
+
+      {/* Thank-you after a successful share. */}
+      {phase === 'thanks' && (
+        <div className="absolute inset-0 z-10 grid place-items-center bg-base/70 p-6 backdrop-blur-sm">
+          <div className="glass animate-fade flex max-w-xs flex-col items-center gap-2 rounded-md px-6 py-5 text-center">
+            <p className="text-base font-semibold text-fg">{t('lyrics.thanks')}</p>
+            <p className="text-xs leading-relaxed text-dim">{t('lyrics.thanksBody')}</p>
+            <button
+              type="button"
+              onClick={() => setPhase('idle')}
+              className="mt-1 rounded-full bg-accent px-4 py-1.5 text-xs font-medium text-on-accent"
+            >
+              {t('lyrics.done')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'compose' && (
+        <AddLyricsSheet
+          duration={durationForTiming}
+          initialText={draftText}
+          onClose={() => setPhase('idle')}
+          onPreview={startPreview}
+        />
+      )}
+
+      {/* Lyrics share card: pick 1–4 lines and export a PNG. Pre-selects the active line + neighbours. */}
+      {showCard && (
+        <LyricsShareSheet
+          track={track}
+          lines={shareLines}
+          activeIndex={activeLineIndex}
+          onClose={() => setShowCard(false)}
+        />
+      )}
     </div>
   )
 }

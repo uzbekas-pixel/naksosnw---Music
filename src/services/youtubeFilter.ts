@@ -13,6 +13,8 @@
  * both the Node middleware and the client.
  */
 
+import { cleanArtistName, cleanTrackTitle } from './trackMetadata.ts'
+
 /** A single YouTube search hit, normalised across the yt-dlp / Invidious / Piped result shapes. */
 export interface YouTubeEntry {
   videoId?: string
@@ -37,39 +39,21 @@ const MAX_SONG_SECONDS = 8 * 60
 
 /**
  * YouTube titles are noisy ("Artist - Title (Official Video) [4K]") and the channel is often a label
- * uploader rather than the artist ("SHOXRUX TV"). These self-contained helpers strip the release
- * noise and split "Artist - Title" so a discovered track carries a usable artist and title. They
- * intentionally duplicate `src/services/audioMeta.ts` (which imports the client i18n module and so
- * cannot be pulled into the server bundle).
+ * uploader rather than the artist ("SHOXRUX TV"). These helpers delegate to the shared, central
+ * `services/trackMetadata.ts` sanitiser — which is likewise dependency-free, so it bundles cleanly
+ * into the Node middleware alongside this module — and add the "Artist - Title" split on top.
  */
-const NOISE =
-  /official|lyric|audio|video|visuali[sz]er|remaster|music video|mood video|color coded|sped up|slowed|reverb|nightcore|\bmv\b|\bhq\b|\bdvd\b|kbps|\bprod\.?\b|\bremix\b|\bft\.?\b|\bfeat\.?\b|\bfeaturing\b|\bhd\b|\b4k\b|\b8d\b/i
-const BITRATE_ONLY = /^[([]?\s*\d{2,4}\s*kbps\s*[)\]]?$/i
-const BRACKETS = /\([^()]*\)|\[[^[\]]*\]|【[^】]*】|（[^）]*）/g
-const BRACKETED_YEAR = /[([{【（]\s*(?:19|20)\d{2}\s*[)\]】）}]/g
-const AUDIO_EXT = /\.(?:mp3|m4a|wav|flac|ogg|opus|aac)$/i
-const SITE_TAG = /\s*[([][^)\]]*\.(?:net|com|ru|uz|org|info|me)[^)\]]*[)\]]\s*$/i
-const LEADING_NUMBER = /^\s*\d{1,3}\s*[.\-)]\s+/
 const ARTIST_TITLE = /^(.+?)\s+[-–—]\s+(.+)$/
 const TOPIC_CHANNEL = /\s*-\s*Topic$/i
 
-/** Strip release/format noise, site tags, bracketed years and leading track numbers from a title. */
+/** Strip release/format/SEO noise from a title; falls back to the raw text when all of it is noise. */
 export function cleanTitle(raw: string): string {
-  let s = raw.replace(AUDIO_EXT, '').replace(SITE_TAG, '')
-  // Drop only the brackets that are pure release noise; keep meaningful ones like "(Live)".
-  s = s.replace(BRACKETS, (match) => (NOISE.test(match) || BITRATE_ONLY.test(match) ? ' ' : match))
-  s = s
-    .replace(BRACKETED_YEAR, ' ')
-    .replace(LEADING_NUMBER, '')
-    .replace(/\s*[-–—]\s*$/, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-  return s || raw.trim()
+  return cleanTrackTitle(raw) || raw.trim()
 }
 
-/** A YouTube channel name with the auto-generated " - Topic" suffix removed. */
+/** A channel name with the auto-generated " - Topic" / Vevo filler removed. */
 export function cleanChannel(channel?: string): string | undefined {
-  const name = channel?.replace(TOPIC_CHANNEL, '').trim()
+  const name = cleanArtistName(channel)
   return name || undefined
 }
 

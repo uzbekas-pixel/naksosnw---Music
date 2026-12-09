@@ -22,6 +22,7 @@
 
 import type { Track } from '@/data/types'
 import { defaultCover } from '@/services/defaultCovers'
+import { cleanTrackMetadata, isGenericTrackTitle } from '@/services/trackMetadata'
 import {
   isYouTubeUrl,
   parseTrackTitle,
@@ -66,6 +67,19 @@ const PROVIDER_COOLDOWN_MS = 60_000
 
 /** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
 const YT_TRACK_ID = /^yt-([\w-]{11})$/
+
+/**
+ * Every discovered track passes through here before it reaches the UI or the queue: the title and
+ * artist are run through the central `cleanTrackMetadata` sanitiser, and pure compilation / SEO
+ * spam — a row whose cleaned title is empty or reads like "Romantic Uzbek Pop Hit" — is dropped.
+ * `null` means the row was not worth keeping.
+ */
+function sanitizeTrack(track: Track | null): Track | null {
+  if (!track) return null
+  const { title, artist } = cleanTrackMetadata(track.title, track.artist)
+  if (!title || isGenericTrackTitle(title)) return null
+  return { ...track, title, artist: artist || track.artist }
+}
 
 /** The video id behind a `yt-<id>` track id, or null for the other providers. */
 export function youtubeIdOf(trackId: string): string | null {
@@ -193,14 +207,14 @@ interface ItunesResponse {
 function toTrack(dz: DeezerTrack): Track | null {
   if (!dz.id || !dz.title || !dz.preview) return null
   const id = `dz-${dz.id}`
-  return {
+  return sanitizeTrack({
     id,
     title: dz.title,
     artist: dz.artist?.name ?? 'Unknown artist',
     src: dz.preview,
     artwork: defaultCover(id),
     online: true,
-  }
+  })
 }
 
 function mapAll(list: DeezerTrack[] | undefined): Track[] {
@@ -265,7 +279,7 @@ async function audiusOrigin(): Promise<string | null> {
 function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
   if (!tr.id || !tr.title || tr.is_delete || tr.is_streamable === false) return null
   const id = `au-${tr.id}`
-  return {
+  return sanitizeTrack({
     id,
     title: tr.title,
     artist: tr.user?.name ?? tr.user?.handle ?? 'Unknown artist',
@@ -274,7 +288,7 @@ function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
     artwork: defaultCover(id),
     duration: tr.duration && tr.duration > 0 ? tr.duration : undefined,
     online: true,
-  }
+  })
 }
 
 /** Full-length Audius tracks. Returns [] (and backs off for a while) when the provider is down. */
@@ -309,7 +323,7 @@ interface BackendTrack {
 function backendToTrack(track: BackendTrack): Track | null {
   if (!track.videoId || !track.title) return null
   const id = `yt-${track.videoId}`
-  return {
+  return sanitizeTrack({
     id,
     title: track.title,
     artist: track.artist || 'YouTube',
@@ -317,7 +331,7 @@ function backendToTrack(track: BackendTrack): Track | null {
     artwork: defaultCover(id),
     duration: track.duration && track.duration > 0 ? track.duration : undefined,
     online: true,
-  }
+  })
 }
 
 /** YouTube search through the local backend. `null` means the backend is unavailable. */
@@ -349,7 +363,7 @@ interface ResolvedApiTrack {
 /** A resolved row -> our `Track`; null when a required field is missing. */
 function resolvedToTrack(row: ResolvedApiTrack): Track | null {
   if (!row.id || !row.title || !row.src) return null
-  return {
+  return sanitizeTrack({
     id: row.id,
     title: row.title,
     artist: row.artist || 'YouTube',
@@ -357,7 +371,7 @@ function resolvedToTrack(row: ResolvedApiTrack): Track | null {
     artwork: defaultCover(row.id),
     duration: typeof row.duration === 'number' && row.duration > 0 ? Math.round(row.duration) : undefined,
     online: true,
-  }
+  })
 }
 
 /**
@@ -511,16 +525,16 @@ async function pipedResolve(id: string, exclude: ReadonlySet<string> = new Set()
   return null
 }
 
-function youtubeTrack(id: string, stream: ResolvedStream): Track {
+function youtubeTrack(id: string, stream: ResolvedStream): Track | null {
   const trackId = `yt-${id}`
-  return {
+  return sanitizeTrack({
     id: trackId,
     title: stream.title ?? 'YouTube',
     artist: stream.artist ?? 'YouTube',
     src: stream.url,
     artwork: defaultCover(trackId),
     online: true,
-  }
+  })
 }
 
 async function invidiousTrack(id: string): Promise<Track | null> {
@@ -628,7 +642,7 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
   if (!id || !VIDEO_ID.test(id) || !entry.title) return null
   const trackId = `yt-${id}`
   const { title, artist } = parseTrackTitle(entry.title, entry.channel)
-  return {
+  return sanitizeTrack({
     id: trackId,
     title,
     artist,
@@ -638,7 +652,7 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
     artwork: defaultCover(trackId),
     duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
     online: true,
-  }
+  })
 }
 
 /**
@@ -722,7 +736,28 @@ export async function searchOnline(query: string, limit = PAGE_LIMIT): Promise<T
 
   const [deezer, itunes] = await oracles
   const canonical = pickCanonical([deezer, ...itunes], tracks)
-  return canonical ? promoteCanonical(tracks, canonical, limit) : tracks
+  const ranked = canonical ? await promoteCanonical(tracks, canonical, limit) : tracks
+  return normalizeResults(ranked, limit)
+}
+
+/**
+ * The last pass every search result runs through before it is returned: clean each track's
+ * metadata, drop the rows the sanitiser leaves empty or generic, and de-duplicate by a normalised
+ * `title::artist` key so the same song cannot appear twice under two noisy spellings.
+ */
+function normalizeResults(tracks: Track[], limit: number): Track[] {
+  const out: Track[] = []
+  const seen = new Set<string>()
+  for (const track of tracks) {
+    const clean = sanitizeTrack(track)
+    if (!clean) continue
+    const key = `${clean.title.toLowerCase().replace(/\s+/g, ' ')}::${clean.artist.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(clean)
+    if (out.length >= limit) break
+  }
+  return out
 }
 
 /** The canonical "Artist" + "Title" a free-text search most likely means, from Deezer's top hit. */

@@ -34,7 +34,10 @@ class AudioEngine {
   constructor() {
     const el = document.createElement('audio')
     el.preload = 'auto' // buffer ahead for gapless advance; the app always plays a known next track
+    // Inline playback on every mobile browser: the standard attribute for modern Safari/Chrome and
+    // the legacy prefixed one older iOS still reads. Without these a locked screen pauses playback.
     el.setAttribute('playsinline', '')
+    el.setAttribute('webkit-playsinline', '')
     el.hidden = true
     // Attached to the DOM so browsers treat it as a regular media element.
     document.body.appendChild(el)

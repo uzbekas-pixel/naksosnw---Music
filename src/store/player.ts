@@ -4,7 +4,9 @@ import { engine } from '@/audio/engine'
 import { youtubeAudio } from '@/audio/youtube'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
 import { resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
+import { fetchAutoplayTracks } from '@/services/autoplay'
 import type { TKey } from '@/lib/i18n'
+import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { useProgress } from '@/store/progress'
 import { useSleepTimer } from '@/store/sleepTimer'
@@ -31,6 +33,10 @@ interface PlayerState {
   repeat: RepeatMode
   volume: number
   muted: boolean
+  /** Smart Autoplay: top the queue up with related online tracks when it runs out. */
+  smartAutoplay: boolean
+  /** True while a Smart Autoplay lookup is in flight (drives the queue-sheet indicator). */
+  autoplayLoading: boolean
 
   playQueue: (tracks: Track[], startIndex?: number, context?: QueueContext) => void
   shufflePlay: (tracks: Track[], context?: QueueContext) => void
@@ -50,6 +56,8 @@ interface PlayerState {
   seek: (seconds: number) => void
   toggleShuffle: () => void
   cycleRepeat: () => void
+  /** Turn Smart Autoplay on or off. */
+  toggleSmartAutoplay: () => void
   setVolume: (v: number) => void
   toggleMute: () => void
   // called by engine event handlers
@@ -78,8 +86,17 @@ const MAX_CONSECUTIVE_ERRORS = 3
  */
 let iframeTried = false
 
+/** Guards against two Smart Autoplay lookups running at once (e.g. a `next` racing an auto-advance). */
+let autoplayFetching = false
+
 /** The hidden YouTube IFrame is the active source when a track has fallen back to it. */
 const iframeActive = (): boolean => youtubeAudio.activeVideoId !== null
+
+/**
+ * Whether playback currently runs through the hidden YouTube IFrame rather than the audio element.
+ * The element (and therefore the analyser) is idle in that case, so an audio scan must be skipped.
+ */
+export const isYouTubeFallbackActive = (): boolean => iframeActive()
 
 /** Rewind whichever source is playing (queue end / sleep-timer stop) and leave it paused. */
 const rewindActive = (): void => {
@@ -227,6 +244,49 @@ export const usePlayer = create<PlayerState>()(
         return true
       }
 
+      /**
+       * Smart Autoplay: when the queue runs out, fetch fresh online tracks matching the last played
+       * track's artist and language (via `fetchAutoplayTracks`) and append them, so playback keeps
+       * going instead of stopping. Returns false — letting the caller fall back to the library or
+       * stop — when it is disabled, already running, offline, or the lookup finds nothing.
+       */
+      const topUpWithAutoplay = async (endedPos: number): Promise<boolean> => {
+        if (!get().smartAutoplay || autoplayFetching) return false
+        const last = get().current
+        if (!last) return false
+        autoplayFetching = true
+        set({ autoplayLoading: true })
+        try {
+          const { queue, order, context } = get()
+          const avoid = [...queue, ...useHistory.getState().entries]
+          const tracks = await fetchAutoplayTracks(last, avoid)
+          // The user may have started something else while the lookup was in flight.
+          if (get().current?.id !== last.id || get().pos !== endedPos) return false
+          if (tracks.length === 0) return false
+          set({
+            queue: [...queue, ...tracks],
+            order: [...order, ...tracks.map((_, i) => queue.length + i)],
+            context: context && context.type === 'library' ? context : { type: 'autoplay' },
+          })
+          return true
+        } finally {
+          autoplayFetching = false
+          set({ autoplayLoading: false })
+        }
+      }
+
+      /**
+       * The end of a queue with repeat off: keep the music going with Smart Autoplay (related online
+       * tracks), then fall back to the rest of the library, and only stop when neither can add a track.
+       */
+      const continueAtEnd = async (endedPos: number) => {
+        set({ loading: true })
+        if (await topUpWithAutoplay(endedPos)) { startAt(endedPos + 1); return }
+        if (extendQueue()) { startAt(endedPos + 1); return }
+        rewindActive()
+        set({ status: 'paused', loading: false })
+      }
+
       return {
         queue: [],
         order: [],
@@ -242,6 +302,8 @@ export const usePlayer = create<PlayerState>()(
         repeat: 'off',
         volume: 0.8,
         muted: false,
+        smartAutoplay: true,
+        autoplayLoading: false,
 
         playQueue: (tracks, startIndex = 0, context) => {
           if (tracks.length === 0) return
@@ -333,6 +395,8 @@ export const usePlayer = create<PlayerState>()(
           set({ repeat: next })
         },
 
+        toggleSmartAutoplay: () => set((s) => ({ smartAutoplay: !s.smartAutoplay })),
+
         setVolume: (v) => {
           const volume = Math.min(1, Math.max(0, v))
           engine.setVolume(volume)
@@ -359,11 +423,9 @@ export const usePlayer = create<PlayerState>()(
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, true)
           if (p !== null) { startAt(p); return }
-          // End of a subset with repeat off: keep playing from the rest of the library.
-          if (extendQueue()) { startAt(pos + 1); return }
-          // Truly nothing left: rewind and stop.
-          rewindActive()
-          set({ status: 'paused', loading: false })
+          // End of the queue with repeat off: Smart Autoplay keeps the music going (related online
+          // tracks), falling back to the rest of the library, and only then rewinding to a stop.
+          void continueAtEnd(pos)
         },
 
         handleError: (reason) => {
@@ -388,7 +450,13 @@ export const usePlayer = create<PlayerState>()(
     {
       name: 'monolith:player',
       version: 1,
-      partialize: (s) => ({ shuffle: s.shuffle, repeat: s.repeat, volume: s.volume, muted: s.muted }),
+      partialize: (s) => ({
+        shuffle: s.shuffle,
+        repeat: s.repeat,
+        volume: s.volume,
+        muted: s.muted,
+        smartAutoplay: s.smartAutoplay,
+      }),
     },
   ),
 )

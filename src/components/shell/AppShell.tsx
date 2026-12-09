@@ -1,5 +1,5 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { PlayerBar } from '@/components/player/PlayerBar'
 import { usePlayer } from '@/store/player'
 import { Header } from '@/components/shell/Header'
@@ -28,6 +28,8 @@ export function AppShell() {
   const navigate = useNavigate()
   const location = useLocation()
   const { pathname } = location
+  // The shell's own scroller; it keeps its position across route changes, so it must be reset.
+  const mainRef = useRef<HTMLElement>(null)
   useGlobalShortcuts()
 
   // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
@@ -63,11 +65,21 @@ export function AppShell() {
     void useLocalTracks.getState().init() // [6] load imported tracks from IndexedDB
     void useOnlineTracks.getState().init() // [7] load discovered tracks, or seed the chart on a first run
   }, [])
+
+  // Every route opens at the very top. Reset the shell's scroll container (and the window, in case
+  // the page ever scrolls instead) whenever the path changes, so a detail view such as
+  // /artists/:name never opens scrolled midway down from the previous screen.
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+  }, [pathname])
+
   return (
     <div className="flex h-dvh animate-fade flex-col">
       {!onArtistRoute && <Header />}
       {/* Only the content scrolls; header and player bar stay put. */}
       <main
+        ref={mainRef}
         onTouchStart={navSwipe.onTouchStart}
         onTouchEnd={navSwipe.onTouchEnd}
         className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain transition-[padding-bottom] duration-300 ease-out motion-reduce:transition-none ${

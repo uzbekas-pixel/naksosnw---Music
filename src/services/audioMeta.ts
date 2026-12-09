@@ -1,4 +1,5 @@
 import { t } from '@/lib/i18n'
+import { cleanTrackTitle } from '@/services/trackMetadata'
 
 /**
  * Every audio container the app imports, plus the `audio/*` wildcard. The explicit extensions stop
@@ -91,36 +92,21 @@ export function unsupportedReason(file: File): string | null {
 
 // --- metadata cleanup ---------------------------------------------------------------------------
 
-/** Bracketed release noise: (Official Audio), [320kbps], (Lyric Video), (Prod. by …), (Remix)… */
-const NOISE =
-  /official|lyric|audio|video|visuali[sz]er|remaster|music video|\bmv\b|\bhd\b|\bhq\b|\b4k\b|kbps|\bprod\.?\b|\bremix\b|\bft\.?\b|\bfeat\.?\b|\bfeaturing\b/i
-const BITRATE_ONLY = /^[([]?\s*\d{2,4}\s*kbps\s*[)\]]?$/i
-const BRACKETS = /\([^()]*\)|\[[^[\]]*\]/g
-const BRACKETED_YEAR = /[([{]\s*(?:19|20)\d{2}\s*[)\]}]/g
+/** Audio extensions and site/album tags that only ever show up on a file name, never a real title. */
 const AUDIO_EXT = /\.(?:mp3|m4a|wav|flac|ogg|opus|aac)$/i
 const SITE_TAG = /\s*[([][^)\]]*\.(?:net|com|ru|uz|org|info|me)[^)\]]*[)\]]\s*$/i
 const LEADING_NUMBER = /^\s*\d{1,3}\s*[.\-)]\s+/
-/** Trailing credit: "ft. Someone" / "feat. Someone" / "(featuring Someone)". */
-const FEAT_TAIL = /[\s\-–—(_[]*(?:\bfeat(?:uring)?\b|\bft\b)\.?\s*.*$/i
-const TRAILING_YEAR = /[\s\-–—]*(?:19|20)\d{2}\s*$/i
 const ARTIST_TITLE = /^(.+?)\s+[-–—]\s+(.+)$/
 const JUNK = /(www\.|https?:|\.(?:net|com|ru|uz|org)\b)/i
 
 /**
  * Normalise raw track text — a file name or a sloppy ID3 tag — into something worth storing.
- * `Artist – Song (Official Audio) [320kbps].mp3` loses its extension, its bracketed release noise,
- * any `ft.`/`prod.` credit and a trailing year, while meaningful brackets are left untouched.
+ * The heavy lifting lives in the shared `services/trackMetadata.ts` sanitiser (also used by every
+ * online provider), so imported and discovered tracks read the same; this only strips the file-only
+ * bits — the extension and `_` separators — first.
  */
 export function cleanName(raw: string): string {
-  return raw
-    .replace(AUDIO_EXT, ' ')
-    .replace(BRACKETS, (token) => (NOISE.test(token) || BITRATE_ONLY.test(token) ? ' ' : token))
-    .replace(BRACKETED_YEAR, ' ')
-    .replace(FEAT_TAIL, ' ')
-    .replace(TRAILING_YEAR, '')
-    .replace(/_+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  return cleanTrackTitle(raw.replace(AUDIO_EXT, ' ').replace(/_+/g, ' '))
 }
 
 /** "Artist - Title" / "Artist – Title" / "Artist — Title" → `{ artist, title }`. */

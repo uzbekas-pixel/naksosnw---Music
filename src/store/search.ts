@@ -1,5 +1,16 @@
 import { create } from 'zustand'
 import { resolveYouTube, searchOnline, youtubeVideoId } from '@/services/discovery'
+import {
+  findLyricSnippet,
+  readCachedLyrics,
+  readSubmittedLyrics,
+  searchLyricsOnline,
+  type Lyrics,
+  type LyricHit,
+} from '@/services/lyrics'
+import { cleanTrackMetadata } from '@/services/trackMetadata'
+import { normalize, useLibrary } from '@/store/library'
+import { useRecentSearches } from '@/store/recentSearches'
 import type { Track } from '@/data/types'
 
 /**
@@ -7,10 +18,20 @@ import type { Track } from '@/data/types'
  * fires only once the user pauses, and a monotonic request id discards any response that a newer
  * query has already superseded. A pasted YouTube link is resolved to its audio stream instead of
  * being run through the text search.
+ *
+ * A phrase-like query ("words that could be a lyric line") additionally runs a lyrics search — over
+ * the locally cached / user-submitted lyrics and LRCLIB's free-text endpoint — and the matching
+ * songs are blended in behind the direct hits, each carrying the lyric line that earned its place.
  */
 
 /** Wait for the user to stop typing before hitting the network. */
 const DEBOUNCE_MS = 350
+
+/** A lyric phrase is usually several words; one or two is nearly always a title/artist search. */
+const MIN_LYRIC_WORDS = 3
+
+/** Caps how many lyric hits are resolved into playable tracks, to bound the extra network calls. */
+const LYRIC_RESOLVE_LIMIT = 5
 
 export type OnlineSearchStatus = 'idle' | 'loading' | 'ready'
 
@@ -18,42 +39,121 @@ interface OnlineSearchState {
   status: OnlineSearchStatus
   /** Tracks for the last completed query; cleared while a new one is in flight. */
   results: Track[]
+  /** trackId → the lyric line that matched, so a row can show *why* it matched. */
+  snippets: Record<string, string>
   /** Queue a lookup for a query; the request itself is debounced. */
   run: (query: string) => void
   /** Drop the results and cancel any pending lookup. */
   clear: () => void
 }
 
+/** A resolved lyric match: a playable track and the line the query was found in. */
+interface LyricMatch {
+  track: Track
+  snippet: string
+}
+
 let timer: number | undefined
 /** Bumped on every run/clear; a response whose id is stale is thrown away. */
 let requestId = 0
 
+function hasEnoughWords(query: string): boolean {
+  return query.split(/\s+/).filter(Boolean).length >= MIN_LYRIC_WORDS
+}
+
+/** Library tracks whose cached or submitted lyrics contain the phrase, with the matched line. */
+function localLyricMatches(query: string): LyricMatch[] {
+  const out: LyricMatch[] = []
+  for (const track of useLibrary.getState().tracks) {
+    const lyrics: Lyrics | undefined =
+      readCachedLyrics(track.id) ?? readSubmittedLyrics(track.title, track.artist)?.lyrics
+    if (!lyrics) continue
+    const snippet = findLyricSnippet(lyrics, query)
+    if (snippet) out.push({ track, snippet })
+  }
+  return out
+}
+
+/** Resolve a lyric hit to a playable track: an existing library match first, else an online lookup. */
+async function resolveLyricHit(hit: LyricHit): Promise<Track | null> {
+  // Look the song up by its clean title / artist, so LRCLIB's noisy variants still match the
+  // library and the online search.
+  const { title: cleanTitle, artist: cleanArtist } = cleanTrackMetadata(hit.trackName, hit.artistName)
+  const title = normalize(cleanTitle)
+  const artist = normalize(cleanArtist)
+  const local = useLibrary
+    .getState()
+    .tracks.find((track) => normalize(track.title) === title && normalize(track.artist) === artist)
+  if (local) return local
+  const [best] = await searchOnline(`${cleanArtist} ${cleanTitle}`, 3)
+  return best ?? null
+}
+
+/** Lyric tracks for a phrase: local cache/submissions first, then resolved online LRCLIB hits. */
+async function collectLyricTracks(query: string): Promise<LyricMatch[]> {
+  const matches = localLyricMatches(query)
+  const seen = new Set(matches.map((match) => match.track.id))
+  const hits = (await searchLyricsOnline(query)).slice(0, LYRIC_RESOLVE_LIMIT)
+  const resolved = await Promise.all(hits.map(resolveLyricHit))
+  hits.forEach((hit, index) => {
+    const track = resolved[index]
+    if (!track) return
+    const existing = matches.find((match) => match.track.id === track.id)
+    if (existing) {
+      // A fresh LRCLIB line beats a locally cached one for the preview.
+      existing.snippet = hit.snippet
+      return
+    }
+    if (seen.has(track.id)) return
+    seen.add(track.id)
+    matches.push({ track, snippet: hit.snippet })
+  })
+  return matches
+}
+
 export const useOnlineSearch = create<OnlineSearchState>((set) => {
   const execute = async (query: string, id: number) => {
-    let tracks: Track[]
-    if (youtubeVideoId(query)) {
-      tracks = (await resolveYouTube(query))?.tracks ?? []
-    } else {
-      tracks = await searchOnline(query)
-    }
+    const isLink = Boolean(youtubeVideoId(query))
+    // Lyrics are searched only for phrase-like text, never for a pasted link.
+    const wantsLyrics = !isLink && hasEnoughWords(query)
+
+    const [base, lyricMatches] = await Promise.all([
+      isLink
+        ? resolveYouTube(query).then((resolved) => resolved?.tracks ?? [])
+        : searchOnline(query),
+      wantsLyrics ? collectLyricTracks(query) : Promise.resolve<LyricMatch[]>([]),
+    ])
     if (id !== requestId) return // superseded while the request was in flight
-    set({ status: 'ready', results: tracks })
+
+    const results = [...base]
+    const snippets: Record<string, string> = {}
+    const seen = new Set(base.map((track) => track.id))
+    for (const { track, snippet } of lyricMatches) {
+      snippets[track.id] = snippet // annotate even a duplicate, so a direct hit still shows its line
+      if (seen.has(track.id)) continue
+      seen.add(track.id)
+      results.push(track)
+    }
+    set({ status: 'ready', results, snippets })
+    // Remember what was searched (never a pasted link) so the empty state can offer it again.
+    if (!isLink) useRecentSearches.getState().add(query)
   }
 
   return {
     status: 'idle',
     results: [],
+    snippets: {},
 
     run: (query) => {
       if (timer !== undefined) window.clearTimeout(timer)
       const trimmed = query.trim()
       const id = ++requestId
       if (!trimmed) {
-        set({ status: 'idle', results: [] })
+        set({ status: 'idle', results: [], snippets: {} })
         return
       }
       // The previous query's rows no longer match what is being typed, so clear them right away.
-      set({ status: 'loading', results: [] })
+      set({ status: 'loading', results: [], snippets: {} })
       timer = window.setTimeout(() => {
         void execute(trimmed, id)
       }, DEBOUNCE_MS)
@@ -62,7 +162,7 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
     clear: () => {
       if (timer !== undefined) window.clearTimeout(timer)
       requestId++
-      set({ status: 'idle', results: [] })
+      set({ status: 'idle', results: [], snippets: {} })
     },
   }
 })

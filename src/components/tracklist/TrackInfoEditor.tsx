@@ -94,7 +94,7 @@ export function TrackInfoEditor({ track, onClose }: { track: Track; onClose: () 
       className="fixed inset-0 z-[70] flex items-end justify-center md:items-center"
     >
       <button type="button" tabIndex={-1} aria-label={t('action.close')} onClick={onClose} className="absolute inset-0 bg-black/60" />
-      <div className="relative max-h-[92dvh] w-full max-w-md animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] text-fg motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
+      <div className="backdrop-glass relative max-h-[92dvh] w-full max-w-md animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] text-fg motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
         <div className="flex items-center justify-between">
           <h2 className={LABEL}>{t('editor.heading')}</h2>
           <button

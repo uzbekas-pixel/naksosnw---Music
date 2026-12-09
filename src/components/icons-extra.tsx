@@ -153,6 +153,52 @@ export const LinkIcon = (p: IconProps) => (
     <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
   </Svg>
 )
+/** Opening double-quote: the "lyrics card" action in the share / lyrics flow. */
+export const QuoteIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10 6C7 7 5.5 9.4 5.5 13v5h5v-6H8c0-1.9.7-3.2 2.2-4" />
+    <path d="M19 6c-3 1-4.5 3.4-4.5 7v5h5v-6H17c0-1.9.7-3.2 2.2-4" />
+  </Svg>
+)
+/** Lightning bolt: the "energetic" mood chip. */
+export const ZapIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+  </Svg>
+)
+/** Coffee cup: the "chill" mood chip. */
+export const CoffeeIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+    <path d="M3 8h14v6a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4z" />
+    <path d="M6 2v2" />
+    <path d="M10 2v2" />
+    <path d="M14 2v2" />
+  </Svg>
+)
+/** Headphones: the "pop" mood chip. */
+export const HeadphonesIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 14v-2a8 8 0 0 1 16 0v2" />
+    <rect x="2.5" y="13.5" width="4.5" height="7" rx="2" />
+    <rect x="17" y="13.5" width="4.5" height="7" rx="2" />
+  </Svg>
+)
+/** Acoustic guitar: the "rock" mood chip. */
+export const GuitarIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="8.5" cy="15.5" r="5.5" />
+    <circle cx="8.5" cy="15.5" r="1.6" />
+    <path d="M12.6 11.4 19.5 4.5" />
+    <path d="m17.6 2.6 3.8 3.8" />
+  </Svg>
+)
+/** Flame: the "fresh hits" daily mix. */
+export const FlameIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+  </Svg>
+)
 /** Globe: used for the interface-language setting. */
 export const GlobeIcon = (p: IconProps) => (
   <Svg {...p}>
@@ -176,6 +222,29 @@ export const KeyboardIcon = (p: IconProps) => (
   <Svg {...p}>
     <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
     <path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M8 12.75h.01M12 12.75h.01M16 12.75h.01M8 16h8" />
+  </Svg>
+)
+/** Framed picture: used for the custom backdrop setting. */
+export const ImageIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+    <circle cx="8.5" cy="10" r="1.6" />
+    <path d="M4 17.5 9 12.5l3.5 3.5L15 13.5l5 4.5" />
+  </Svg>
+)
+/** Film camera: used for the background-video option. */
+export const VideoIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="6" width="13" height="12" rx="2.5" />
+    <path d="m15.5 10 6-3v10l-6-3" />
+  </Svg>
+)
+/** Capital "A" above a baseline: used for the font setting. */
+export const FontIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 18.5 10.5 5 16 18.5" />
+    <path d="M7.3 14h6.4" />
+    <path d="M4 21h16" />
   </Svg>
 )
 /** Telegram paper-plane mark (single-path official logo, 240×240 source box). */

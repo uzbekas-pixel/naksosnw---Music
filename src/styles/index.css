@@ -4,7 +4,8 @@
 
 @theme {
   /* Surfaces */
-  --color-base:    #0E0E10;   /* matte charcoal background */
+  --color-canvas:  #0E0E10;   /* opaque page background (body); never turns translucent */
+  --color-base:    #0E0E10;   /* matte charcoal surface */
   --color-raised:  #18181B;   /* elevated surface */
   --color-raised-2:#1F1F23;   /* hover / pressed surface */
   --color-line:    rgba(255,255,255,0.08);
@@ -71,7 +72,9 @@
     color-scheme: dark;
   }
   body {
-    background: var(--color-base);
+    /* The canvas stays opaque even while surfaces turn translucent for a custom backdrop, so the
+       page never flashes the UA default when a backdrop URL fails to load. */
+    background: var(--color-canvas);
     color: var(--color-fg);
     font-family: var(--font-sans);
     font-feature-settings: "ss01", "cv11";
@@ -148,6 +151,56 @@
   /* Active karaoke line: a soft accent halo that lifts it off the dimmed lines around it. */
   .lyric-glow {
     text-shadow: 0 0 30px color-mix(in srgb, var(--color-accent) 60%, transparent);
+  }
+
+  /*
+   * Contrast scrim painted above a custom background image/video. Kept deliberately light — a faint
+   * wash at the top that only deepens toward the bottom (where the player bar and dense lists sit) —
+   * so the photo or clip stays clearly visible across the whole view. It stacks the theme's opaque
+   * canvas colour, so it stays a real wash in both the dark and the light theme, and because it
+   * reads `--color-canvas` (not the translucent `--color-base`) it never collapses into a no-op.
+   * A plain fallback covers engines without `color-mix()`.
+   */
+  .backdrop-scrim {
+    background: rgba(8, 8, 10, 0.4);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--color-canvas) 22%, transparent) 0%,
+      color-mix(in srgb, var(--color-canvas) 36%, transparent) 55%,
+      color-mix(in srgb, var(--color-canvas) 58%, transparent) 100%
+    );
+  }
+
+  /*
+   * While a custom backdrop is live the surfaces are translucent, so legibility leans on a
+   * theme-adaptive text shadow instead of heavy fills. The shadow colour comes from the opaque
+   * canvas: a soft dark halo in the dark themes, a soft light halo in the light theme, with no
+   * per-theme branching. Copy, labels and button text all inherit it.
+   */
+  [data-backdrop='on'] body {
+    text-shadow:
+      0 1px 2px color-mix(in srgb, var(--color-canvas) 68%, transparent),
+      0 2px 14px color-mix(in srgb, var(--color-canvas) 52%, transparent);
+  }
+
+  /*
+   * Frosted chrome for the shell's fixed panels and sheets. It only takes effect while a custom
+   * backdrop is live (`data-backdrop` is set on <html> by `BackdropLayer`), so no blur layer costs
+   * anything when the plain theme is in use.
+   */
+  [data-backdrop='on'] .backdrop-glass {
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+  }
+
+  /*
+   * Artist hero wash: a blurred copy of the portrait plus tinted / gradient veils that box the
+   * header into a rectangle. Over a custom backdrop that rectangle reads as a gray slab, so the
+   * whole wash is dropped and the hero (avatar, title, count, play button) sits directly on the
+   * photo or clip — the body text shadow keeps it legible without a boxed container.
+   */
+  [data-backdrop='on'] .hero-wash {
+    display: none;
   }
 }
 

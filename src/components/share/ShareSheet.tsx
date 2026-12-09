@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
-import { CheckIcon, LinkIcon, ShareIcon } from '@/components/icons-extra'
+import { CheckIcon, LinkIcon, QuoteIcon, ShareIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
+import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
 import type { Track } from '@/data/types'
 
@@ -23,6 +24,7 @@ const BRAND_BARS = [0.5, 1, 0.7, 0.9]
 export function ShareSheet({ track, onClose }: { track: Track; onClose: () => void }) {
   const t = useT()
   const [copied, setCopied] = useState(false)
+  const [card, setCard] = useState(false)
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   const shareText = t('share.text', { title: track.title, artist: track.artist })
@@ -30,11 +32,12 @@ export function ShareSheet({ track, onClose }: { track: Track; onClose: () => vo
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      // While the lyrics card builder is on top, Escape belongs to it.
+      if (e.key === 'Escape' && !card) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, card])
 
   // Drop the "copied" confirmation back to idle after a beat.
   useEffect(() => {
@@ -138,8 +141,18 @@ export function ShareSheet({ track, onClose }: { track: Track; onClose: () => vo
             {copied ? <CheckIcon size={17} className="text-accent" /> : <LinkIcon size={17} />}
             {copied ? t('share.copied') : t('share.copyLink')}
           </button>
+          <button
+            type="button"
+            onClick={() => setCard(true)}
+            className="hairline flex h-11 w-full items-center justify-center gap-2 rounded-md text-sm font-medium text-fg transition-colors hover:bg-raised-2"
+          >
+            <QuoteIcon size={17} />
+            {t('lyrics.card')}
+          </button>
         </div>
       </div>
+
+      {card && <LyricsShareSheet track={track} onClose={() => setCard(false)} />}
     </div>,
     document.body,
   )

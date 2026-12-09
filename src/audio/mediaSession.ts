@@ -1,4 +1,5 @@
 import type { Track } from '@/data/types'
+import { cleanTrackMetadata } from '@/services/trackMetadata'
 
 const ms: MediaSession | null =
   typeof navigator !== 'undefined' && 'mediaSession' in navigator ? navigator.mediaSession : null
@@ -9,7 +10,12 @@ export interface MediaSessionHandlers {
   next: () => void
   previous: () => void
   seekTo: (seconds: number) => void
+  /** Relative jump (lock-screen / notification shade skip buttons): negative rewinds, positive advances. */
+  seekBy: (delta: number) => void
 }
+
+/** Default skip distance for `seekbackward` / `seekforward` when the OS does not name one. */
+const SKIP_SECONDS = 10
 
 export function registerActions(h: MediaSessionHandlers) {
   if (!ms) return
@@ -21,10 +27,9 @@ export function registerActions(h: MediaSessionHandlers) {
   set('nexttrack', () => h.next())
   set('previoustrack', () => h.previous())
   set('seekto', (d) => { if (typeof d.seekTime === 'number') h.seekTo(d.seekTime) })
-  // Deliberately NOT registering seekbackward/seekforward: on iOS and Android
-  // they replace the previous/next buttons with "-10s / +10s" skip buttons.
-  set('seekbackward', null)
-  set('seekforward', null)
+  // Skip buttons (±10s) shown by Android / iOS alongside previous / next.
+  set('seekbackward', (d) => h.seekBy(-(typeof d.seekOffset === 'number' ? d.seekOffset : SKIP_SECONDS)))
+  set('seekforward', (d) => h.seekBy(typeof d.seekOffset === 'number' ? d.seekOffset : SKIP_SECONDS))
 }
 
 function mimeFromUrl(url: string): string | undefined {
@@ -41,17 +46,101 @@ function mimeFromUrl(url: string): string | undefined {
 }
 
 /**
- * The app's official icons, used as the lock-screen / notification artwork for a track that has no
- * real cover — so the shade shows `naksosnw - Music` instead of a generic browser placeholder.
+ * The app's official icons, used as a last-resort artwork when the generated fallback cannot be
+ * drawn (no canvas, no DOM) — so the shade shows `naksosnw - Music` rather than a blank placeholder.
  */
 const APP_ICONS: readonly MediaImage[] = [
   { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
   { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
 ]
 
+/** Sizes the generated lock-screen artwork is rendered at (Android picks the closest match). */
+const FALLBACK_SIZES = [192, 512] as const
+
 /** `/icons/...` resolved to an absolute URL the Media Session can load. */
 function absolute(path: string): string {
   return new URL(path, location.href).href
+}
+
+/** The live accent from the theme, so generated artwork matches the user's current tint. */
+function themeAccent(): string {
+  try {
+    const value = getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim()
+    if (value) return value
+  } catch { /* no DOM (SSR / tests) */ }
+  return '#FFB020'
+}
+
+/** Up to two initials for the track, used as the monogram on generated artwork. */
+function initialsOf(title: string, artist: string): string {
+  const source = title.trim() || artist.trim()
+  const letters = source
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => [...word][0] ?? '')
+    .join('')
+  return (letters || '♪').toUpperCase()
+}
+
+/** Rasterize the monogram artwork to a PNG data URL at `size`px; null when canvas is unavailable. */
+function pngArtwork(size: number, title: string, artist: string): string | null {
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const g = canvas.getContext('2d')
+  if (!g) return null
+  const accent = themeAccent()
+  const c = size / 2
+  g.fillStyle = '#0E0E10'
+  g.fillRect(0, 0, size, size)
+  g.globalAlpha = 0.18
+  g.fillStyle = accent
+  g.beginPath()
+  g.arc(c, c, size * 0.37, 0, Math.PI * 2)
+  g.fill()
+  g.globalAlpha = 0.5
+  g.strokeStyle = accent
+  g.lineWidth = Math.max(1, size * 0.012)
+  g.beginPath()
+  g.arc(c, c, size * 0.293, 0, Math.PI * 2)
+  g.stroke()
+  g.globalAlpha = 1
+  g.fillStyle = '#F4F4F5'
+  g.font = `700 ${Math.round(size * 0.39)}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText(initialsOf(title, artist), c, c + size * 0.02)
+  try { return canvas.toDataURL('image/png') } catch { return null }
+}
+
+/** Vector twin of `pngArtwork`, used when a canvas context is not available. */
+function svgArtwork(size: number, title: string, artist: string): string {
+  const accent = themeAccent()
+  const label = initialsOf(title, artist).replace(/[<>&"']/g, '')
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
+    `<rect width="512" height="512" fill="#0E0E10"/>` +
+    `<circle cx="256" cy="256" r="190" fill="${accent}" opacity="0.18"/>` +
+    `<circle cx="256" cy="256" r="150" fill="none" stroke="${accent}" stroke-width="6" opacity="0.5"/>` +
+    `<text x="256" y="268" fill="#F4F4F5" font-family="system-ui, sans-serif" font-size="200" ` +
+    `font-weight="700" text-anchor="middle">${label}</text></svg>`
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
+}
+
+/**
+ * Multi-size generated artwork for a track with no usable cover, so Android / iOS lock screens (which
+ * refuse to render controls without an image) always get one. A PNG data URL keeps full compatibility;
+ * the SVG twin covers browsers with no canvas.
+ */
+function generatedArtwork(title: string, artist: string): MediaImage[] {
+  const images: MediaImage[] = FALLBACK_SIZES.map((size) => {
+    const png = pngArtwork(size, title, artist)
+    return png
+      ? { src: png, sizes: `${size}x${size}`, type: 'image/png' }
+      : { src: svgArtwork(size, title, artist), sizes: `${size}x${size}`, type: 'image/svg+xml' }
+  })
+  return images.length > 0 ? images : APP_ICONS.map((icon) => ({ ...icon, src: absolute(icon.src) }))
 }
 
 /** Title / artist / album (or playlist) / cover for the lock screen and notification shade. */
@@ -62,13 +151,17 @@ export function setMetadata(track: Track | null, extra?: { album?: string; artwo
     try { ms.setPositionState() } catch { /* noop */ }
     return
   }
-  // Real artwork (embedded / uploaded) wins; with none, the app's own icon stands in.
+  // Titles and artists are shown verbatim on the lock screen, so strip the SEO noise first.
+  const cleaned = cleanTrackMetadata(track.title, track.artist)
+  const title = cleaned.title || track.title
+  const artist = cleaned.artist || track.artist
+  // Real artwork (embedded / uploaded) wins; with none, a generated monogram stands in.
   const artwork: MediaImage[] = extra?.artwork
     ? [{ src: absolute(extra.artwork), sizes: '512x512', type: mimeFromUrl(extra.artwork) }]
-    : APP_ICONS.map((icon) => ({ ...icon, src: absolute(icon.src) }))
+    : generatedArtwork(title, artist)
   ms.metadata = new MediaMetadata({
-    title: track.title,
-    artist: track.artist,
+    title,
+    artist,
     album: extra?.album ?? '',
     artwork,
   })

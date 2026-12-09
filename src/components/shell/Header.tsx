@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { CONTAINER } from './layout'
+import { SearchIcon } from '@/components/icons'
 import { GamepadIcon, UserIcon } from '@/components/icons-extra'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { useT } from '@/lib/i18n'
@@ -57,6 +58,19 @@ export function Header() {
             naksosnw
           </button>
           <div className="flex items-center gap-3">
+            {/* Search: a single compact icon on every screen size. Tapping it opens the search
+                overlay, so the header never spends a full row on an input. Fixed 32px box with a
+                colour-only transition and `touch-manipulation`, so tapping it never shifts the row,
+                scales the icon or triggers the browser's double-tap zoom. */}
+            <button
+              type="button"
+              onClick={() => useUi.getState().openLibrary()}
+              aria-label={t('search.title')}
+              title={t('search.title')}
+              className="hairline grid h-8 w-8 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors hover:border-line-strong hover:bg-raised-2 hover:text-fg active:bg-raised-2"
+            >
+              <SearchIcon size={16} />
+            </button>
             {accountAvailable && (
               <button
                 type="button"
@@ -94,7 +108,7 @@ export function Header() {
                 {t('nav.home')}
               </NavLink>
               <NavLink to="/albums" className={({ isActive }) => seg(isActive)}>
-                {t('nav.albums')}
+                {t('nav.library')}
               </NavLink>
             </nav>
             <button

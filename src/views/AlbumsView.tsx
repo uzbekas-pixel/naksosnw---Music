@@ -15,9 +15,29 @@ import { tCount, useT } from '@/lib/i18n'
 
 const LIKED_CONTEXT: QueueContext = { type: 'liked' }
 
+/** Stable empty list, so PlaylistCover's store selector keeps a stable reference. */
+const NO_TRACK_IDS: string[] = []
+
+/** A quiet uppercase section label with an optional "See all" link, shared by every shelf. */
+function SectionHeading({ title, to }: { title: string; to?: string }) {
+  const t = useT()
+  const location = useLocation()
+  return (
+    <div className="mb-4 flex items-center justify-between gap-3">
+      <h2 className="text-sm font-medium uppercase tracking-wider text-dim">{title}</h2>
+      {to && (
+        <Link to={to} state={{ from: location.pathname }} className="text-xs text-dim transition-colors hover:text-accent">
+          {t('section.seeAll')}
+        </Link>
+      )}
+    </div>
+  )
+}
+
 export function AlbumsView() {
   const t = useT()
   const status = useLibrary((s) => s.status)
+  const albums = useLibrary((s) => s.albums)
   const playlists = useUserPlaylists((s) => s.playlists)
   const saved = useSavedTracks()
   const liked = useLikedTracks()
@@ -27,10 +47,10 @@ export function AlbumsView() {
 
   return (
     <>
-      <section className="space-y-10 pt-5">
+      <section className="space-y-12 pt-5">
         {/* Playlists — rendered unconditionally so the "+ New playlist" card never disappears. */}
         <div>
-          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">{t('section.playlists')}</h2>
+          <SectionHeading title={t('section.playlists')} />
           <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
             {/* Pinned system playlist: everything saved from search or imported on this device. */}
             <li>
@@ -76,9 +96,30 @@ export function AlbumsView() {
           </ul>
         </div>
 
+        {/* Albums — the full shelf, so albums are discoverable beyond the home screen. */}
+        {albums.length > 0 && (
+          <div>
+            <SectionHeading title={t('section.albums')} />
+            <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
+              {albums.map((album) => (
+                <li key={album.id}>
+                  <Link to={`/albums/${album.id}`} state={{ from: location.pathname }} className="group block">
+                    <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
+                      <PlaylistCover trackIds={NO_TRACK_IDS} name={album.title} artwork={album.artwork} className="aspect-square w-full" />
+                      <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
+                    </div>
+                    <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{album.title}</p>
+                    <p className="truncate text-xs text-dim">{album.artist}</p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* Smart playlists — auto-generated from likes and play history, never user-edited. */}
         <div>
-          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">{t('smart.section')}</h2>
+          <SectionHeading title={t('smart.section')} />
           <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
             {SMART_PLAYLIST_IDS.map((id) => (
               <li key={id}>
@@ -88,9 +129,9 @@ export function AlbumsView() {
           </ul>
         </div>
 
-        {/* Liked tracks */}
+        {/* Liked tracks — a short preview with a "See all" link into the dedicated view. */}
         <div>
-          <h2 className="mb-4 text-sm font-medium uppercase tracking-wider text-dim">{t('section.likedTracks')}</h2>
+          <SectionHeading title={t('section.likedTracks')} to={liked.length > 5 ? '/liked' : undefined} />
           {status !== 'ready' ? (
             <p className="text-sm text-dim">
               {status === 'error' ? t('library.error.short') : t('library.loading')}
@@ -100,7 +141,7 @@ export function AlbumsView() {
           ) : (
             <>
               <TrackListHeader label={t('count.liked', { n: liked.length })} tracks={liked} context={LIKED_CONTEXT} />
-              <TrackList tracks={liked} context={LIKED_CONTEXT} />
+              <TrackList tracks={liked.slice(0, 5)} context={LIKED_CONTEXT} />
             </>
           )}
         </div>
@@ -121,7 +162,7 @@ export function AlbumsView() {
             onClick={() => setCreating(false)}
             className="absolute inset-0"
           />
-          <div className="relative w-full max-w-sm rounded-md border border-line bg-raised p-5 pb-6 shadow-float">
+          <div className="backdrop-glass relative w-full max-w-sm rounded-md border border-line bg-raised p-5 pb-6 shadow-float">
             <p className="mb-4 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('playlist.new')}</p>
             <PlaylistNameForm
               stacked

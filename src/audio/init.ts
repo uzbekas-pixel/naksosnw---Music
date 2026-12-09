@@ -2,6 +2,7 @@ import { engine } from '@/audio/engine'
 import { youtubeAudio } from '@/audio/youtube'
 import { activateAudioGraph } from '@/audio/graph'
 import { initCrossfade } from '@/audio/crossfade'
+import { initPrefetch } from '@/audio/prefetch'
 import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
 import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
@@ -78,13 +79,19 @@ export function initAudio() {
   youtubeAudio.on('timeupdate', () => progress.setTime(youtubeAudio.currentTime))
   youtubeAudio.on('duration', () => progress.setDuration(youtubeAudio.duration))
 
-  // 4. Media Session: lock-screen buttons call the SAME store actions as the UI.
+  // 4. Media Session: lock-screen buttons call the SAME store actions as the UI. The ±10s skip
+  //    buttons seek relative to whichever source is live (the element or the hidden iframe).
   registerActions({
     play: () => usePlayer.getState().play(),
     pause: () => usePlayer.getState().pause(),
     next: () => usePlayer.getState().next(),
     previous: () => usePlayer.getState().prev(),
     seekTo: (s) => usePlayer.getState().seek(s),
+    seekBy: (delta) => {
+      if (!usePlayer.getState().current) return
+      const time = youtubeAudio.activeVideoId !== null ? youtubeAudio.currentTime : engine.currentTime
+      usePlayer.getState().seek(Math.max(0, time + delta))
+    },
   })
 
   // 5. Build the shared Web Audio graph (equalizer + sleep-timer fade) from the first real play,
@@ -124,6 +131,10 @@ export function initAudio() {
 
   // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.
   initCrossfade()
+
+  // 8b. Warm the next track's source ahead of time so auto-advance never stalls while the tab is
+  //     backgrounded or the phone is locked.
+  initPrefetch()
 
   // 9. Local listening metrics for "naksosnw - Music Wrapped".
   startStatsTracking()

@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo } from 'react'
 import { ChevronDownIcon, SearchIcon } from '@/components/icons'
 import { EmptyState, LoadingState } from '@/components/tracklist/EmptyState'
 import { OnlineResults } from '@/components/tracklist/OnlineResults'
+import { SearchEmptyState } from '@/components/tracklist/SearchEmptyState'
 import { SearchField } from '@/components/tracklist/SearchField'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
@@ -39,12 +40,8 @@ export function LibraryDrawer() {
 
   let content
   if (!trimmed) {
-    // No query yet: keep the panel clean for online search instead of dumping the saved library.
-    content = (
-      <div className="py-16 text-center">
-        <p className="text-sm text-dim">{t('search.hint')}</p>
-      </div>
-    )
+    // No query yet: offer recent searches + quick discovery instead of dumping the saved library.
+    content = <SearchEmptyState />
   } else if (status === 'error') {
     content = <EmptyState title={t('library.error.title')} body={t('library.error.body')} />
   } else if (status !== 'ready') {
@@ -85,7 +82,7 @@ export function LibraryDrawer() {
         role="dialog"
         aria-modal="true"
         aria-label={t('search.title')}
-        className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[88dvh] w-full max-w-2xl flex-col rounded-t-md border-t border-line bg-base text-fg shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
+        className={`backdrop-glass absolute inset-x-0 bottom-0 mx-auto flex max-h-[88dvh] w-full max-w-2xl flex-col rounded-t-md border-t border-line bg-base text-fg shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
