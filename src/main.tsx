@@ -4,6 +4,7 @@ import { registerSW } from 'virtual:pwa-register'
 import '@/styles/index.css'
 import { initAudio } from '@/audio/init'
 import { startCloudSync } from '@/services/cloudSync'
+import { startGlobalOverrides } from '@/services/globalOverrides'
 import { startLocalMigration } from '@/services/migrateLocalData'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
@@ -19,6 +20,7 @@ void useLibrary.getState().load()
 // sync so a first sign-in attaches any pre-account local library to the new user.
 useAuth.getState().init()
 startCloudSync()
+startGlobalOverrides()
 startLocalMigration()
 
 createRoot(document.getElementById('root')!).render(

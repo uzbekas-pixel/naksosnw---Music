@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/components/shell/AppShell'
 import { BackdropLayer } from '@/components/shell/BackdropLayer'
 import { SplashScreen } from '@/components/shell/SplashScreen'
+import { AdminRoute } from '@/components/admin/AdminRoute'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { NameOnboarding } from '@/components/auth/NameOnboarding'
 import { useAuth } from '@/store/auth'
@@ -55,6 +56,7 @@ export default function App() {
                 <Route path="smart/:id" element={<SmartPlaylistView />} />
                 <Route path="settings" element={<SettingsView />} />
                 <Route path="stats" element={<StatsView />} />
+                <Route path="admin" element={<AdminRoute />} />
               </Route>
             </Routes>
           </BrowserRouter>

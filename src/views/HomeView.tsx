@@ -36,7 +36,7 @@ import {
   type LanguageFilter,
   type TrackLanguage,
 } from '@/services/trackLanguage'
-import { useAdmin } from '@/store/admin'
+import { useArtistOverrides } from '@/store/artistOverrides'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
@@ -380,7 +380,7 @@ function TopArtistsRow() {
   const t = useT()
   const location = useLocation()
   const tracks = useLibrary((s) => s.tracks)
-  const overrides = useAdmin((s) => s.artistOverrides)
+  const overrides = useArtistOverrides((s) => s.artistOverrides)
   const playCounts = useStats((s) => s.tracks)
   const currentId = usePlayer((s) => s.current?.id ?? null)
   const playing = usePlayer((s) => s.status === 'playing')

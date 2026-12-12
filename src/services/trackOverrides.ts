@@ -1,7 +1,8 @@
 import type { Track } from '@/data/types'
 
 /**
- * Title / artist / cover overrides for tracks that come from library.json.
+ * Title / artist / cover overrides for library.json catalogue tracks: the shared layer
+ * published from the Admin Panel, with this device's own edits on top.
  * Imported tracks keep their custom metadata on the record in IndexedDB instead.
  */
 export interface TrackOverride {
@@ -12,12 +13,14 @@ export interface TrackOverride {
 }
 
 const STORAGE_KEY = 'monolith:track-meta'
+/** Cached copy of the shared overrides published by the admin account (see `globalOverrides.ts`). */
+const GLOBAL_KEY = 'monolith:track-meta-global'
 
 type Store = Record<string, TrackOverride>
 
-function read(): Store {
+function read(key: string): Store {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     return parsed && typeof parsed === 'object' ? (parsed as Store) : {}
@@ -26,16 +29,22 @@ function read(): Store {
   }
 }
 
-function write(store: Store): void {
+function write(key: string, store: Store): void {
   try {
-    if (Object.keys(store).length === 0) localStorage.removeItem(STORAGE_KEY)
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
+    if (Object.keys(store).length === 0) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(store))
   } catch {
     // Quota exceeded / private mode: the edit still applies for this session.
   }
 }
 
-const cache: Store = read()
+const cache: Store = read(STORAGE_KEY)
+const globalCache: Store = read(GLOBAL_KEY)
+
+function replace(target: Store, fresh: Store): void {
+  for (const key of Object.keys(target)) delete target[key]
+  Object.assign(target, fresh)
+}
 
 type Listener = () => void
 const listeners = new Set<Listener>()
@@ -71,13 +80,39 @@ export function setOverride(
   if (next.title === undefined && next.artist === undefined && next.cover === undefined) delete cache[id]
   else cache[id] = next
 
-  write(cache)
+  write(STORAGE_KEY, cache)
   notify()
 }
 
-/** Apply the saved override (if any) to a library.json track, before it enters the store. */
-export function applyOverride(track: Track): Track {
-  const override = cache[track.id]
+/** Replace (or clear with `null`) this device's whole override of a track. */
+export function replaceOverride(id: string, override: TrackOverride | null): void {
+  if (override && (override.title || override.artist || 'cover' in override)) cache[id] = override
+  else delete cache[id]
+  write(STORAGE_KEY, cache)
+  notify()
+}
+
+/** This device's override and the shared one for a track, e.g. to prefill an edit form. */
+export function readOverrides(id: string): { local?: TrackOverride; global?: TrackOverride } {
+  return { local: cache[id], global: globalCache[id] }
+}
+
+/** Replace every shared override (fresh copy from the database). */
+export function setGlobalTrackOverrides(store: Store): void {
+  replace(globalCache, store)
+  write(GLOBAL_KEY, globalCache)
+  notify()
+}
+
+/** Set or clear (`null`) the shared override of one track after the admin published it. */
+export function setGlobalTrackOverride(id: string, override: TrackOverride | null): void {
+  if (override && (override.title || override.artist || override.cover)) globalCache[id] = override
+  else delete globalCache[id]
+  write(GLOBAL_KEY, globalCache)
+  notify()
+}
+
+function applyLayer(track: Track, override: TrackOverride | undefined): Track {
   if (!override) return track
   const hasCover = 'cover' in override
   return {
@@ -88,13 +123,17 @@ export function applyOverride(track: Track): Track {
   }
 }
 
+/** Apply the shared override, then this device's own edit, to a catalogue track. */
+export function applyOverride(track: Track): Track {
+  return applyLayer(applyLayer(track, globalCache[track.id]), cache[track.id])
+}
+
 // Keep other tabs / the installed PWA in sync.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key !== STORAGE_KEY) return
-    const fresh = read()
-    for (const key of Object.keys(cache)) delete cache[key]
-    Object.assign(cache, fresh)
+    if (e.key === STORAGE_KEY) replace(cache, read(STORAGE_KEY))
+    else if (e.key === GLOBAL_KEY) replace(globalCache, read(GLOBAL_KEY))
+    else return
     notify()
   })
 }
