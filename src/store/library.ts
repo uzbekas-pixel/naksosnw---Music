@@ -90,7 +90,7 @@ function derive(local: Track[], online: Track[], remote: Track[], albumsById: Re
   // Nothing imported, discovered or from library.json: fall back to the built-in demo tracks so
   // the library — and the home hero card with it — is never empty on a fresh install.
   const source = local.length === 0 && online.length === 0 && remote.length === 0 ? DEMO_TRACKS : remote
-  const tracks = [...local, ...online.map(applyOverride), ...source.map(applyOverride)]
+  const tracks = [...local, ...online, ...source.map(applyOverride)]
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
@@ -161,7 +161,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       ...derive(s.localTracks, online, s.remoteTracks, s.albumsById),
     })),
 
-  // Re-apply custom title/artist/cover edits to the library.json and online tracks.
+  // Re-apply custom title/artist/cover edits to the library.json tracks.
   refreshTracks: () => set((s) => derive(s.localTracks, s.onlineTracks, s.remoteTracks, s.albumsById)),
 
   setQuery: (query) => set({ query }),

@@ -433,11 +433,25 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
     return list.slice(0, LIST_LIMIT)
   }, [artists, overrides, query])
 
+  // Artists that only appear in online search are not in the library: let the typed name be edited.
+  const typed = query.trim()
+  const typedIsNew = !!artistKey(typed) && !artists.some((name) => artistKey(name) === artistKey(typed))
+
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
       <div className="space-y-3">
         <SearchBox value={query} onChange={setQuery} placeholder={t('admin.searchArtists')} />
-        {visible.length === 0 ? (
+        {typedIsNew && (
+          <ul>
+            <ListButton selected={selected === typed} onClick={() => setSelected(typed)}>
+              <ArtistThumb name={typed} imageUrl={overrides[artistKey(typed)]?.imageUrl} />
+              <span className="min-w-0 flex-1 truncate text-sm text-fg">
+                {t('admin.editArtist')}: {typed}
+              </span>
+            </ListButton>
+          </ul>
+        )}
+        {visible.length === 0 && !typedIsNew ? (
           <p className="py-6 text-sm text-dim">{t('admin.noResults')}</p>
         ) : (
           <ul className="max-h-[60dvh] space-y-0.5 overflow-y-auto">
@@ -475,8 +489,9 @@ function TracksPanel({ publish }: { publish: boolean }) {
   const [revision, setRevision] = useState(0)
   useEffect(() => onOverridesChange(() => setRevision((n) => n + 1)), [])
 
-  // Device-imported files only exist on one device, so only catalogue / online tracks are managed.
-  const manageable = useMemo(() => tracks.filter((track) => !track.local), [tracks])
+  // Only catalogue (library.json) tracks are managed: imported and saved-from-search tracks are
+  // each listener's own copies, edited from their track menu.
+  const manageable = useMemo(() => tracks.filter((track) => !track.local && !track.online), [tracks])
 
   const visible = useMemo(() => {
     const words = query.split(/\s+/).map(normalize).filter(Boolean)

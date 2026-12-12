@@ -1,7 +1,7 @@
 import type { Track } from '@/data/types'
 
 /**
- * Title / artist / cover overrides for library.json and discovered online tracks: the shared layer
+ * Title / artist / cover overrides for library.json catalogue tracks: the shared layer
  * published from the Admin Panel, with this device's own edits on top.
  * Imported tracks keep their custom metadata on the record in IndexedDB instead.
  */
@@ -123,7 +123,7 @@ function applyLayer(track: Track, override: TrackOverride | undefined): Track {
   }
 }
 
-/** Apply the shared override, then this device's own edit, to a catalogue / online track. */
+/** Apply the shared override, then this device's own edit, to a catalogue track. */
 export function applyOverride(track: Track): Track {
   return applyLayer(applyLayer(track, globalCache[track.id]), cache[track.id])
 }
