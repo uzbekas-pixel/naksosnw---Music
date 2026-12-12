@@ -435,7 +435,10 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
 
   // Artists that only appear in online search are not in the library: let the typed name be edited.
   const typed = query.trim()
-  const typedIsNew = !!artistKey(typed) && !artists.some((name) => artistKey(name) === artistKey(typed))
+  const typedKey = artistKey(typed)
+  const typedIsNew =
+    !!typedKey &&
+    !artists.some((name) => artistKey(name) === typedKey || artistKey(overrides[artistKey(name)]?.displayName ?? '') === typedKey)
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
