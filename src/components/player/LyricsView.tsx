@@ -16,7 +16,7 @@ import {
 } from '@/services/lyrics'
 import type { LyricLine, Lyrics } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
-import { useAdmin } from '@/store/admin'
+import { useAdminAccess } from '@/lib/adminAccess'
 import { useLocalTracks } from '@/store/localTracks'
 import { isYouTubeFallbackActive, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
@@ -181,8 +181,8 @@ export function LyricsView({ track }: { track: Track }) {
   // True while a calibration pass is scanning the track: disables the button and shows progress.
   const [calibrating, setCalibrating] = useState(false)
 
-  // Admin moderation: the delete action is gated behind admin mode and a two-tap confirmation.
-  const isAdmin = useAdmin((s) => s.isAdmin)
+  // Admin moderation: only where the Admin Panel itself is reachable, plus a two-tap confirmation.
+  const isAdmin = useAdminAccess().allowed
   const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   // Lyrics share card builder (1–4 quoted lines rendered to a PNG).
@@ -279,7 +279,7 @@ export function LyricsView({ track }: { track: Track }) {
   /**
    * Admin moderation: forget every stored lyric artifact for this track — the submission under its
    * normalised key and the cached copy — then drop the panel back to its clean "not found" state,
-   * with a brief confirmation toast. Gated by admin mode plus a two-tap confirmation so an
+   * with a brief confirmation toast. Gated by admin access plus a two-tap confirmation so an
    * accidental tap can never wipe lyrics.
    */
   const deleteLyrics = () => {
