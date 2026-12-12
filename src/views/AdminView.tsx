@@ -97,9 +97,9 @@ function FilePicker({ busy, onFile }: { busy: boolean; onFile: (file: File) => v
   )
 }
 
-function EditorActions({ state, onReset }: { state: SaveState; onReset: () => void }) {
+function EditorActions({ state, busy, onReset }: { state: SaveState; busy: boolean; onReset: () => void }) {
   const t = useT()
-  const saving = state.kind === 'saving'
+  const saving = state.kind === 'saving' || busy
   return (
     <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
       <p role="status" aria-live="polite" className={`text-xs ${state.kind === 'done' && state.error ? 'text-accent' : 'text-dim'}`}>
@@ -140,7 +140,8 @@ function ArtistThumb({ name, imageUrl }: { name: string; imageUrl?: string }) {
 function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
   const t = useT()
   const key = artistKey(name)
-  const current = useArtistOverrides((s) => s.artistOverrides[key])
+  // Edit only the layer this editor writes, so device-only edits are never published by accident.
+  const current = useArtistOverrides((s) => (publish ? s.cloud : s.local)[key])
   const [fields, setFields] = useState({
     displayName: current?.displayName ?? '',
     imageUrl: current?.imageUrl ?? '',
@@ -148,13 +149,16 @@ function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
   })
   const [uploading, setUploading] = useState(false)
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
+  // A picked photo is previewed as a data URL and only uploaded to public storage on Save.
+  const [pending, setPending] = useState<{ blob: Blob; preview: string } | null>(null)
 
   const onFile = async (file: File) => {
     setUploading(true)
     try {
       const blob = await compressImage(file, 1024)
-      const url = publish ? await uploadArtistAvatar(key, blob) : await blobToDataUrl(blob)
-      setFields((f) => ({ ...f, imageUrl: url }))
+      const preview = await blobToDataUrl(blob)
+      setPending({ blob, preview })
+      setFields((f) => ({ ...f, imageUrl: preview }))
       setState({ kind: 'idle' })
     } catch (err) {
       console.warn('[admin] artist image upload failed', err)
@@ -180,15 +184,29 @@ function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
     }
   }
 
-  const onSave = () => {
+  const onSave = async () => {
+    let imageUrl = fields.imageUrl.trim()
+    if (publish && pending && imageUrl === pending.preview) {
+      setState({ kind: 'saving' })
+      try {
+        imageUrl = await uploadArtistAvatar(key, pending.blob)
+      } catch (err) {
+        console.warn('[admin] artist image upload failed', err)
+        setState({ kind: 'done', key: 'admin.imageFailed', error: true })
+        return
+      }
+      setPending(null)
+      setFields((f) => ({ ...f, imageUrl }))
+    }
     const override: ArtistOverride = {}
     if (fields.displayName.trim()) override.displayName = fields.displayName.trim()
-    if (fields.imageUrl.trim()) override.imageUrl = fields.imageUrl.trim()
+    if (imageUrl) override.imageUrl = imageUrl
     if (fields.bio.trim()) override.bio = fields.bio.trim()
     void commit(override)
   }
 
   const onReset = () => {
+    setPending(null)
     setFields({ displayName: '', imageUrl: '', bio: '' })
     void commit(null)
   }
@@ -197,7 +215,7 @@ function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        onSave()
+        void onSave()
       }}
       className="space-y-5"
       noValidate
@@ -229,12 +247,24 @@ function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
         </Field>
         <FilePicker busy={uploading} onFile={(file) => void onFile(file)} />
         {fields.imageUrl && (
-          <img
-            src={fields.imageUrl}
-            alt=""
-            draggable={false}
-            className="h-32 w-32 rounded-xl border border-line object-cover object-[center_20%]"
-          />
+          <div className="flex items-end gap-3">
+            <img
+              src={fields.imageUrl}
+              alt=""
+              draggable={false}
+              className="h-32 w-32 rounded-xl border border-line object-cover object-[center_20%]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setPending(null)
+                setFields((f) => ({ ...f, imageUrl: '' }))
+              }}
+              className="text-xs text-dim transition-colors hover:text-accent"
+            >
+              {t('action.clear')}
+            </button>
+          </div>
         )}
       </div>
       <Field label={t('admin.bio')}>
@@ -246,7 +276,7 @@ function ArtistEditor({ name, publish }: { name: string; publish: boolean }) {
           className={`${INPUT} resize-y`}
         />
       </Field>
-      <EditorActions state={state} onReset={onReset} />
+      <EditorActions state={state} busy={uploading} onReset={onReset} />
     </form>
   )
 }
@@ -352,7 +382,7 @@ function TrackEditor({ track, publish }: { track: Track; publish: boolean }) {
           </div>
         )}
       </div>
-      <EditorActions state={state} onReset={onReset} />
+      <EditorActions state={state} busy={uploading} onReset={onReset} />
     </form>
   )
 }
