@@ -55,7 +55,8 @@ export default defineConfig(({ mode }) => {
           // Audio is intentionally NOT precached (large + Range requests).
           // Offline audio gets its own strategy in a later step.
           // app-icon.png is the large master kept only for re-exports; the sized variants ship instead.
-          globIgnores: ['**/audio/**', '**/icons/app-icon.png'],
+          // The Admin Panel chunk is fetched only after /admin access is granted, never precached.
+          globIgnores: ['**/audio/**', '**/icons/app-icon.png', '**/assets/AdminView-*.js'],
           runtimeCaching: [
             {
               urlPattern: ({ request }) => request.destination === 'image',
