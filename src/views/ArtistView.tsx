@@ -9,7 +9,7 @@ import { TrackMenu } from '@/components/tracklist/TrackMenu'
 import { useArtistAvatar } from '@/hooks/useArtistAvatar'
 import { useArtistBio } from '@/hooks/useArtistBio'
 import type { ArtistBio } from '@/services/artistBio'
-import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/lib/artists'
+import { artistKey, decodeArtistParam, parseArtists } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
@@ -17,7 +17,7 @@ import { peekOnlineSearch, searchOnline } from '@/services/discovery'
 import { isSameTrack } from '@/services/trackMetadata'
 import { useDurations, useTrackDuration } from '@/store/durations'
 import { useLibrary } from '@/store/library'
-import { useAdmin } from '@/store/admin'
+import { useArtistOverrides } from '@/store/artistOverrides'
 import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
 import type { QueueContext, Track } from '@/data/types'
@@ -42,11 +42,10 @@ function HeroFallback() {
  * No track artwork or placeholder stands in — an unverified image would misrepresent the artist.
  */
 function HeroArt({ name }: { name: string }) {
-  // A manual override wins over the Wikipedia / Deezer photo lookup. The stored `updatedAt` is
-  // appended as `?v=` so a replaced portrait is re-fetched instead of served from the image cache.
-  const override = useAdmin((s) => s.artistOverrides[artistKey(name)])
+  // A manual override wins over the Wikipedia / Deezer photo lookup.
+  const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)]?.imageUrl)
   const apiPhoto = useArtistAvatar(name)
-  const photo = withImageVersion(override?.imageUrl, override?.updatedAt) || apiPhoto
+  const photo = override || apiPhoto
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -197,7 +196,7 @@ function formatLength(seconds: number): string {
 function ArtistAbout({ name, tracks }: { name: string; tracks: Track[] }) {
   const t = useT()
   // A manual biography wins over the Wikipedia summary.
-  const overrideBio = useAdmin((s) => s.artistOverrides[artistKey(name)]?.bio)
+  const overrideBio = useArtistOverrides((s) => s.artistOverrides[artistKey(name)]?.bio)
   const { bio: wikiBio, loading } = useArtistBio(name)
   // A custom override is wrapped in the ArtistBio shape (no URL → no “read more” link).
   const bio: ArtistBio | null = overrideBio ? { text: overrideBio, url: '' } : wikiBio
@@ -267,8 +266,7 @@ export function ArtistView() {
   // Manual overrides (photo / bio / display name) win over the API-lookup values. The selector must
   // not return `?? {}` — that allocates a fresh object every render and sends Zustand into an
   // infinite re-render loop. `undefined` (a stable primitive) is handled with optional chaining.
-  const override = useAdmin((s) => s.artistOverrides[key])
-
+  const override = useArtistOverrides((s) => s.artistOverrides[key])
   // Saved tracks credited to this artist. A credit like "Каспийский Груз feat. Гио Пика" surfaces
   // under both artists: a track matches when any of its parsed names resolves to the same key.
   const localTracks = useMemo(

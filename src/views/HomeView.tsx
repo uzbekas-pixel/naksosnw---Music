@@ -21,7 +21,7 @@ import { SourceBanner } from '@/components/player/SourceBanner'
 import { TransportControls } from '@/components/player/TransportControls'
 import type { QueueContext, Track } from '@/data/types'
 import { useArtistAvatar } from '@/hooks/useArtistAvatar'
-import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
+import { artistHref, artistKey, parseArtists } from '@/lib/artists'
 import { tCount, useT, type TKey } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
@@ -38,7 +38,7 @@ import {
   type LanguageFilter,
   type TrackLanguage,
 } from '@/services/trackLanguage'
-import { useAdmin } from '@/store/admin'
+import { useArtistOverrides } from '@/store/artistOverrides'
 import { useAuth } from '@/store/auth'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
@@ -297,11 +297,10 @@ function hueFrom(name: string): number {
  * disc bearing the artist's initial (or a music glyph) — so a photo-less artist still looks
  * intentional instead of a flat dark circle.
  */
-function ArtistAvatar({ name, imageUrl, imageVersion }: { name: string; imageUrl?: string; imageVersion?: number }) {
+function ArtistAvatar({ name, imageUrl }: { name: string; imageUrl?: string }) {
   const apiPhoto = useArtistAvatar(name)
-  // A manual admin override wins over the Wikipedia / Deezer photo lookup. `imageVersion` (the
-  // override's `updatedAt`) is appended as `?v=` so a replaced portrait is re-fetched, not cached.
-  const photo = withImageVersion(imageUrl, imageVersion) || apiPhoto
+  // A manual admin override wins over the Wikipedia / Deezer photo lookup.
+  const photo = imageUrl || apiPhoto
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -385,7 +384,7 @@ function TopArtistsRow() {
   const t = useT()
   const location = useLocation()
   const tracks = useLibrary((s) => s.tracks)
-  const overrides = useAdmin((s) => s.artistOverrides)
+  const overrides = useArtistOverrides((s) => s.artistOverrides)
   const playCounts = useStats((s) => s.tracks)
   const currentId = usePlayer((s) => s.current?.id ?? null)
   const playing = usePlayer((s) => s.status === 'playing')
@@ -450,11 +449,7 @@ function TopArtistsRow() {
                   state={{ from: location.pathname }}
                   className="relative block h-44 w-44 overflow-hidden rounded-full border border-line bg-raised transition-shadow duration-300 ease-out hover:shadow-[var(--shadow-float)] sm:h-48 sm:w-48"
                 >
-                  <ArtistAvatar
-                    name={a.name}
-                    imageUrl={artistOverride?.imageUrl}
-                    imageVersion={artistOverride?.updatedAt}
-                  />
+                  <ArtistAvatar name={a.name} imageUrl={artistOverride?.imageUrl} />
                   {/* Bottom vignette so the overlaid name always stays legible. */}
                   <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
                   <span className="pointer-events-none absolute inset-x-0 bottom-7 truncate px-4 text-center text-base font-bold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">

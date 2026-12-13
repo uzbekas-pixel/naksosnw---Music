@@ -2,21 +2,11 @@
 -- naksosnw — Music · cloud library schema
 -- Run this whole file in the Supabase Dashboard → SQL Editor → New query.
 --
--- Two tables back the per-user sync layer in `src/services/cloudSync.ts`:
+-- Two tables back the sync layer in `src/services/cloudSync.ts`:
 --   • user_tracks     — saved / imported (online) tracks, plus liked songs
 --   • user_playlists   — custom playlists (ordered list of track ids)
 -- Every row is owned by exactly one user; Row Level Security restricts each
 -- user to `auth.uid() = user_id`, so a client can only read/write its own rows.
---
--- Two shared tables back the admin's global edits (`src/services/artistOverrides.ts`,
--- `src/services/trackOverrides.ts`), read by everyone so an admin's edit appears for all
--- users and devices:
---   • artist_overrides — one row per artist (portrait / display name / bio)
---   • track_overrides  — one row per track (title / artist / artwork / hidden / featured)
---
--- Global artist/track writes are admin-only. The allowlist lives in `admin_users` and
--- is checked server-side by `public.is_admin()`, so a regular signed-in user can read
--- but never write these shared rows — the client-side panel gate is only a convenience.
 -- ===========================================================================
 
 -- ---------------------------------------------------------------------------
@@ -81,142 +71,127 @@ create policy "user_playlists — owner access"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
--- ---------------------------------------------------------------------------
--- admin_users + is_admin() — the server-side write gate for global content
+-- ===========================================================================
+-- Admin Panel · global artist / track overrides
 --
--- Only accounts listed here may write shared artist/track data, regardless of what
--- the client claims. Add the app owner's account after signing in once, e.g.:
---     insert into public.admin_users (email) values ('owner@example.com');
--- Matching is case-insensitive by storing the address lowercase.
+-- Every user can READ these rows (they are applied for everyone), but only an
+-- account listed in `public.app_admins` can WRITE them. The client-side Admin
+-- Panel is hidden, but these policies are the actual security boundary.
+--
+-- Grant admin rights to your account (run once, with your own email):
+--   insert into public.app_admins (user_id)
+--   select id from auth.users where email = 'you@example.com'
+--   on conflict do nothing;
+-- ===========================================================================
+
 -- ---------------------------------------------------------------------------
-create table if not exists public.admin_users (
-  email      text primary key,
+-- app_admins — managed only from the dashboard / SQL editor (no client policies)
+-- ---------------------------------------------------------------------------
+create table if not exists public.app_admins (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
   created_at timestamptz not null default now()
 );
 
-alter table public.admin_users enable row level security;
+alter table public.app_admins enable row level security;
 
--- No client access at all: the allowlist is managed from the SQL editor / service role.
-drop policy if exists "admin_users — no client access" on public.admin_users;
-
--- SECURITY DEFINER so the check works even though `admin_users` has no client policies.
-create or replace function public.is_admin()
-  returns boolean
-  language sql
-  stable
-  security definer
-  set search_path = public
+-- True when the calling user is a listed admin. SECURITY DEFINER so it can read
+-- `app_admins` even though clients have no policy on that table.
+create or replace function public.is_app_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
 as $$
-  select exists (
-    select 1
-    from public.admin_users a
-    where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-  );
+  select exists (select 1 from public.app_admins where user_id = auth.uid());
 $$;
 
+revoke all on function public.is_app_admin() from public;
+grant execute on function public.is_app_admin() to anon, authenticated;
+
 -- ---------------------------------------------------------------------------
--- artist_overrides (shared across all users)
---
--- One row per artist, keyed by the canonical `artistKey(name)` used everywhere in
--- the app. An admin edit is written once here and merged into every user's local
--- store, so the portrait / display name / bio is visible on all devices instead of
--- living only on the editor's machine. `updated_at` (epoch ms) both resolves which
--- side is newer and cache-busts the portrait URL (`?v=`).
---
--- Reads are public (every user renders the admin's edit); writes are restricted to
--- the `admin_users` allowlist via `public.is_admin()`.
+-- artist_overrides — photo / biography / display name, keyed by artistKey(name)
 -- ---------------------------------------------------------------------------
 create table if not exists public.artist_overrides (
   artist_key   text primary key,
   display_name text,
   image_url    text,
   bio          text,
-  updated_at   bigint not null default 0,
-  updated_by   uuid references auth.users (id) on delete set null
+  updated_at   timestamptz not null default now(),
+  updated_by   uuid default auth.uid() references auth.users (id) on delete set null
 );
 
-create index if not exists artist_overrides_updated_idx
-  on public.artist_overrides (updated_at desc);
+-- ---------------------------------------------------------------------------
+-- track_overrides — title / artist / cover for catalogue and online tracks
+-- ---------------------------------------------------------------------------
+create table if not exists public.track_overrides (
+  track_id   text primary key,
+  title      text,
+  artist     text,
+  cover      text,
+  updated_at timestamptz not null default now(),
+  updated_by uuid default auth.uid() references auth.users (id) on delete set null
+);
 
 alter table public.artist_overrides enable row level security;
+alter table public.track_overrides  enable row level security;
 
 drop policy if exists "artist_overrides — public read" on public.artist_overrides;
 create policy "artist_overrides — public read"
-  on public.artist_overrides
-  for select
+  on public.artist_overrides for select
+  to anon, authenticated
   using (true);
 
-drop policy if exists "artist_overrides — public write" on public.artist_overrides;
 drop policy if exists "artist_overrides — admin write" on public.artist_overrides;
 create policy "artist_overrides — admin write"
-  on public.artist_overrides
-  for all
-  using (public.is_admin())
-  with check (public.is_admin());
-
--- ---------------------------------------------------------------------------
--- track_overrides (shared across all users)
---
--- One row per track, keyed by the track id used everywhere in the app. An admin edit is
--- written once here and merged into every user's local store, so the title / artist /
--- artwork (or a hide / feature flag) is visible on all devices instead of living only on
--- the editor's machine. `updated_at` (epoch ms) both resolves which side is newer and
--- cache-busts the artwork URL (`?v=`).
---
--- Reads are public (every user renders the admin's edit); writes are restricted to the
--- `admin_users` allowlist via `public.is_admin()`.
--- ---------------------------------------------------------------------------
-create table if not exists public.track_overrides (
-  track_key  text primary key,
-  title      text,
-  artist     text,
-  artwork    text,
-  hidden     boolean not null default false,
-  featured   boolean not null default false,
-  updated_at bigint not null default 0,
-  updated_by uuid references auth.users (id) on delete set null
-);
-
-create index if not exists track_overrides_updated_idx
-  on public.track_overrides (updated_at desc);
-
-alter table public.track_overrides enable row level security;
+  on public.artist_overrides for all
+  to authenticated
+  using (public.is_app_admin())
+  with check (public.is_app_admin());
 
 drop policy if exists "track_overrides — public read" on public.track_overrides;
 create policy "track_overrides — public read"
-  on public.track_overrides
-  for select
+  on public.track_overrides for select
+  to anon, authenticated
   using (true);
 
 drop policy if exists "track_overrides — admin write" on public.track_overrides;
 create policy "track_overrides — admin write"
-  on public.track_overrides
-  for all
-  using (public.is_admin())
-  with check (public.is_admin());
+  on public.track_overrides for all
+  to authenticated
+  using (public.is_app_admin())
+  with check (public.is_app_admin());
 
 -- ---------------------------------------------------------------------------
--- artist-images storage bucket
---
--- Portraits uploaded from the admin edit dialog are stored here and referenced by
--- their public URL (never a device-local `data:` URL), so every user loads the same
--- image. Public read keeps the CDN URL usable without a signed request; writes are
--- restricted to the `admin_users` allowlist via `public.is_admin()`.
+-- Storage: public `catalog-images` bucket for artist photos, admin-only uploads. Each upload gets
+-- a unique, timestamped path, so a replaced photo is a new URL and no CDN /
+-- service-worker cache can keep serving the old image.
 -- ---------------------------------------------------------------------------
 insert into storage.buckets (id, name, public)
-values ('artist-images', 'artist-images', true)
+values ('catalog-images', 'catalog-images', true)
 on conflict (id) do nothing;
 
-drop policy if exists "artist-images — public read" on storage.objects;
-create policy "artist-images — public read"
-  on storage.objects
-  for select
-  using (bucket_id = 'artist-images');
+drop policy if exists "catalog-images — public read" on storage.objects;
+create policy "catalog-images — public read"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = 'catalog-images');
 
-drop policy if exists "artist-images — public write" on storage.objects;
-drop policy if exists "artist-images — admin write" on storage.objects;
-create policy "artist-images — admin write"
-  on storage.objects
-  for all
-  using (bucket_id = 'artist-images' and public.is_admin())
-  with check (bucket_id = 'artist-images' and public.is_admin());
+drop policy if exists "catalog-images — admin insert" on storage.objects;
+create policy "catalog-images — admin insert"
+  on storage.objects for insert
+  to authenticated
+  with check (bucket_id = 'catalog-images' and public.is_app_admin());
+
+drop policy if exists "catalog-images — admin update" on storage.objects;
+create policy "catalog-images — admin update"
+  on storage.objects for update
+  to authenticated
+  using (bucket_id = 'catalog-images' and public.is_app_admin())
+  with check (bucket_id = 'catalog-images' and public.is_app_admin());
+
+drop policy if exists "catalog-images — admin delete" on storage.objects;
+create policy "catalog-images — admin delete"
+  on storage.objects for delete
+  to authenticated
+  using (bucket_id = 'catalog-images' and public.is_app_admin());

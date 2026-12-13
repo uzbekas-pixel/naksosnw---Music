@@ -3,10 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { registerSW } from 'virtual:pwa-register'
 import '@/styles/index.css'
 import { initAudio } from '@/audio/init'
-import { startArtistOverridesSync } from '@/services/artistOverrides'
 import { startCloudSync } from '@/services/cloudSync'
+import { startGlobalOverrides } from '@/services/globalOverrides'
 import { startLocalMigration } from '@/services/migrateLocalData'
-import { startTrackOverridesSync } from '@/services/trackOverrides'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import '@/store/settings' // hydrate + apply the saved theme/accent before first paint
@@ -21,11 +20,8 @@ void useLibrary.getState().load()
 // sync so a first sign-in attaches any pre-account local library to the new user.
 useAuth.getState().init()
 startCloudSync()
+startGlobalOverrides()
 startLocalMigration()
-// Load the admin's shared artist edits (portrait / name / bio) so every user sees them.
-startArtistOverridesSync()
-// Load the admin's shared track edits (title / artist / cover / hidden / featured) for every user.
-startTrackOverridesSync()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

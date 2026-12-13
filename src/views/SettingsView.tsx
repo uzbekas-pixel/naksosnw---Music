@@ -661,8 +661,6 @@ export function SettingsView() {
       <div>
         <GroupHeader title={t('settings.about')} />
         <Card>
-          {/* Version row: a quiet, non-interactive line. The Admin Panel lives on its own
-              host/account-guarded route (`/admin`) and deliberately has no entry point here. */}
           <div className="flex w-full items-center gap-3 px-4 py-3.5">
             <span className="min-w-0 flex-1 truncate text-sm text-fg">{APP_VERSION}</span>
             <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{THEMES[theme].label}</span>

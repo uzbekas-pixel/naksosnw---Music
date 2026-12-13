@@ -1,9 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { applyOverride, applyTrackEdit, onOverridesChange } from '@/services/trackOverrides'
-import { DUPLICATE_WINDOW_SECONDS, trackIdentityKey } from '@/services/trackMetadata'
+import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
 import { DEMO_TRACKS } from '@/data/demoTracks'
-import { useAdmin } from '@/store/admin'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
 const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL ?? '/library.json'
@@ -92,38 +90,7 @@ function derive(local: Track[], online: Track[], remote: Track[], albumsById: Re
   // Nothing imported, discovered or from library.json: fall back to the built-in demo tracks so
   // the library — and the home hero card with it — is never empty on a fresh install.
   const source = local.length === 0 && online.length === 0 && remote.length === 0 ? DEMO_TRACKS : remote
-  // Global (admin) edits are applied on top of every track, so a corrected title / artist / artwork
-  // — or a hide / feature flag — reaches every user everywhere the library is rendered.
-  const edits = useAdmin.getState().trackOverrides
-  const decorated = [...local, ...online, ...source.map(applyOverride)].map((t) =>
-    applyTrackEdit(t, edits[t.id]),
-  )
-  // Collapse the same song across local / online / library.json, so a noisy duplicate upload never
-  // shows twice. Local tracks come first, so a saved copy always wins over an online twin; because
-  // the identity folds away derivative descriptors, a remix / cover of a saved song is dropped too.
-  // Keys are computed once per track — a library can hold hundreds, and the comparison is O(n²).
-  const deduped: Track[] = []
-  const keptKeys: Array<{ key: string; duration: number }> = []
-  for (const track of decorated) {
-    const key = trackIdentityKey(track.artist, track.title)
-    const duration = track.duration ?? 0
-    const duplicate = keptKeys.some(
-      (kept) =>
-        kept.key === key &&
-        (!kept.duration || !duration || Math.abs(kept.duration - duration) <= DUPLICATE_WINDOW_SECONDS),
-    )
-    if (duplicate) continue
-    keptKeys.push({ key, duration })
-    deduped.push(track)
-  }
-  // Featured tracks are lifted to the front; hidden ones are dropped from the listing entirely.
-  const hasFeatured = deduped.some((t) => edits[t.id]?.featured)
-  const ordered = hasFeatured
-    ? [...deduped].sort(
-        (a, b) => Number(Boolean(edits[b.id]?.featured)) - Number(Boolean(edits[a.id]?.featured)),
-      )
-    : deduped
-  const tracks = ordered.filter((t) => !edits[t.id]?.hidden)
+  const tracks = [...local, ...online, ...source.map(applyOverride)]
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
@@ -250,8 +217,3 @@ export function trackMeta(track: Track): { album?: string; artwork?: string } {
 
 // Custom title/artist/cover edits live outside the store; re-derive whenever they change.
 onOverridesChange(() => useLibrary.getState().refreshTracks())
-
-// Global (admin) track edits also shape the derived listing — re-derive when they change too.
-useAdmin.subscribe((state, prev) => {
-  if (state.trackOverrides !== prev.trackOverrides) useLibrary.getState().refreshTracks()
-})
