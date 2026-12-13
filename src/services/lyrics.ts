@@ -166,6 +166,61 @@ export function buildLyricsFromText(raw: string, duration: number): Lyrics {
   return { synced: autoTimeLines(lines, duration), plain: lines.filter((line) => line.length > 0) }
 }
 
+/** The length of a Deezer / iTunes preview, in seconds. */
+export const PREVIEW_SECONDS = 30
+
+/** Where a 30-second preview starts when no chorus can be located: 30% into the full song. */
+const PREVIEW_FALLBACK_RATIO = 0.3
+
+/**
+ * Start time (seconds) of the first stanza that also recurs later in the track — the hook / chorus.
+ * Stanzas are runs of non-empty lines separated by a blank line; only exact (normalised) repeats
+ * count, so an ordinary verse is never mistaken for the chorus. `null` when nothing repeats (a
+ * through-composed track), so the caller falls back to a fraction of the duration.
+ */
+function firstChorusStart(synced: LyricLine[]): number | null {
+  const stanzas: { start: number; signature: string }[] = []
+  let signature: string[] = []
+  let start = 0
+  const flush = () => {
+    if (signature.length > 0) stanzas.push({ start, signature: signature.join('\n') })
+    signature = []
+  }
+  for (const line of synced) {
+    const key = normLineKey(line.text)
+    if (key) {
+      if (signature.length === 0) start = line.time
+      signature.push(key)
+    } else {
+      flush() // a blank line closes the stanza
+    }
+  }
+  flush()
+
+  const counts = new Map<string, number>()
+  for (const stanza of stanzas) counts.set(stanza.signature, (counts.get(stanza.signature) ?? 0) + 1)
+  for (const stanza of stanzas) {
+    if ((counts.get(stanza.signature) ?? 0) > 1) return stanza.start
+  }
+  return null
+}
+
+/**
+ * Where a 30-second preview most likely starts inside the full song, so the full song's timestamped
+ * lyrics can be matched to the clip — a Deezer / iTunes preview opens on the hook / chorus, not 0:00.
+ *
+ * The first stanza that recurs later (the chorus) is the hook, so its first appearance becomes the
+ * offset; with no recurring stanza it falls back to ~30% of the full duration. The result is clamped
+ * to `[0, duration - 30]`, so the whole clip stays inside the song, and is 0 when the duration is
+ * unknown or too short to hold a preview (leaving the lyrics on the raw timeline).
+ */
+export function previewOffsetSeconds(synced: LyricLine[], duration: number): number {
+  const maxOffset = duration - PREVIEW_SECONDS
+  if (!Number.isFinite(duration) || maxOffset <= 0) return 0
+  const offset = firstChorusStart(synced) ?? duration * PREVIEW_FALLBACK_RATIO
+  return Math.min(Math.max(offset, 0), maxOffset)
+}
+
 /** How far (seconds) a line may be pulled to reach a nearby energy onset during calibration. */
 const ONSET_WINDOW = 1.6
 
@@ -360,11 +415,12 @@ export function deleteSubmittedLyrics(trackName: string, artistName: string): bo
 
 /**
  * Bracketed release/edit noise that never helps a lyrics lookup: "(Official Video)", "[HD]",
- * "(Sped Up)", "(Remix)", "(Live)", "(из сериала …)" and the like. Applied to the text *inside* a
- * bracket only, so meaningful parentheticals (a song whose real title has one) survive.
+ * "(Sped Up)", "(Remix)", "(Live)", "(из сериала …)", and the translation / concert / genre re-upload
+ * tags ("(Prevod Na Srpskom)", "(жанр музыки ШАНСОН)", "(Концерт в Праге)"). Applied to the text
+ * *inside* a bracket only, so meaningful parentheticals (a song whose real title has one) survive.
  */
 const BRACKETED_NOISE =
-  /(official|lyric|video|audio|visuali[sz]er|\bmv\b|\bhd\b|\bhq\b|\b4k\b|\b8k\b|explicit|clean|sped up|slowed|reverb|nightcore|remix|acoustic|\blive\b|performance|\bprod\b|remaster|из сериала|из фильма|саундтрек|сериал|караоке)/i
+  /(official|lyric|video|audio|visuali[sz]er|\bmv\b|\bhd\b|\bhq\b|\b4k\b|\b8k\b|explicit|clean|sped up|slowed|reverb|nightcore|remix|acoustic|\blive\b|performance|\bprod\b|remaster|из сериала|из фильма|саундтрек|сериал|караоке|prevod|prijevod|preved|перевод|перевед|translat|traducc|subtitl|субтитр|srpskom|srpski|bosanski|hrvatski|\bbhs\b|жанр|шансон|концерт|concert|verzija)/i
 
 /** Any "(…)" or "[…]" group; each is tested against `BRACKETED_NOISE` and dropped when it matches. */
 const BRACKET_GROUP = /\([^()]*\)|\[[^[\]]*\]/g

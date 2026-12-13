@@ -35,6 +35,8 @@ export function Artwork({ track, className = '' }: { track: Track; className?: s
           src={src}
           alt=""
           draggable={false}
+          loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover"
           onError={() => setRejectedSrc(src ?? null)}
         />

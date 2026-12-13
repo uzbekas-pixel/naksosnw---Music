@@ -81,6 +81,36 @@ async function prefetch(track: Track | null) {
   if (url && warmedId === track.id) warmUp(url)
 }
 
+/** How long the pointer / focus must rest on a track before its stream is warmed. */
+const HOVER_DELAY_MS = 120
+
+let hoverTimer: number | undefined
+
+/**
+ * Warm a track the pointer or keyboard focus is resting on, so a click (or Enter) starts from an
+ * already-open connection instead of a cold resolve. Debounced, so dragging across a list fires one
+ * request rather than one per row. Unlike the next-track warm-up this is not gated on a resolution
+ * already running — the hovered track is what the user is most likely to play next — and it claims
+ * `warmedId`, so the regular warm-up re-warms the queued track as soon as playback moves on.
+ */
+export function prefetchTrack(track: Track): void {
+  if (hoverTimer !== undefined) window.clearTimeout(hoverTimer)
+  hoverTimer = window.setTimeout(() => {
+    hoverTimer = undefined
+    const videoId = youtubeIdOf(track.id)
+    if (!videoId) {
+      warmUp(track.src)
+      return
+    }
+    warmedId = track.id
+    void resolveStreamSrc(videoId)
+      .then((url) => {
+        if (url && warmedId === track.id) warmUp(url)
+      })
+      .catch(() => undefined)
+  }, HOVER_DELAY_MS)
+}
+
 /** Start watching the queue: warm the upcoming track on every change and again near the end. */
 export function initPrefetch(): () => void {
   if (stop) return stop

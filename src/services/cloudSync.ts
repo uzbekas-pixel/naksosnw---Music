@@ -157,6 +157,8 @@ async function flush(): Promise<void> {
     if (playlistRemove.length > 0) {
       const { error } = await client.from('user_playlists').delete().eq('user_id', uid).in('playlist_id', playlistRemove)
       if (error) console.warn('[cloud] delete playlists failed', error.message)
+      // The rows are gone: drop the matching tombstones so they don't keep being re-sent forever.
+      else useUserPlaylists.getState().clearDeleted(playlistRemove)
     }
   } catch (err) {
     console.warn('[cloud] sync failed', err)
@@ -168,6 +170,9 @@ function pushAll(): void {
   for (const track of useOnlineTracks.getState().tracks) trackUpserts.add(track.id)
   for (const id of Object.keys(useLikes.getState().likedAt)) trackUpserts.add(id)
   for (const playlist of useUserPlaylists.getState().playlists) playlistUpserts.add(playlist.id)
+  // Re-send deletions that a previous session never confirmed (e.g. the tab closed inside the
+  // debounce window): the local tombstones outlive the reload, the cloud delete does not.
+  for (const id of Object.keys(useUserPlaylists.getState().deletedIds)) playlistDeletes.add(id)
   schedule()
 }
 
@@ -311,7 +316,14 @@ function mergePlaylists(rows: PlaylistRow[]): void {
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? Date.now(),
   }))
-  useUserPlaylists.getState().mergeFromCloud(playlists)
+  // A cloud copy that shares its name with a playlist already here is folded into the local one
+  // instead of being added as a duplicate. Delete the now-redundant rows from the account too, so
+  // another device cannot pull them in and create the same duplicate there.
+  const absorbed = useUserPlaylists.getState().mergeFromCloud(playlists)
+  if (absorbed.length > 0) {
+    for (const id of absorbed) playlistDeletes.add(id)
+    schedule()
+  }
 }
 
 // ---------------------------------------------------------------------------

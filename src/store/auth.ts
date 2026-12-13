@@ -171,6 +171,8 @@ export const useAuth = create<AuthState>((set, get) => ({
   init: () => {
     if (started || !supabase) return
     started = true
+    // Local alias: the narrowing above is not carried into the listeners below.
+    const client = supabase
     // A resolved session always wins over a remembered "continue locally" choice: signing in (or
     // arriving with the Google redirect) dismisses guest mode so cloud sync re-enables automatically.
     //
@@ -206,6 +208,16 @@ export const useAuth = create<AuthState>((set, get) => ({
         applySession('getSession:error', null)
       })
     supabase.auth.onAuthStateChange((event, session) => applySession(event, session?.user ?? null))
+    // Re-validate the session whenever the app returns to the foreground. A tab that was
+    // backgrounded past the access-token lifetime would otherwise hold a stale token; `getSession`
+    // refreshes it (and emits `TOKEN_REFRESHED`) so the user stays signed in instead of being
+    // bounced to the gate. A cheap local read when the token is still valid.
+    const onResume = () => {
+      if (document.visibilityState === 'hidden') return
+      void client.auth.getSession().catch((err) => console.warn('[auth]', 'resume session refresh failed', err))
+    }
+    document.addEventListener('visibilitychange', onResume)
+    window.addEventListener('focus', onResume)
   },
 
   /** Continue without an account: remember the choice so the gate never reappears on reload. */

@@ -110,8 +110,11 @@ function syncPlayingTrack(track: Track): void {
 
 interface OnlineTracksState {
   tracks: Track[]
-  /** Load the stored list, or seed the global chart on a first run. */
-  init: () => Promise<void>
+  /**
+   * Load the stored list, or seed the global chart on a first run. An optional `signal` cancels the
+   * chart fetch when the shell unmounts, so the seed request never outlives the UI that asked for it.
+   */
+  init: (signal?: AbortSignal) => Promise<void>
   /** Merge tracks, skipping ids already present. Returns how many were actually new. */
   add: (tracks: Track[]) => number
   remove: (id: string) => void
@@ -122,7 +125,7 @@ interface OnlineTracksState {
 export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
   tracks: [],
 
-  init: async () => {
+  init: async (signal) => {
     if (started) return
     started = true
 
@@ -137,8 +140,8 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
 
     // First run: populate from the chart so there is fresh music to play right away. A failure
     // (offline) simply leaves the library to the demo / imported tracks.
-    const chart = await chartTracks()
-    if (chart.length === 0) return
+    const chart = await chartTracks(undefined, signal)
+    if (signal?.aborted || chart.length === 0) return
     // Merge rather than replace: a cloud sync may have restored saved tracks from the account
     // while the chart was in flight, and those must survive (skip ids already present).
     const known = new Set(get().tracks.map((t) => t.id))

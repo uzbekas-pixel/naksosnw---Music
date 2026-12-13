@@ -13,6 +13,12 @@ export interface Track {
   addedAt?: number
   /** Discovered track streamed from a public metadata API (its `src` is a remote preview URL). */
   online?: boolean
+  /**
+   * Set on tracks queued deliberately as 30-second previews (the "30s Hits" mix). Only such a track
+   * plays its `previewUrl` as-is; every other context resolves the full-length stream first (see
+   * `services/discovery.resolveFullLength` and `store/player.ts`).
+   */
+  isShortPreview?: boolean
 }
 
 // An album does NOT list its tracks. Tracks point to the album (single source of truth).
@@ -48,7 +54,11 @@ export type QueueContext =
   | { type: 'library' }
   | { type: 'liked' }
   | { type: 'saved' }
-  | { type: 'search'; query: string }
+  // `mixId` tags a queue started from a discovery/mood mix card: a stable, language-independent key
+  // (e.g. `top.global`) that lets the card recognise its *own* queue regardless of the localized
+  // title or the language hint baked into `query`. Two mixes can share a query, so the id — not the
+  // display string — is what the card compares.
+  | { type: 'search'; query: string; mixId?: string }
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }
   | { type: 'smart'; id: string }

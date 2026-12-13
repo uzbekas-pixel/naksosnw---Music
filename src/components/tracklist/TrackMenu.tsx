@@ -5,6 +5,8 @@ import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { ShareSheet } from '@/components/share/ShareSheet'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
 import { useT } from '@/lib/i18n'
+import { presentTrackIds } from '@/lib/playlists'
+import { useLibrary } from '@/store/library'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useOnlineTracks } from '@/store/onlineTracks'
@@ -44,6 +46,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const playlists = useUserPlaylists((s) => s.playlists)
+  const tracksById = useLibrary((s) => s.tracksById)
   const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   const close = useCallback(() => {
@@ -237,7 +240,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                             {has ? (
                               <CheckIcon size={16} className="text-accent" />
                             ) : (
-                              <span className="tnum font-mono text-xs text-dim">{p.trackIds.length}</span>
+                              <span className="tnum font-mono text-xs text-dim">{presentTrackIds(p.trackIds, tracksById).length}</span>
                             )}
                           </button>
                         </li>

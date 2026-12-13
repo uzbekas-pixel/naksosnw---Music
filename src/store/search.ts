@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { resolveYouTube, searchOnline, youtubeVideoId } from '@/services/discovery'
+import { peekOnlineSearch, resolveYouTube, searchOnline, youtubeVideoId } from '@/services/discovery'
 import {
   findLyricSnippet,
   readCachedLyrics,
@@ -8,7 +8,7 @@ import {
   type Lyrics,
   type LyricHit,
 } from '@/services/lyrics'
-import { cleanTrackMetadata } from '@/services/trackMetadata'
+import { cleanTrackMetadata, isSameTrack } from '@/services/trackMetadata'
 import { normalize, useLibrary } from '@/store/library'
 import { useRecentSearches } from '@/store/recentSearches'
 import type { Track } from '@/data/types'
@@ -16,8 +16,10 @@ import type { Track } from '@/data/types'
 /**
  * Online search results for the library's main search bar. Keystrokes are debounced so a lookup
  * fires only once the user pauses, and a monotonic request id discards any response that a newer
- * query has already superseded. A pasted YouTube link is resolved to its audio stream instead of
- * being run through the text search.
+ * query has already superseded. Typing again also *aborts* the in-flight network request (so a slow
+ * lookup for a half-typed query stops burning bandwidth the moment the query changes), and a query
+ * with a cached answer paints from that cache instantly instead of showing a spinner. A pasted
+ * YouTube link is resolved to its audio stream instead of being run through the text search.
  *
  * A phrase-like query ("words that could be a lyric line") additionally runs a lyrics search — over
  * the locally cached / user-submitted lyrics and LRCLIB's free-text endpoint — and the matching
@@ -25,7 +27,7 @@ import type { Track } from '@/data/types'
  */
 
 /** Wait for the user to stop typing before hitting the network. */
-const DEBOUNCE_MS = 350
+const DEBOUNCE_MS = 250
 
 /** A lyric phrase is usually several words; one or two is nearly always a title/artist search. */
 const MIN_LYRIC_WORDS = 3
@@ -56,6 +58,14 @@ interface LyricMatch {
 let timer: number | undefined
 /** Bumped on every run/clear; a response whose id is stale is thrown away. */
 let requestId = 0
+/** Aborts the network request of the query currently in flight, so a new keystroke cancels it. */
+let controller: AbortController | null = null
+
+/** Cancel whatever online lookup is in flight; the next `run` starts a fresh one. */
+function abortInflight(): void {
+  controller?.abort()
+  controller = null
+}
 
 function hasEnoughWords(query: string): boolean {
   return query.split(/\s+/).filter(Boolean).length >= MIN_LYRIC_WORDS
@@ -112,7 +122,7 @@ async function collectLyricTracks(query: string): Promise<LyricMatch[]> {
 }
 
 export const useOnlineSearch = create<OnlineSearchState>((set) => {
-  const execute = async (query: string, id: number) => {
+  const execute = async (query: string, id: number, signal: AbortSignal) => {
     const isLink = Boolean(youtubeVideoId(query))
     // Lyrics are searched only for phrase-like text, never for a pasted link.
     const wantsLyrics = !isLink && hasEnoughWords(query)
@@ -120,18 +130,18 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
     const [base, lyricMatches] = await Promise.all([
       isLink
         ? resolveYouTube(query).then((resolved) => resolved?.tracks ?? [])
-        : searchOnline(query),
+        : searchOnline(query, undefined, signal),
       wantsLyrics ? collectLyricTracks(query) : Promise.resolve<LyricMatch[]>([]),
     ])
     if (id !== requestId) return // superseded while the request was in flight
 
     const results = [...base]
     const snippets: Record<string, string> = {}
-    const seen = new Set(base.map((track) => track.id))
     for (const { track, snippet } of lyricMatches) {
       snippets[track.id] = snippet // annotate even a duplicate, so a direct hit still shows its line
-      if (seen.has(track.id)) continue
-      seen.add(track.id)
+      // Blend a lyric hit in only when the same song isn't already listed — matched by the canonical
+      // artist + core title, not merely the track id, so a different provider's upload can't double it.
+      if (results.some((existing) => existing.id === track.id || isSameTrack(existing, track))) continue
       results.push(track)
     }
     set({ status: 'ready', results, snippets })
@@ -146,21 +156,27 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
 
     run: (query) => {
       if (timer !== undefined) window.clearTimeout(timer)
+      abortInflight()
       const trimmed = query.trim()
       const id = ++requestId
       if (!trimmed) {
         set({ status: 'idle', results: [], snippets: {} })
         return
       }
-      // The previous query's rows no longer match what is being typed, so clear them right away.
-      set({ status: 'loading', results: [], snippets: {} })
+      // A cached answer for this exact query is shown at once — 0 ms, no spinner — while the
+      // debounced lookup below revalidates it. With no cache the previous query's rows no longer
+      // match what is being typed, so they are cleared right away.
+      const cached = peekOnlineSearch(trimmed)
+      set({ status: cached ? 'ready' : 'loading', results: cached ?? [], snippets: {} })
       timer = window.setTimeout(() => {
-        void execute(trimmed, id)
+        controller = new AbortController()
+        void execute(trimmed, id, controller.signal)
       }, DEBOUNCE_MS)
     },
 
     clear: () => {
       if (timer !== undefined) window.clearTimeout(timer)
+      abortInflight()
       requestId++
       set({ status: 'idle', results: [], snippets: {} })
     },

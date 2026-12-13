@@ -4,12 +4,15 @@ import { PlusIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { EmptyState } from '@/components/tracklist/EmptyState'
+import { presentTrackIds } from '@/lib/playlists'
+import { useLibrary } from '@/store/library'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import { tCount, useT } from '@/lib/i18n'
 
 export function MyPlaylistsView() {
   const t = useT()
   const playlists = useUserPlaylists((s) => s.playlists)
+  const tracksById = useLibrary((s) => s.tracksById)
   const [creating, setCreating] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
@@ -55,7 +58,7 @@ export function MyPlaylistsView() {
                   <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
                 </div>
                 <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{p.name}</p>
-                <p className="tnum font-mono text-xs text-dim">{tCount('count.track', p.trackIds.length)}</p>
+                <p className="tnum font-mono text-xs text-dim">{tCount('count.track', presentTrackIds(p.trackIds, tracksById).length)}</p>
               </Link>
             </li>
           ))}

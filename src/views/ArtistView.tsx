@@ -1,24 +1,23 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { ArrowUpRightIcon, BackIcon } from '@/components/icons-extra'
-import { CloseIcon } from '@/components/icons'
-import { createPortal } from 'react-dom'
 import { Artwork } from '@/components/player/Artwork'
-import { IconButton } from '@/components/ui/IconButton'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
 import { useArtistAvatar } from '@/hooks/useArtistAvatar'
 import { useArtistBio } from '@/hooks/useArtistBio'
 import type { ArtistBio } from '@/services/artistBio'
-import { artistKey, decodeArtistParam, parseArtists } from '@/lib/artists'
+import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
-import { searchOnline } from '@/services/discovery'
+import { peekOnlineSearch, searchOnline } from '@/services/discovery'
+import { isSameTrack } from '@/services/trackMetadata'
 import { useDurations, useTrackDuration } from '@/store/durations'
-import { normalize, useLibrary } from '@/store/library'
-import { useAdmin, type ArtistOverride } from '@/store/admin'
+import { useLibrary } from '@/store/library'
+import { useAdmin } from '@/store/admin'
 import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
 import type { QueueContext, Track } from '@/data/types'
@@ -43,10 +42,11 @@ function HeroFallback() {
  * No track artwork or placeholder stands in — an unverified image would misrepresent the artist.
  */
 function HeroArt({ name }: { name: string }) {
-  // A manual override wins over the Wikipedia / Deezer photo lookup.
-  const override = useAdmin((s) => s.artistOverrides[artistKey(name)]?.imageUrl)
+  // A manual override wins over the Wikipedia / Deezer photo lookup. The stored `updatedAt` is
+  // appended as `?v=` so a replaced portrait is re-fetched instead of served from the image cache.
+  const override = useAdmin((s) => s.artistOverrides[artistKey(name)])
   const apiPhoto = useArtistAvatar(name)
-  const photo = override || apiPhoto
+  const photo = withImageVersion(override?.imageUrl, override?.updatedAt) || apiPhoto
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -55,6 +55,7 @@ function HeroArt({ name }: { name: string }) {
         src={photo}
         alt=""
         draggable={false}
+        decoding="async"
         onError={() => setFailedSrc(photo)}
         className="h-full w-full object-cover object-[center_20%]"
       />
@@ -66,11 +67,6 @@ function HeroArt({ name }: { name: string }) {
 /** Stable empty list, so the merge memo keeps a stable dependency while a lookup is in flight. */
 const NO_TRACKS: Track[] = []
 
-/** "title|artist" with case, accents and punctuation folded — the dedupe key across providers. */
-function songKey(track: Track): string {
-  return `${normalize(track.title)}|${normalize(track.artist)}`
-}
-
 /** Whether an online result is credited to the opened artist: an exact parsed name, or a superset. */
 function creditsArtist(track: Track, key: string): boolean {
   if (!key) return false
@@ -80,16 +76,16 @@ function creditsArtist(track: Track, key: string): boolean {
   })
 }
 
-/** Saved library tracks first, then online results not already shown (by id or by normalized song). */
+/**
+ * Saved library tracks first, then online results not already shown. Deduplication uses the shared
+ * canonical identity (artist + core title, durations within ~10s), so the same song never appears
+ * twice under two noisy uploads — and a remix / cover of a saved original is dropped, not listed
+ * beside it.
+ */
 function mergeTracks(local: Track[], online: Track[]): Track[] {
-  const ids = new Set(local.map((t) => t.id))
-  const songs = new Set(local.map(songKey))
   const merged = [...local]
   for (const track of online) {
-    const song = songKey(track)
-    if (ids.has(track.id) || songs.has(song)) continue
-    ids.add(track.id)
-    songs.add(song)
+    if (merged.some((kept) => kept.id === track.id || isSameTrack(kept, track))) continue
     merged.push(track)
   }
   return merged
@@ -125,6 +121,13 @@ function ArtistTrackCard({
         tabIndex={0}
         aria-current={isCurrent || undefined}
         onClick={() => onOpen(index)}
+        // Warm the stream while the pointer / focus rests here, so a click starts without a resolve.
+        onPointerEnter={() => {
+          if (track.online) prefetchTrack(track)
+        }}
+        onFocus={() => {
+          if (track.online) prefetchTrack(track)
+        }}
         onKeyDown={(e) => {
           if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault()
@@ -250,246 +253,6 @@ function ArtistAbout({ name, tracks }: { name: string; tracks: Track[] }) {
   )
 }
 
-/**
- * Resize + recompress an uploaded image to a JPEG data URL (max 1024 px on the longest edge,
- * quality 0.82). A local photo file becomes a portable data URL that works as an artist portrait
- * without bloating localStorage too badly.
- */
-function compressImage(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    const url = URL.createObjectURL(file)
-    img.onload = () => {
-      const canvas = document.createElement('canvas')
-      const maxDimension = 1024
-      let width = img.naturalWidth
-      let height = img.naturalHeight
-      if (width > maxDimension || height > maxDimension) {
-        const scale = Math.min(maxDimension / width, maxDimension / height)
-        width = Math.round(width * scale)
-        height = Math.round(height * scale)
-      }
-      canvas.width = width
-      canvas.height = height
-      const context = canvas.getContext('2d')
-      if (!context) {
-        URL.revokeObjectURL(url)
-        return reject(new Error('Could not process the image'))
-      }
-      context.drawImage(img, 0, 0, width, height)
-      URL.revokeObjectURL(url)
-      resolve(canvas.toDataURL('image/jpeg', 0.82))
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error('That image could not be processed'))
-    }
-    img.src = url
-  })
-}
-
-/**
- * Edit an artist's photo, biography and display name. Writes are merged into the admin override
- * store, so they win over the Wikipedia / Deezer lookups everywhere the artist is shown.
- */
-function EditArtistModal({
-  open,
-  onClose,
-  artistName,
-}: {
-  open: boolean
-  onClose: () => void
-  artistName: string
-}) {
-  const t = useT()
-  const setOverride = useAdmin((s) => s.setArtistOverride)
-  const removeOverride = useAdmin((s) => s.removeArtistOverride)
-  const key = artistKey(artistName)
-  // Select the stored override directly (or `undefined`). Returning `?? {}` here would allocate a
-  // fresh object every render — Zustand's useSyncExternalStore would then see a changed snapshot
-  // every time and re-render infinitely.
-  const stored = useAdmin((s) => s.artistOverrides[key])
-
-  const [fields, setFields] = useState({
-    displayName: stored?.displayName ?? '',
-    imageUrl: stored?.imageUrl ?? '',
-    bio: stored?.bio ?? '',
-  })
-  const [preview, setPreview] = useState(stored?.imageUrl ?? '')
-  const [processing, setProcessing] = useState(false)
-  const [error, setError] = useState('')
-
-  // Escape closes the sheet, matching the backdrop tap.
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
-  const onImageFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    event.target.value = ''
-    const file = event.target.files?.[0]
-    if (!file) return
-    setProcessing(true)
-    try {
-      const dataUrl = await compressImage(file)
-      setFields((current) => ({ ...current, imageUrl: dataUrl }))
-      setPreview(dataUrl)
-      setError('')
-    } catch {
-      setError(t('import.imageFailed'))
-    } finally {
-      setProcessing(false)
-    }
-  }
-
-  const onSave = () => {
-    const patch: Partial<ArtistOverride> = {}
-    if (fields.displayName.trim()) patch.displayName = fields.displayName.trim()
-    if (fields.imageUrl.trim()) patch.imageUrl = fields.imageUrl.trim()
-    if (fields.bio.trim()) patch.bio = fields.bio.trim()
-    setOverride(key, patch)
-    onClose()
-  }
-
-  const onReset = () => {
-    removeOverride(key)
-    onClose()
-  }
-
-  const inputClasses =
-    'w-full rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none'
-
-  return createPortal(
-    <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 overflow-hidden ${
-        open ? '' : 'pointer-events-none'
-      }`}
-      inert={!open}
-    >
-      {/* Backdrop: fades in/out, closes on click. */}
-      <div
-        className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-200 ease-out motion-reduce:transition-none ${
-          open ? 'opacity-100' : 'opacity-0'
-        }`}
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      {/* Centered dialog: scales + fades in, constrained width, scrollable body. */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('admin.editArtist')}
-        className={`backdrop-glass pointer-events-auto relative z-10 flex w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-raised shadow-2xl transition-all duration-200 ease-out motion-reduce:transition-none ${
-          open ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-95 opacity-0'
-        }`}
-        style={{ maxHeight: '85dvh' }}
-      >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <h2 className="min-w-0 truncate text-sm font-semibold text-fg">{t('admin.editArtist')}</h2>
-          <IconButton label={t('action.close')} size="sm" onClick={onClose}>
-            <CloseIcon size={18} />
-          </IconButton>
-        </div>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            onSave()
-          }}
-          className="space-y-5 overflow-y-auto p-4"
-          noValidate
-        >
-          <div>
-            <label className="block mb-2 text-xs font-medium text-dim">{t('admin.displayName')}</label>
-            <input
-              value={fields.displayName}
-              onChange={(event) =>
-                setFields((current) => ({ ...current, displayName: event.target.value }))
-              }
-              placeholder={t('admin.displayNamePlaceholder')}
-              className={inputClasses}
-            />
-          </div>
-          <div>
-            <label className="block mb-2 text-xs font-medium text-dim">{t('admin.photoUrl')}</label>
-            <div className="space-y-2">
-              <input
-                value={fields.imageUrl}
-                onChange={(event) =>
-                  setFields((current) => ({ ...current, imageUrl: event.target.value }))
-                }
-                placeholder={t('admin.photoUrlPlaceholder')}
-                aria-label={t('admin.photoUrl')}
-                className={inputClasses}
-              />
-              <label
-                className="flex items-center gap-2 rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-accent/90 transition-colors hover:bg-fg/[0.05] hover:text-accent cursor-pointer"
-              >
-                <input type="file" accept="image/*" hidden onChange={onImageFile} />
-                {processing ? t('admin.uploading') : t('admin.chooseFile')}
-              </label>
-            </div>
-            {error && <p className="mt-2 text-xs text-accent">{error}</p>}
-            {preview && (
-              <div className="mt-3 relative">
-                <img
-                  src={preview}
-                  alt=""
-                  draggable={false}
-                  className="h-32 w-32 rounded-xl object-cover object-[center_20%] border border-line"
-                />
-                <button
-                  type="button"
-                  aria-label={t('action.clear')}
-                  onClick={() => {
-                    setFields((current) => ({ ...current, imageUrl: '' }))
-                    setPreview('')
-                  }}
-                  className="absolute -top-3 -right-3 flex h-6 w-6 items-center justify-center rounded-full border border-line bg-raised text-xs text-dim hover:text-accent transition-colors"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-          </div>
-          <div>
-            <label className="block mb-2 text-xs font-medium text-dim">{t('admin.bio')}</label>
-            <textarea
-              value={fields.bio}
-              onChange={(event) => setFields((current) => ({ ...current, bio: event.target.value }))}
-              rows={4}
-              placeholder={t('admin.bioPlaceholder')}
-              className={`${inputClasses} resize-y`}
-            />
-          </div>
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-line">
-            <button type="button" onClick={onClose} className="text-sm text-dim hover:text-fg transition-colors">
-              {t('admin.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={onReset}
-              className="text-sm font-medium text-accent/90 transition-colors hover:text-accent"
-            >
-              {t('admin.reset')}
-            </button>
-            <button
-              type="submit"
-              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-medium text-on-accent transition-opacity hover:opacity-90"
-            >
-              {t('admin.save')}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>,
-    document.body,
-  )
-}
-
 export function ArtistView() {
   const t = useT()
   const navigate = useNavigate()
@@ -501,17 +264,10 @@ export function ArtistView() {
   const artistName = decodeArtistParam(name)
   const key = artistKey(artistName)
 
-  const isAdmin = useAdmin((s) => s.isAdmin)
   // Manual overrides (photo / bio / display name) win over the API-lookup values. The selector must
   // not return `?? {}` — that allocates a fresh object every render and sends Zustand into an
   // infinite re-render loop. `undefined` (a stable primitive) is handled with optional chaining.
   const override = useAdmin((s) => s.artistOverrides[key])
-  // The edit form is only open when explicitly toggled AND it belongs to the current artist.
-  // Tracking `editFor` alongside `editOpen` means navigating to a different artist closes the
-  // modal automatically without a setState-in-effect (which would trigger cascading renders).
-  const [editOpen, setEditOpen] = useState(false)
-  const [editFor, setEditFor] = useState('')
-  const modalOpen = editOpen && editFor === artistName
 
   // Saved tracks credited to this artist. A credit like "Каспийский Груз feat. Гио Пика" surfaces
   // under both artists: a track matches when any of its parsed names resolves to the same key.
@@ -524,28 +280,37 @@ export function ArtistView() {
   // so an artist page shows everything available, not only what was saved locally.
   const [online, setOnline] = useState<{ for: string; tracks: Track[] } | null>(null)
 
+  // A cached lookup for this artist is read during render, so opening a profile paints its online
+  // tracks at 0 ms while the search below still runs and revalidates them. Reading the cache here
+  // (rather than via a synchronous `setState` in the effect) keeps the first render already complete.
+  const cachedOnline = useMemo(() => {
+    const hit = peekOnlineSearch(artistName)
+    return hit ? hit.filter((track) => creditsArtist(track, key)) : null
+  }, [artistName, key])
+
   useEffect(() => {
-    let cancelled = false
-    void searchOnline(artistName)
+    // Switching artist aborts the previous lookup, so the abandoned network request stops instead of
+    // resolving into a page the user has already left.
+    const controller = new AbortController()
+    void searchOnline(artistName, undefined, controller.signal)
       .then((results) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         // The search is deliberately broad, so keep only results actually credited to this artist.
         setOnline({ for: artistName, tracks: results.filter((track) => creditsArtist(track, key)) })
       })
       .catch(() => {
         // A failed online search (offline / CORS) is non-fatal: the page still shows saved tracks.
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setOnline({ for: artistName, tracks: [] })
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [artistName, key])
 
   // Results are tagged with the artist they belong to, so switching profiles reads as "loading"
-  // until the new lookup lands instead of showing the previous artist's tracks for a frame.
+  // until the new lookup lands instead of showing the previous artist's tracks for a frame. Until
+  // then the freshly read cache stands in, so a revisited profile never shows that gap at all.
   const onlineReady = online?.for === artistName
-  const onlineTracks = onlineReady ? (online?.tracks ?? NO_TRACKS) : NO_TRACKS
+  const onlineTracks = onlineReady ? (online?.tracks ?? NO_TRACKS) : (cachedOnline ?? NO_TRACKS)
 
   // Saved library tracks first, then any online track not already shown (deduped by id and by song).
   const artistTracks = useMemo(() => mergeTracks(localTracks, onlineTracks), [localTracks, onlineTracks])
@@ -647,18 +412,6 @@ export function ArtistView() {
               <PlayIcon size={16} />
               {t('action.play')}
             </button>
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditFor(artistName)
-                  setEditOpen(true)
-                }}
-                className="mt-3 text-xs font-medium text-accent/90 transition-colors hover:text-accent"
-              >
-                {t('admin.editArtist')}
-              </button>
-            )}
           </div>
         </header>
       </div>
@@ -692,7 +445,6 @@ export function ArtistView() {
       </div>
 
       <ArtistAbout name={artistName} tracks={artistTracks} />
-      <EditArtistModal key={artistName} open={modalOpen} onClose={() => setEditOpen(false)} artistName={artistName} />
     </section>
   )
 }

@@ -1,14 +1,17 @@
 /**
- * Track discovery from public, key-less APIs. Three providers cooperate:
+ * Track discovery from public, key-less APIs. Four providers cooperate:
  *
  *  - Audius     — full-length streams, tried first for name / artist search.
- *  - Deezer     — the 30-second preview CDN, kept as a search fallback and for the startup chart.
+ *  - Deezer / iTunes — the 30-second preview CDNs, the free fallback tier (and the startup chart).
+ *    iTunes widens the regional net, surfacing Uzbek / Russian releases Deezer's search misses.
  *  - Invidious / Piped — resolve a YouTube video id to a full-length audio stream, so pasted
  *    `youtube.com` / `youtu.be` links play directly in the audio engine.
  *
  * Full-length providers are always preferred over Deezer previews: whenever a name search yields
  * streamable Audius tracks the user hears the whole song, and only when that fails do the
- * 30-second Deezer previews stand in.
+ * 30-second Deezer previews stand in. The previews have one deliberate exception — the "30s Hits"
+ * home mix (`searchPreviews`) queues them on purpose, marked `isShortPreview`, for instant snippets;
+ * a preview reached any other way (`resolveFullLength`) is upgraded to the full-length stream first.
  *
  * Every provider answers with `Access-Control-Allow-Origin: *` on its JSON API, and the stream
  * URLs we keep are likewise CORS-enabled, so these tracks are marked `online`: the engine fetches
@@ -22,7 +25,13 @@
 
 import type { Track } from '@/data/types'
 import { defaultCover } from '@/services/defaultCovers'
-import { cleanTrackMetadata, isGenericTrackTitle } from '@/services/trackMetadata'
+import { peek, put } from '@/services/onlineCache'
+import {
+  cleanTrackMetadata,
+  hasDerivativeEdit,
+  isGenericTrackTitle,
+  isSameTrack,
+} from '@/services/trackMetadata'
 import {
   isYouTubeUrl,
   parseTrackTitle,
@@ -41,9 +50,11 @@ const ITUNES_API = 'https://itunes.apple.com'
 const AUDIUS_GATEWAY = 'https://api.audius.co'
 const AUDIUS_APP = 'Monolith'
 /**
- * Public instances, tried in order. Invidious is preferred for YouTube links because its
- * `local=true` stream URLs are proxied through the instance itself (CORS-enabled, full-length);
- * Piped's `/streams/{id}` is the documented fallback.
+ * Public instances. Rather than walking them in order — where one dead host adds its whole timeout
+ * to every lookup — the healthy ones are queried *in parallel* and the first usable answer wins (see
+ * `firstSuccess`). Invidious is preferred for YouTube links because its `local=true` stream URLs are
+ * proxied through the instance itself (CORS-enabled, full-length); Piped's `/streams/{id}` is the
+ * documented fallback.
  */
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
@@ -56,6 +67,8 @@ const PIPED_INSTANCES = [
   'https://api.piped.private.coffee',
 ]
 const TIMEOUT_MS = 8000
+/** A single mirror may take this long before the race drops it, so no one host can stall a lookup. */
+const MIRROR_TIMEOUT_MS = 2800
 /** The local yt-dlp backend is slower than the JSON APIs, so it gets a longer budget. */
 const BACKEND_TIMEOUT_MS = 20_000
 /** Local audio backend (Vite middleware): same-origin, non-expiring stream URLs. See `server/musicApi.ts`. */
@@ -64,6 +77,14 @@ export const API_BASE = '/api/music'
 const PAGE_LIMIT = 25
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
+/** Online search/artist/discovery results are cached this long before a background revalidation. */
+const SEARCH_TTL_MS = 12 * 60 * 1000
+/**
+ * How long the Deezer / iTunes catalog oracles get before a search proceeds without them. They run in
+ * parallel with the provider chain, so a slow catalogue must never hold up an answer the providers
+ * have already produced — past this deadline the search continues on whatever it has.
+ */
+const CATALOG_TIMEOUT_MS = 3000
 
 /** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
 const YT_TRACK_ID = /^yt-([\w-]{11})$/
@@ -85,6 +106,18 @@ function sanitizeTrack(track: Track | null): Track | null {
 export function youtubeIdOf(trackId: string): string | null {
   const match = YT_TRACK_ID.exec(trackId)
   return match ? match[1] : null
+}
+
+/**
+ * A Deezer (`dz-…`) or iTunes (`it-…`) row: its `src` is that provider's 30-second `previewUrl`,
+ * not a full song. Used to tell a preview apart from a full-length Audius / YouTube / backend stream
+ * (see `resolveFullLength`, and the preview/full-length split in `store/player.ts`).
+ */
+const PREVIEW_ID = /^(?:dz|it)-/
+
+/** True when a track's stream is a 30-second preview (Deezer / iTunes) rather than a full song. */
+export function isPreviewTrack(track: Track): boolean {
+  return PREVIEW_ID.test(track.id)
 }
 
 /** The local backend's stable stream route; the canonical placeholder for every YouTube track. */
@@ -115,23 +148,57 @@ export async function backendAvailable(): Promise<boolean> {
  * otherwise a public Invidious / Piped stream. Resolved right before playback so a track saved in a
  * previous session still plays once its URL has expired.
  *
- * `exclude` holds URLs already tried for this track: each call walks the same chain (backend, then
- * every Invidious instance, then every Piped instance) and returns the first URL *not* in the set,
- * so the player can advance to another instance when a resolved URL later 403s or has expired.
+ * `exclude` holds URLs already tried for this track: each call races the backend proxy and the
+ * public Invidious / Piped instances and returns the first URL *not* in the set, so the player can
+ * advance to another instance when a resolved URL later 403s or has expired.
  */
 export async function resolveStreamSrc(
   videoId: string,
   exclude: ReadonlySet<string> = new Set(),
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (await backendAvailable()) {
     const url = backendStreamUrl(videoId)
     if (!exclude.has(url)) return url
   }
-  return (
-    (await invidiousResolve(videoId, exclude))?.url ??
-    (await pipedResolve(videoId, exclude))?.url ??
-    null
-  )
+  // The Invidious and Piped families race side by side: whichever returns a usable, not-yet-tried
+  // URL first wins, instead of paying Invidious's full timeout before Piped is even asked.
+  const [invidious, piped] = await Promise.all([
+    invidiousResolve(videoId, exclude, signal),
+    pipedResolve(videoId, exclude, signal),
+  ])
+  return invidious?.url ?? piped?.url ?? null
+}
+
+/** A resolved full-length stream: its playable URL, and the YouTube video id when one backs it. */
+export interface FullLengthStream {
+  url: string
+  /**
+   * Set when `url` came from a YouTube resolve, so the player can retry another Invidious / Piped
+   * instance when this one 403s or expires (the track's own `dz-…` / `it-…` id carries no video id).
+   */
+  videoId?: string
+}
+
+/**
+ * Resolve the *full-length* stream behind a 30-second preview row. The row is looked up again by its
+ * clean `"artist - title"` — `searchOnline` runs that through the backend / YouTube / Audius
+ * full-length providers and only falls back to preview catalogues when nothing else answers — and the
+ * first non-preview result that is the same song wins. A YouTube hit is resolved to a concrete stream
+ * URL (`resolveStreamSrc`); an Audius hit is played from its own stable stream endpoint. Returns null
+ * when no full-length source exists, so the caller can fall back to the instant preview.
+ */
+export async function resolveFullLength(track: Track, signal?: AbortSignal): Promise<FullLengthStream | null> {
+  const { title, artist } = cleanTrackMetadata(track.title, track.artist)
+  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal)
+  const match = results.find((row) => !isPreviewTrack(row) && sameSong(row, { artist, title }))
+  if (!match) return null
+  const videoId = youtubeIdOf(match.id)
+  if (videoId) {
+    const url = await resolveStreamSrc(videoId, undefined, signal)
+    return url ? { url, videoId } : null
+  }
+  return match.src ? { url: match.src } : null
 }
 
 /** What a resolved import produced: a label to report back and the tracks to add. */
@@ -140,10 +207,17 @@ export interface ImportResult {
   tracks: Track[]
 }
 
-/** GET + parse, with a hard timeout. Any failure — offline, CORS, an error payload — resolves null. */
-async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+/**
+ * GET + parse, with a hard timeout. Any failure — offline, CORS, an error payload — resolves null.
+ * An optional `signal` lets a caller cancel the request too: aborting it (a superseded search, a
+ * losing race) resolves null immediately instead of waiting out the timeout.
+ */
+async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS, signal?: AbortSignal): Promise<T | null> {
+  if (signal?.aborted) return null
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
     if (!res.ok) return null
@@ -155,7 +229,70 @@ async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS): Promise<T | null
     return null
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
   }
+}
+
+/**
+ * The mirror that answered last, per family. A host that answered once is usually still the fast
+ * one, so it is moved to the front of the race (and a sequential fallback) on the next request.
+ */
+let invidiousPreferred: string | null = null
+let pipedPreferred: string | null = null
+
+/** Instance list with the last known-good host first, so a healthy mirror is biased to the front. */
+function prefer(hosts: readonly string[], preferred: string | null): string[] {
+  if (!preferred || !hosts.includes(preferred)) return [...hosts]
+  return [preferred, ...hosts.filter((host) => host !== preferred)]
+}
+
+/**
+ * Race every host in parallel and resolve with the first one that returns a usable result, aborting
+ * the losers so a slow or dead mirror never delays the answer. `run` returns null for "this host had
+ * nothing", which rejects its attempt so the race keeps waiting for a better one. Returns null when
+ * every host fails or its `MIRROR_TIMEOUT_MS` budget elapses.
+ */
+async function firstSuccess<T>(
+  hosts: readonly string[],
+  run: (host: string, signal: AbortSignal) => Promise<T | null>,
+  signal?: AbortSignal,
+): Promise<{ host: string; value: T } | null> {
+  if (hosts.length === 0 || signal?.aborted) return null
+  const controllers = hosts.map(() => new AbortController())
+  const timers = controllers.map((controller) => setTimeout(() => controller.abort(), MIRROR_TIMEOUT_MS))
+  const onOuterAbort = () => controllers.forEach((controller) => controller.abort())
+  signal?.addEventListener('abort', onOuterAbort)
+  try {
+    return await Promise.any(
+      hosts.map(async (host, i) => {
+        const value = await run(host, controllers[i].signal)
+        if (value === null) throw new Error('no result')
+        return { host, value }
+      }),
+    )
+  } catch {
+    return null
+  } finally {
+    for (const timer of timers) clearTimeout(timer)
+    for (const controller of controllers) controller.abort()
+    signal?.removeEventListener('abort', onOuterAbort)
+  }
+}
+
+/**
+ * Resolve with `promise`'s value, or with `fallback` once `ms` elapses — whichever comes first. Lets a
+ * best-effort lookup (the search oracles) race a short deadline without ever being able to stall the
+ * caller, which proceeds on its own results the moment the deadline passes.
+ */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    const settle = (value: T) => {
+      clearTimeout(timer)
+      resolve(value)
+    }
+    promise.then(settle, () => settle(fallback))
+  })
 }
 
 /* ------------------------------------ Deezer (chart + previews) --------------------------------- */
@@ -173,6 +310,8 @@ interface DeezerAlbum {
 interface DeezerTrack {
   id?: number
   title?: string
+  /** Full song length in seconds (Deezer reports the track's real duration, not the preview's). */
+  duration?: number
   preview?: string
   artist?: DeezerArtist
   album?: DeezerAlbum
@@ -195,12 +334,47 @@ interface DeezerAlbumDetail extends DeezerTrackList {
 /* --------------------------------------- iTunes (oracle) --------------------------------------- */
 
 interface ItunesTrack {
+  trackId?: number
   artistName?: string
   trackName?: string
+  previewUrl?: string
+  trackTimeMillis?: number
 }
 
 interface ItunesResponse {
   results?: ItunesTrack[]
+}
+
+/**
+ * An iTunes hit -> our `Track`. iTunes attaches a 30-second `previewUrl` (HTTPS m4a) to every song, so
+ * its catalogue is playable directly, not merely an oracle — and it carries many Uzbek / Russian
+ * releases Deezer's search never surfaces, which is the regional gap it fills. A row without a secure
+ * preview is dropped, since a cleartext URL would be blocked as mixed content.
+ */
+function itunesToTrack(hit: ItunesTrack): Track | null {
+  if (!hit.trackId || !hit.trackName || !hit.previewUrl?.startsWith('https://')) return null
+  const id = `it-${hit.trackId}`
+  return sanitizeTrack({
+    id,
+    title: hit.trackName,
+    artist: hit.artistName ?? 'Unknown artist',
+    src: hit.previewUrl,
+    artwork: defaultCover(id),
+    duration: hit.trackTimeMillis && hit.trackTimeMillis > 0 ? Math.round(hit.trackTimeMillis / 1000) : undefined,
+    online: true,
+  })
+}
+
+/** Free-text search of the iTunes preview catalogue — the second, regional half of the preview tier. */
+async function itunesSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+  const url = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=song&limit=${limit}`
+  const data = await getJson<ItunesResponse>(url, TIMEOUT_MS, signal)
+  const out: Track[] = []
+  for (const hit of data?.results ?? []) {
+    const track = itunesToTrack(hit)
+    if (track) out.push(track)
+  }
+  return out
 }
 
 /** Deezer track -> our `Track`. Tracks without a preview can never be played, so they are dropped. */
@@ -213,6 +387,10 @@ function toTrack(dz: DeezerTrack): Track | null {
     artist: dz.artist?.name ?? 'Unknown artist',
     src: dz.preview,
     artwork: defaultCover(id),
+    // Deezer reports the *full* song length, not the 30-second preview's. Keeping it lets the
+    // lrclib.net lookup match on the real duration (and a preview offset be measured against it),
+    // instead of the 0 that would otherwise leave the lyrics query unanchored.
+    duration: dz.duration && dz.duration > 0 ? dz.duration : undefined,
     online: true,
   })
 }
@@ -227,15 +405,41 @@ function mapAll(list: DeezerTrack[] | undefined): Track[] {
 }
 
 /** Deezer's global chart ("Top tracks worldwide") — what a fresh install seeds itself with. */
-export async function chartTracks(limit = PAGE_LIMIT): Promise<Track[]> {
-  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/chart/0/tracks?limit=${limit}`)
+export async function chartTracks(limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
+  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/chart/0/tracks?limit=${limit}`, TIMEOUT_MS, signal)
   return mapAll(data?.data)
 }
 
 /** Free-text track search against Deezer's 30-second preview catalogue. */
-export async function searchTracks(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
-  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=${limit}`)
+export async function searchTracks(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
+  const data = await getJson<DeezerTrackList>(
+    `${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    TIMEOUT_MS,
+    signal,
+  )
   return mapAll(data?.data)
+}
+
+/**
+ * Popular 30-second previews from Deezer and iTunes, for the dedicated "30s Hits" mix. Unlike
+ * `searchOnline` — which always prefers a full-length provider and only uses previews as a last
+ * resort — this deliberately returns the preview catalogue, so the mix plays instant snippets. Every
+ * row is marked `isShortPreview` so the player streams its `previewUrl` directly and moves straight on
+ * to the next hit. Results are de-duplicated by song, Deezer first.
+ */
+export async function searchPreviews(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
+  const [deezer, itunes] = await Promise.all([
+    searchTracks(query, limit, signal),
+    itunesSearch(query, limit, signal),
+  ])
+  const out: Track[] = []
+  for (const track of [...deezer, ...itunes]) {
+    const marked: Track = { ...track, isShortPreview: true }
+    if (out.some((kept) => isSameTrack(kept, marked))) continue
+    out.push(marked)
+    if (out.length >= limit) break
+  }
+  return out
 }
 
 /* ------------------------------------ Audius (full-length search) ------------------------------- */
@@ -263,10 +467,10 @@ let audiusHost: string | null = null
 let audiusDownUntil = 0
 
 /** Resolve (and cache) the Audius discovery host the gateway hands out. */
-async function audiusOrigin(): Promise<string | null> {
+async function audiusOrigin(signal?: AbortSignal): Promise<string | null> {
   if (audiusHost) return audiusHost
   if (Date.now() < audiusDownUntil) return null
-  const data = await getJson<{ data?: string[] }>(AUDIUS_GATEWAY)
+  const data = await getJson<{ data?: string[] }>(AUDIUS_GATEWAY, TIMEOUT_MS, signal)
   const host = data?.data?.find((h) => typeof h === 'string' && h.startsWith('https://'))
   if (!host) {
     audiusDownUntil = Date.now() + PROVIDER_COOLDOWN_MS
@@ -292,11 +496,11 @@ function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
 }
 
 /** Full-length Audius tracks. Returns [] (and backs off for a while) when the provider is down. */
-async function audiusSearch(query: string, limit: number): Promise<Track[]> {
-  const host = await audiusOrigin()
+async function audiusSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+  const host = await audiusOrigin(signal)
   if (!host) return []
   const url = `${host}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=${AUDIUS_APP}&limit=${limit}`
-  const data = await getJson<AudiusSearchResponse>(url)
+  const data = await getJson<AudiusSearchResponse>(url, TIMEOUT_MS, signal)
   if (!data?.data) {
     audiusHost = null
     audiusDownUntil = Date.now() + PROVIDER_COOLDOWN_MS
@@ -335,10 +539,11 @@ function backendToTrack(track: BackendTrack): Track | null {
 }
 
 /** YouTube search through the local backend. `null` means the backend is unavailable. */
-async function backendSearch(query: string, limit: number): Promise<Track[] | null> {
+async function backendSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[] | null> {
   const data = await getJson<{ tracks?: BackendTrack[] }>(
     `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}`,
     BACKEND_TIMEOUT_MS,
+    signal,
   )
   if (!Array.isArray(data?.tracks)) return null
   return data.tracks.map(backendToTrack).filter((t): t is Track => t !== null)
@@ -494,35 +699,53 @@ interface ResolvedStream {
 }
 
 /**
- * Best audio-only stream URL for a video from the first Invidious instance that answers with a URL
- * not already in `exclude`; later instances act as the fallback chain.
+ * Best audio-only stream URL for a video, raced across the Invidious instances: the first host that
+ * answers with a URL not already in `exclude` wins and is remembered as the preferred mirror.
  */
-async function invidiousResolve(id: string, exclude: ReadonlySet<string> = new Set()): Promise<ResolvedStream | null> {
-  for (const host of INVIDIOUS_INSTANCES) {
-    const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`)
-    const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
-    const best = bestAudio(audio, (f) => f.type, (f) => Number(f.bitrate ?? 0))
-    if (!best?.url || exclude.has(best.url)) continue
-    return {
-      url: best.url,
-      title: data?.title,
-      artist: data?.author,
-      thumbnail: pickThumbnail(data?.videoThumbnails),
-    }
-  }
-  return null
+async function invidiousResolve(
+  id: string,
+  exclude: ReadonlySet<string> = new Set(),
+  signal?: AbortSignal,
+): Promise<ResolvedStream | null> {
+  const winner = await firstSuccess(
+    prefer(INVIDIOUS_INSTANCES, invidiousPreferred),
+    async (host, attempt) => {
+      const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`, MIRROR_TIMEOUT_MS, attempt)
+      const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
+      const best = bestAudio(audio, (f) => f.type, (f) => Number(f.bitrate ?? 0))
+      if (!best?.url || exclude.has(best.url)) return null
+      return {
+        url: best.url,
+        title: data?.title,
+        artist: data?.author,
+        thumbnail: pickThumbnail(data?.videoThumbnails),
+      }
+    },
+    signal,
+  )
+  if (winner) invidiousPreferred = winner.host
+  return winner?.value ?? null
 }
 
-/** The Piped equivalent of `invidiousResolve`; its instances are the last link in the chain. */
-async function pipedResolve(id: string, exclude: ReadonlySet<string> = new Set()): Promise<ResolvedStream | null> {
-  for (const host of PIPED_INSTANCES) {
-    const data = await getJson<PipedStreams>(`${host}/streams/${id}`)
-    const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
-    const best = bestAudio(audio, (s) => s.mimeType, (s) => s.bitrate ?? 0)
-    if (!best?.url || exclude.has(best.url)) continue
-    return { url: best.url, title: data?.title, artist: data?.uploader, thumbnail: data?.thumbnailUrl }
-  }
-  return null
+/** The Piped equivalent of `invidiousResolve`; its instances race in the same way. */
+async function pipedResolve(
+  id: string,
+  exclude: ReadonlySet<string> = new Set(),
+  signal?: AbortSignal,
+): Promise<ResolvedStream | null> {
+  const winner = await firstSuccess(
+    prefer(PIPED_INSTANCES, pipedPreferred),
+    async (host, attempt) => {
+      const data = await getJson<PipedStreams>(`${host}/streams/${id}`, MIRROR_TIMEOUT_MS, attempt)
+      const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
+      const best = bestAudio(audio, (s) => s.mimeType, (s) => s.bitrate ?? 0)
+      if (!best?.url || exclude.has(best.url)) return null
+      return { url: best.url, title: data?.title, artist: data?.uploader, thumbnail: data?.thumbnailUrl }
+    },
+    signal,
+  )
+  if (winner) pipedPreferred = winner.host
+  return winner?.value ?? null
 }
 
 function youtubeTrack(id: string, stream: ResolvedStream): Track | null {
@@ -595,17 +818,22 @@ function invidiousItemToEntry(item: InvidiousSearchItem): YouTubeEntry {
   }
 }
 
-/** Relevance-ranked video search across the Invidious instances, normalised for the shared filter. */
-async function invidiousSearch(query: string, limit: number): Promise<YouTubeEntry[]> {
+/** Relevance-ranked video search, raced across the Invidious instances for the shared filter. */
+async function invidiousSearch(query: string, limit: number, signal?: AbortSignal): Promise<YouTubeEntry[]> {
   const ask = Math.min(limit * 3, 50)
   const path = `/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance`
-  for (const host of INVIDIOUS_INSTANCES) {
-    const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`)
-    if (!Array.isArray(data)) continue
-    const entries = data.slice(0, ask).map(invidiousItemToEntry)
-    if (entries.length > 0) return entries
-  }
-  return []
+  const winner = await firstSuccess(
+    prefer(INVIDIOUS_INSTANCES, invidiousPreferred),
+    async (host, attempt) => {
+      const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`, MIRROR_TIMEOUT_MS, attempt)
+      if (!Array.isArray(data)) return null
+      const entries = data.slice(0, ask).map(invidiousItemToEntry)
+      return entries.length > 0 ? entries : null
+    },
+    signal,
+  )
+  if (winner) invidiousPreferred = winner.host
+  return winner?.value ?? []
 }
 
 /** A Piped item (`/search` or `/playlists`) -> the shared entry shape; null when it has no video id. */
@@ -623,17 +851,22 @@ function pipedItemToEntry(item: PipedSearchItem): YouTubeEntry | null {
 }
 
 /** The Piped equivalent of `invidiousSearch`; its items carry `/watch?v=<id>` links. */
-async function pipedSearch(query: string, limit: number): Promise<YouTubeEntry[]> {
+async function pipedSearch(query: string, limit: number, signal?: AbortSignal): Promise<YouTubeEntry[]> {
   const ask = Math.min(limit * 3, 50)
   const path = `/search?q=${encodeURIComponent(query)}&filter=videos`
-  for (const host of PIPED_INSTANCES) {
-    const data = await getJson<PipedSearchResponse>(`${host}${path}`)
-    const items = data?.items
-    if (!Array.isArray(items)) continue
-    const entries = items.slice(0, ask).map(pipedItemToEntry).filter((e): e is YouTubeEntry => e !== null)
-    if (entries.length > 0) return entries
-  }
-  return []
+  const winner = await firstSuccess(
+    prefer(PIPED_INSTANCES, pipedPreferred),
+    async (host, attempt) => {
+      const data = await getJson<PipedSearchResponse>(`${host}${path}`, MIRROR_TIMEOUT_MS, attempt)
+      const items = data?.items
+      if (!Array.isArray(items)) return null
+      const entries = items.slice(0, ask).map(pipedItemToEntry).filter((e): e is YouTubeEntry => e !== null)
+      return entries.length > 0 ? entries : null
+    },
+    signal,
+  )
+  if (winner) pipedPreferred = winner.host
+  return winner?.value ?? []
 }
 
 /** A filtered YouTube entry -> our `Track`; the `src` is re-resolved at play time (see `resolveStreamSrc`). */
@@ -660,9 +893,13 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
  * where the local yt-dlp backend is absent. Results run through the exact same relevance filter a
  * local backend search does, so "konsta" resolves to the same Uzbek artist tracks in both places.
  */
-async function youtubeSearch(query: string, limit: number): Promise<Track[]> {
-  const entries = await invidiousSearch(query, limit)
-  const ranked = rankEntries(entries.length > 0 ? entries : await pipedSearch(query, limit), query, limit)
+async function youtubeSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+  const entries = await invidiousSearch(query, limit, signal)
+  const ranked = rankEntries(
+    entries.length > 0 ? entries : await pipedSearch(query, limit, signal),
+    query,
+    limit,
+  )
   return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
 
@@ -719,41 +956,115 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
  * season" is Dua Lipa's original rather than a remix, cover or two-hour podcast that merely matches
  * the words. iTunes is asked alongside Deezer because it knows many regional releases (Uzbek,
  * Russian, …) that Deezer's chart never surfaces.
+ *
+ * Every result is cached (`services/onlineCache`) for `SEARCH_TTL_MS`, so a repeated query — the
+ * search bar, a revisited artist page, a re-clicked discovery wave — resolves at 0 ms; a stale entry
+ * still resolves immediately to the caller while this function refreshes it for next time.
  */
-export async function searchOnline(query: string, limit = PAGE_LIMIT): Promise<Track[]> {
-  const oracles = Promise.all([deezerTopMatch(query), itunesMatches(query)])
+export async function searchOnline(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
+  const key = searchCacheKey(query, limit)
+  const hit = peek<Track[]>(key, SEARCH_TTL_MS)
+  // A fresh entry is served straight from cache — the 0 ms path a repeated query or a revisited
+  // artist takes. A stale one is still re-fetched below, then replaces what the caller already drew.
+  if (hit && !hit.stale) return hit.value
 
-  const fromBackend = await backendSearch(query, limit)
-  let tracks: Track[] | null = fromBackend && fromBackend.length > 0 ? fromBackend : null
-  if (!tracks) {
-    const youtube = await youtubeSearch(query, limit)
-    if (youtube.length > 0) tracks = youtube
-  }
-  if (!tracks) {
-    const audius = await audiusSearch(query, limit)
-    tracks = audius.length > 0 ? audius : await searchTracks(query, limit)
+  // A cancellable caller (the search bar as the user types) gets its own request, so aborting it can
+  // never tear down a shared one; the fire-and-forget callers (discovery waves, artist pages) dedupe
+  // so two components asking for the same query at once issue a single network round-trip.
+  if (!signal) {
+    const shared = inflightSearches.get(key)
+    if (shared) return shared
   }
 
-  const [deezer, itunes] = await oracles
-  const canonical = pickCanonical([deezer, ...itunes], tracks)
-  const ranked = canonical ? await promoteCanonical(tracks, canonical, limit) : tracks
-  return normalizeResults(ranked, limit)
+  let request = runSearch(query, limit, signal).then((tracks) => {
+    put(key, tracks)
+    return tracks
+  })
+  if (!signal) {
+    request = request.finally(() => {
+      inflightSearches.delete(key)
+    })
+    inflightSearches.set(key, request)
+  }
+  // The network failed while a stale value existed: keep showing it rather than blanking the list.
+  return request.catch(() => hit?.value ?? [])
+}
+
+/** In-flight searches by cache key, so two callers asking the same thing share one request. */
+const inflightSearches = new Map<string, Promise<Track[]>>()
+
+/** The cache key for a free-text lookup; the limit is part of it so two sizes never collide. */
+function searchCacheKey(query: string, limit: number): string {
+  return `search:${limit}:${query.trim().toLowerCase()}`
+}
+
+/**
+ * The cached result for a query, or null on a miss — including a *stale* one, so a caller can paint
+ * it at 0 ms and let `searchOnline` revalidate in the background.
+ */
+export function peekOnlineSearch(query: string, limit = PAGE_LIMIT): Track[] | null {
+  return peek<Track[]>(searchCacheKey(query, limit), SEARCH_TTL_MS)?.value ?? null
+}
+
+/** The actual search pipeline behind the cache: provider fallbacks, oracle promotion, normalisation. */
+async function runSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+  if (signal?.aborted) return []
+  // The Deezer / iTunes catalogues run in parallel with the provider chain as the "what song did the
+  // user mean" oracles, but on a short, cancellable deadline: a slow catalogue must never hold up an
+  // answer the providers have already produced (see `withDeadline`).
+  const catalog = new AbortController()
+  const onAbort = () => catalog.abort()
+  signal?.addEventListener('abort', onAbort)
+  const oracles = Promise.all([deezerTopMatch(query, catalog.signal), itunesMatches(query, catalog.signal)])
+  try {
+    const fromBackend = await backendSearch(query, limit, signal)
+    let tracks: Track[] | null = fromBackend && fromBackend.length > 0 ? fromBackend : null
+    if (!tracks) {
+      const youtube = await youtubeSearch(query, limit, signal)
+      if (youtube.length > 0) tracks = youtube
+    }
+    if (!tracks) {
+      const audius = await audiusSearch(query, limit, signal)
+      if (audius.length > 0) tracks = audius
+      else {
+        // The two free preview catalogues, cast against the widest regional net: iTunes surfaces many
+        // Uzbek / Russian releases Deezer's search misses, and `normalizeResults` folds any overlap.
+        const [deezer, itunes] = await Promise.all([
+          searchTracks(query, limit, signal),
+          itunesSearch(query, limit, signal),
+        ])
+        tracks = [...deezer, ...itunes]
+      }
+    }
+
+    const [deezer, itunes] = await withDeadline(
+      oracles,
+      CATALOG_TIMEOUT_MS,
+      [null, []] as [{ artist: string; title: string } | null, { artist: string; title: string }[]],
+    )
+    const canonical = pickCanonical([deezer, ...itunes], tracks)
+    const ranked = canonical ? await promoteCanonical(tracks, canonical, limit, signal) : tracks
+    return normalizeResults(ranked, limit, query)
+  } finally {
+    catalog.abort()
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /**
  * The last pass every search result runs through before it is returned: clean each track's
- * metadata, drop the rows the sanitiser leaves empty or generic, and de-duplicate by a normalised
- * `title::artist` key so the same song cannot appear twice under two noisy spellings.
+ * metadata, drop the rows the sanitiser leaves empty or generic, and de-duplicate by the canonical
+ * `normalizeArtist(artist)::normalizeCoreTitle(title)` key (durations within ~10s count as the same
+ * recording) so the same song cannot appear twice under two noisy uploads. A derivative edit is only
+ * kept distinct when the query explicitly asked for one ("… remix"), never to shadow the original.
  */
-function normalizeResults(tracks: Track[], limit: number): Track[] {
+function normalizeResults(tracks: Track[], limit: number, query: string): Track[] {
+  const keepDerivative = hasDerivativeEdit(query)
   const out: Track[] = []
-  const seen = new Set<string>()
   for (const track of tracks) {
     const clean = sanitizeTrack(track)
     if (!clean) continue
-    const key = `${clean.title.toLowerCase().replace(/\s+/g, ' ')}::${clean.artist.toLowerCase()}`
-    if (seen.has(key)) continue
-    seen.add(key)
+    if (out.some((kept) => isSameTrack(kept, clean, keepDerivative))) continue
     out.push(clean)
     if (out.length >= limit) break
   }
@@ -761,17 +1072,21 @@ function normalizeResults(tracks: Track[], limit: number): Track[] {
 }
 
 /** The canonical "Artist" + "Title" a free-text search most likely means, from Deezer's top hit. */
-async function deezerTopMatch(query: string): Promise<{ artist: string; title: string } | null> {
-  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=1`)
+async function deezerTopMatch(query: string, signal?: AbortSignal): Promise<{ artist: string; title: string } | null> {
+  const data = await getJson<DeezerTrackList>(
+    `${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=1`,
+    TIMEOUT_MS,
+    signal,
+  )
   const dz = data?.data?.[0]
   if (!dz?.title || !dz.artist?.name) return null
   return { artist: dz.artist.name, title: dz.title }
 }
 
 /** Canonical candidates from iTunes Search — up to three hits, best first. */
-async function itunesMatches(query: string): Promise<{ artist: string; title: string }[]> {
+async function itunesMatches(query: string, signal?: AbortSignal): Promise<{ artist: string; title: string }[]> {
   const url = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=song&limit=3`
-  const data = await getJson<ItunesResponse>(url)
+  const data = await getJson<ItunesResponse>(url, TIMEOUT_MS, signal)
   return (data?.results ?? [])
     .filter((hit) => Boolean(hit.artistName && hit.trackName))
     .map((hit) => ({ artist: hit.artistName as string, title: hit.trackName as string }))
@@ -818,6 +1133,7 @@ async function promoteCanonical(
   tracks: Track[],
   canonical: { artist: string; title: string },
   limit: number,
+  signal?: AbortSignal,
 ): Promise<Track[]> {
   const index = tracks.findIndex((track) => sameSong(track, canonical))
   if (index >= 0) {
@@ -826,8 +1142,8 @@ async function promoteCanonical(
   }
 
   const term = `${canonical.artist} ${canonical.title}`
-  let extra = await backendSearch(term, 5)
-  if (!extra || extra.length === 0) extra = await youtubeSearch(term, 5)
+  let extra = await backendSearch(term, 5, signal)
+  if (!extra || extra.length === 0) extra = await youtubeSearch(term, 5, signal)
   const top = extra.find((track) => sameSong(track, canonical)) ?? extra[0]
   if (!top) return tracks
   return [top, ...tracks.filter((track) => track.id !== top.id)].slice(0, limit)

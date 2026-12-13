@@ -78,6 +78,44 @@ const PAUSED = 2
 const ENDED = 0
 const BUFFERING = 3
 
+let silentWavCache: string | null = null
+
+/**
+ * A one-second silent WAV as a data URL. It is looped on a hidden audio element owned by the top
+ * document, which is what keeps the page's audio session — and with it our Media Session metadata,
+ * lock-screen controls and background playback — alive while the actual sound comes from the
+ * cross-origin YouTube embed. Mobile browsers otherwise suspend a page whose only audio is an
+ * off-screen iframe and hide its "Smart bar" the moment the screen locks.
+ */
+function silentWavDataUrl(): string {
+  if (silentWavCache) return silentWavCache
+  const sampleRate = 8000
+  const samples = sampleRate // one second of silence
+  const bytes = new Uint8Array(44 + samples * 2)
+  const view = new DataView(bytes.buffer)
+  const ascii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i))
+  }
+  ascii(0, 'RIFF')
+  view.setUint32(4, 36 + samples * 2, true)
+  ascii(8, 'WAVE')
+  ascii(12, 'fmt ')
+  view.setUint32(16, 16, true) // PCM header size
+  view.setUint16(20, 1, true) // PCM
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true) // byte rate
+  view.setUint16(32, 2, true) // block align
+  view.setUint16(34, 16, true) // bits per sample
+  ascii(36, 'data')
+  view.setUint32(40, samples * 2, true)
+  // The sample block is already all-zero, i.e. a second of silence.
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  silentWavCache = `data:audio/wav;base64,${btoa(binary)}`
+  return silentWavCache
+}
+
 class YouTubeAudio {
   private player: YTPlayerLike | null = null
   private apiPromise: Promise<YTNamespace | null> | null = null
@@ -86,6 +124,8 @@ class YouTubeAudio {
   private tick = 0
   private lastDuration = 0
   private failed = false
+  /** Hidden silent-loop element that holds the page's audio session open while the iframe plays. */
+  private keepAlive: HTMLAudioElement | null = null
   private readonly listeners = new Map<YouTubeEvent, Set<() => void>>()
 
   /** Subscribe to an event; returns an unsubscribe function. */
@@ -199,11 +239,40 @@ class YouTubeAudio {
   stop(): void {
     this.videoId = null
     this.stopTick()
+    this.stopKeepAlive()
     try {
       this.player?.stopVideo()
     } catch {
       /* the player may have been torn down */
     }
+  }
+
+  /**
+   * Start the silent loop that keeps the page's audio session alive while the iframe is the source.
+   * The element is separate from the audio engine and never routed through the Web Audio graph, so
+   * it cannot colour or interfere with actual playback.
+   */
+  private startKeepAlive(): void {
+    if (!this.keepAlive) {
+      try {
+        const el = document.createElement('audio')
+        el.loop = true
+        el.preload = 'auto'
+        el.setAttribute('playsinline', '')
+        el.setAttribute('webkit-playsinline', '')
+        el.hidden = true
+        el.src = silentWavDataUrl()
+        document.body.appendChild(el)
+        this.keepAlive = el
+      } catch {
+        return
+      }
+    }
+    void this.keepAlive.play().catch(() => undefined)
+  }
+
+  private stopKeepAlive(): void {
+    this.keepAlive?.pause()
   }
 
   /** Create the hidden player once, on first use. Resolves false when the API cannot be loaded. */
@@ -259,10 +328,13 @@ class YouTubeAudio {
   private onStateChange(state: number): void {
     switch (state) {
       case PLAYING:
+        // Keep the page's audio session (and the lock-screen controls) alive while the embed plays.
+        this.startKeepAlive()
         this.startTick()
         this.emit('playing')
         break
       case PAUSED:
+        this.stopKeepAlive()
         this.stopTick()
         this.emit('paused')
         break
@@ -270,6 +342,7 @@ class YouTubeAudio {
         this.emit('buffering')
         break
       case ENDED:
+        this.stopKeepAlive()
         this.stopTick()
         this.emit('ended')
         break

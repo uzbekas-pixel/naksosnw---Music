@@ -6,8 +6,6 @@ import {
   BackIcon,
   ArrowUpRightIcon,
   CheckIcon,
-  EyeIcon,
-  EyeOffIcon,
   FontIcon,
   GlobeIcon,
   ImageIcon,
@@ -26,7 +24,6 @@ import { IconButton } from '@/components/ui/IconButton'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { imageFileToDataUrl, isUsableBackdropUrl, videoFileToDataUrl, type BackdropFileError } from '@/services/backdropFiles'
 import { sendFeedback } from '@/services/feedback'
-import { useAdmin } from '@/store/admin'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, FONTS, THEMES, useSettings, type BackdropKind, type ThemeKey } from '@/store/settings'
 import { useUi } from '@/store/ui'
@@ -289,118 +286,6 @@ function FeedbackForm({ onDone }: { onDone: (message: string) => void }) {
 }
 
 /**
- * Password gate for Admin Mode: a bottom sheet that unlocks the artist override panel.
- * The password is checked synchronously against `VITE_ADMIN_PASSWORD` (or the dev default),
- * so there is no round trip — the sheet closes as soon as the session is active.
- */
-function AdminLoginModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const t = useT()
-  const login = useAdmin((s) => s.login)
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
-
-  const onSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    if (!password.trim()) {
-      setError(t('admin.invalidPassword'))
-      return
-    }
-    setSubmitting(true)
-    login(password)
-    setSubmitting(false)
-    if (useAdmin.getState().isAdmin) {
-      setError('')
-      onClose()
-    } else {
-      setError(t('admin.invalidPassword'))
-    }
-  }
-
-  // Escape closes the sheet, matching the backdrop tap.
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
-  return createPortal(
-    <div
-      className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`}
-      inert={!open}
-    >
-      <div
-        className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
-          open ? 'opacity-100' : 'opacity-0'
-        }`}
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('admin.mode')}
-        className={`backdrop-glass pointer-events-auto absolute inset-x-0 bottom-0 mx-auto flex h-auto max-h-[80dvh] w-full max-w-md flex-col overflow-hidden rounded-t-xl border-t border-line bg-raised shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
-          open ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <h2 className="min-w-0 truncate text-sm font-semibold text-fg">{t('admin.mode')}</h2>
-          <IconButton label={t('action.close')} size="sm" onClick={onClose}>
-            <CloseIcon size={18} />
-          </IconButton>
-        </div>
-        <form onSubmit={onSubmit} className="p-4 space-y-4">
-          <p className="text-xs leading-relaxed text-dim">
-            {t('settings.aboutHint')} — {t('admin.unlock').toLowerCase()} with the admin password to
-            customise artist photos and biographies.
-          </p>
-          {error && (
-            <p className="text-xs text-accent">{error}</p>
-          )}
-          <div className="relative">
-            <input
-              type={showPassword ? 'text' : 'password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.form?.requestSubmit?.()
-              }}
-              placeholder={t('admin.passwordPlaceholder')}
-              aria-label={t('admin.password')}
-              className="w-full resize-none rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none pr-10"
-            />
-            <button
-              type="button"
-              aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
-              onClick={() => setShowPassword((show) => !show)}
-              className="absolute right-3 top-3.5 text-dim hover:text-fg"
-            >
-              {showPassword ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-            </button>
-          </div>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
-          >
-            {submitting && (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-on-accent/40 border-t-on-accent motion-reduce:animate-none" />
-            )}
-            {submitting ? t('action.saving') : t('admin.unlock')}
-          </button>
-        </form>
-      </div>
-    </div>,
-    document.body,
-  )
-}
-
-/**
  * Backdrop picker: a bottom sheet for choosing the app background — the plain theme, a still image,
  * or a short muted looping video. A source can be a pasted URL or a local file (squeezed into a
  * storage-safe data URL). "Reset to default" restores the plain theme background.
@@ -615,19 +500,6 @@ export function SettingsView() {
   const [cleaning, setCleaning] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
-  // Admin Mode: password-gated override panel for artist photos and biographies.
-  const isAdmin = useAdmin((s) => s.isAdmin)
-  const logout = useAdmin((s) => s.logout)
-  // The modal starts closed on every mount/navigation — it only opens after the
-  // secret unlock gesture reveals the entry button and the user taps it.
-  const [adminOpen, setAdminOpen] = useState(false)
-  // Secret unlock: the admin entry is hidden from regular users. It only appears
-  // after the version row is tapped 5 times within a short window — a known
-  // "Easter egg" gesture that reviewers and casual users won't stumble onto.
-  const [adminUnlocked, setAdminUnlocked] = useState(false)
-  const tapCountRef = useRef(0)
-  const tapTimerRef = useRef<number | null>(null)
-
   // The current selection shown on the right of each navigation row.
   const languageLabel = (LANGUAGES.find((item) => item.value === language) ?? LANGUAGES[0]).label
   const accentOption = ACCENTS.find((item) => item.value.toUpperCase() === accent.toUpperCase())
@@ -655,33 +527,6 @@ export function SettingsView() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [picker])
-
-  // Clean up the secret-unlock tap timer if the component unmounts mid-sequence.
-  useEffect(() => {
-    return () => {
-      if (tapTimerRef.current !== null) window.clearTimeout(tapTimerRef.current)
-    }
-  }, [])
-
-  /**
-   * Secret unlock: five rapid taps on the version row reveal the Admin Mode
-   * entry. Taps must land within 2s of each other or the counter resets, so a
-   * regular user scrolling past the About block won't accidentally open it.
-   */
-  const onVersionTap = () => {
-    if (isAdmin || adminUnlocked) return
-    tapCountRef.current += 1
-    if (tapTimerRef.current !== null) window.clearTimeout(tapTimerRef.current)
-    if (tapCountRef.current >= 5) {
-      tapCountRef.current = 0
-      setAdminUnlocked(true)
-      setToast(t('admin.unlock'))
-      return
-    }
-    tapTimerRef.current = window.setTimeout(() => {
-      tapCountRef.current = 0
-    }, 2000)
-  }
 
   const onCleanCache = async () => {
     if (cleaning) return
@@ -816,18 +661,12 @@ export function SettingsView() {
       <div>
         <GroupHeader title={t('settings.about')} />
         <Card>
-          {/* Version row is also the secret unlock trigger: five rapid taps
-              reveal the Admin Mode entry. It stays a quiet, untappable-looking
-              row for regular users. */}
-          <button
-            type="button"
-            onClick={onVersionTap}
-            aria-label={APP_VERSION}
-            className="group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-fg/[0.03]"
-          >
+          {/* Version row: a quiet, non-interactive line. The Admin Panel lives on its own
+              host/account-guarded route (`/admin`) and deliberately has no entry point here. */}
+          <div className="flex w-full items-center gap-3 px-4 py-3.5">
             <span className="min-w-0 flex-1 truncate text-sm text-fg">{APP_VERSION}</span>
             <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{THEMES[theme].label}</span>
-          </button>
+          </div>
           {/* Contact row: Telegram-branded hover like the other actions. */}
           <a
             href="https://t.me/naksosnw"
@@ -839,37 +678,6 @@ export function SettingsView() {
             <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
             <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
           </a>
-          {/*
-            Admin Mode entry: hidden by default. Only visible after the secret
-            5-tap unlock (or when already authenticated) so casual users and
-            reviewers never see admin controls.
-          */}
-          {(adminUnlocked || isAdmin) && (
-            isAdmin ? (
-              <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <span className="text-xs font-medium text-accent">{t('admin.active')}</span>
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-fg/90 transition-colors hover:bg-fg/[0.05] hover:text-accent"
-                >
-                  {t('admin.logout')}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAdminOpen(true)}
-                className="group flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-medium text-accent/80 transition-colors hover:bg-fg/[0.03] hover:text-accent"
-              >
-                <span className="min-w-0 flex-1 truncate">{t('admin.mode')}</span>
-                <ChevronRightIcon
-                  size={14}
-                  className="shrink-0 text-accent/80 transition-transform duration-150 group-hover:translate-x-0.5"
-                />
-              </button>
-            )
-          )}
         </Card>
       </div>
 
@@ -993,8 +801,6 @@ export function SettingsView() {
       </PickerSheet>
 
       <BackdropSheet open={picker === 'backdrop'} onClose={closePicker} />
-
-      <AdminLoginModal open={adminOpen} onClose={() => setAdminOpen(false)} />
 
       {toast && (
         <div

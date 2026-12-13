@@ -62,8 +62,12 @@ export function AppShell() {
 
   useEffect(() => {
     initDurations()
+    // The online seed is a network fetch; tying it to a controller means the shell's unmount
+    // (a dev hot reload, a teardown) cancels it instead of leaving the request in flight.
+    const online = new AbortController()
     void useLocalTracks.getState().init() // [6] load imported tracks from IndexedDB
-    void useOnlineTracks.getState().init() // [7] load discovered tracks, or seed the chart on a first run
+    void useOnlineTracks.getState().init(online.signal) // [7] load discovered tracks, or seed the chart on a first run
+    return () => online.abort()
   }, [])
 
   // Every route opens at the very top. Reset the shell's scroll container (and the window, in case

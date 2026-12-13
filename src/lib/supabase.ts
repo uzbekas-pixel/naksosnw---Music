@@ -22,6 +22,41 @@ function isUsableUrl(value: string | undefined): value is string {
   }
 }
 
+/**
+ * A localStorage-backed auth storage that never throws. The origin's storage quota is shared with
+ * our own app caches (settings, avatars); if a write ever fails because the quota is full, a thrown
+ * error inside the auth client could leave the token un-persisted and sign the user out on the next
+ * reload even though their library is intact. Falling back to an in-memory shim keeps the current
+ * session working instead of crashing the refresh.
+ *
+ * The default session key (`sb-<project-ref>-auth-token`) is deliberately kept, so sessions stored
+ * by previous builds are still found — switching keys would sign every existing user out once.
+ */
+const memoryFallback = new Map<string, string>()
+const authStorage = {
+  getItem: (key: string): string | null => {
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return memoryFallback.get(key) ?? null
+    }
+  },
+  setItem: (key: string, value: string): void => {
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      memoryFallback.set(key, value)
+    }
+  },
+  removeItem: (key: string): void => {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      memoryFallback.delete(key)
+    }
+  },
+}
+
 function createSupabaseClient(): SupabaseClient | null {
   if (!url || !anonKey) {
     console.warn('[supabase] Cloud sync off — VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY is missing or empty. Running in local-only mode.')
@@ -34,6 +69,10 @@ function createSupabaseClient(): SupabaseClient | null {
   try {
     return createClient(url, anonKey, {
       auth: {
+        // Persist the session (via the quota-safe storage above) and keep the access token
+        // refreshed in the background, so a returning (or long-idle) user stays signed in across
+        // reloads and tabs.
+        storage: authStorage,
         persistSession: true,
         autoRefreshToken: true,
         // Completes the OAuth redirect (Google) back into the app.

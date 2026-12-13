@@ -3,8 +3,9 @@ import { persist } from 'zustand/middleware'
 import { engine } from '@/audio/engine'
 import { youtubeAudio } from '@/audio/youtube'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
-import { resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
-import { fetchAutoplayTracks } from '@/services/autoplay'
+import { isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
+import { fetchAutoplayTracks, MAX_ARTIST_RUN } from '@/services/autoplay'
+import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
 import type { TKey } from '@/lib/i18n'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
@@ -76,6 +77,12 @@ let loadSeq = 0
  */
 let streamTried: { id: string; urls: Set<string> } | null = null
 /**
+ * For a preview-sourced track (Deezer / iTunes) whose full-length stream resolved to a YouTube video,
+ * the video id it resolved to. The track's own `dz-…` / `it-…` id carries no video id, so this is what
+ * lets `retryStream` try another Invidious / Piped instance when the resolved URL 403s or expires.
+ */
+let previewStream: { id: string; videoId: string } | null = null
+/**
  * How many consecutive failed tracks the player will skip past before it gives up. Without this a
  * broken queue (offline, every stream URL expired) would silently race through the entire library.
  */
@@ -89,6 +96,27 @@ let iframeTried = false
 /** Guards against two Smart Autoplay lookups running at once (e.g. a `next` racing an auto-advance). */
 let autoplayFetching = false
 
+/**
+ * Recommendations fetched *ahead* of the queue running out (while the final tracks play), keyed by
+ * the seed track they were built from. `topUpWithAutoplay` adopts a matching batch instantly, so the
+ * hand-off past the end of the queue has zero dead air instead of a live lookup.
+ */
+let queuedTopUp: { seedId: string; tracks: Track[] } | null = null
+
+/**
+ * How many tracks before the end of the queue the continuation is warmed. Several tracks of lead time
+ * means the recommendation lookup (and its cached popular pool) resolves long before the last track
+ * finishes, so the hand-off past the queue is instant instead of stalling on a cold search.
+ */
+const AUTOPLAY_PREFETCH_WINDOW = 3
+
+/**
+ * The canonical song family of a track — same artist plus normalized core title, with translation,
+ * concert and sequel re-uploads already folded onto the original. Two tracks sharing it are the same
+ * song, so the queue must never gain the second one.
+ */
+const songFamily = (track: Track): string => trackIdentityKey(track.artist, track.title)
+
 /** The hidden YouTube IFrame is the active source when a track has fallen back to it. */
 const iframeActive = (): boolean => youtubeAudio.activeVideoId !== null
 
@@ -97,6 +125,15 @@ const iframeActive = (): boolean => youtubeAudio.activeVideoId !== null
  * The element (and therefore the analyser) is idle in that case, so an audio scan must be skipped.
  */
 export const isYouTubeFallbackActive = (): boolean => iframeActive()
+
+/**
+ * The live playback position, read straight from whichever source is active (the audio element or
+ * the hidden YouTube iframe). Unlike the ~4 Hz `progress` store — which only refreshes on the media
+ * element's own `timeupdate` — this is exact at the instant it is called, so the lyrics panel can
+ * sample it every animation frame and keep the karaoke highlight tight against the sung words.
+ */
+export const livePlaybackTime = (): number =>
+  iframeActive() ? youtubeAudio.currentTime : engine.currentTime
 
 /** Rewind whichever source is playing (queue end / sleep-timer stop) and leave it paused. */
 const rewindActive = (): void => {
@@ -135,18 +172,50 @@ export const usePlayer = create<PlayerState>()(
       }
 
       /**
-       * Point the engine at a track. A YouTube track (`yt-<id>`) is re-resolved to a fresh stream
-       * first — its saved URL may point at the local backend (absent on a static deploy like Vercel)
-       * or be an expired public-instance link — so a track saved in an earlier session still plays.
+       * Point the engine at a track. A 30-second preview row (Deezer / iTunes) is either streamed
+       * as-is or upgraded to its full-length stream depending on the queue it came from (see below),
+       * and a YouTube track (`yt-<id>`) is re-resolved to a fresh stream first — its saved URL may
+       * point at the local backend (absent on a static deploy like Vercel) or be an expired
+       * public-instance link — so a track saved in an earlier session still plays.
        */
       const load = async (track: Track, seq: number, autoplay: boolean) => {
         const videoId = youtubeIdOf(track.id)
         const src = track.src
         const cors = track.online === true
         streamTried = null
+        previewStream = null
         iframeTried = false
         // Leaving a fallback track: tear the hidden iframe down before the next source starts.
         if (iframeActive()) youtubeAudio.stop()
+
+        // A 30-second preview row (Deezer / iTunes). It plays as-is only when the queue deliberately
+        // asked for previews — the "30s Hits" mix marks its tracks `isShortPreview`, so they stream
+        // their instant previewUrl and advance rapidly from hit to hit. In every other context
+        // (search, playlists, library, the regular Top / Mix cards) the full-length stream is resolved
+        // first, and the instant preview stands in only when no full-length source exists at all — so
+        // a normal queue never plays a 30-second clip.
+        if (isPreviewTrack(track) && !track.isShortPreview) {
+          engine.hold()
+          engine.pause()
+          const full = await resolveFullLength(track)
+          if (seq !== loadSeq) return // another track was started while we resolved
+          if (full) {
+            // A YouTube-backed resolution can 403 / expire later: remember its video id so
+            // `retryStream` can ask for another instance, exactly as a `yt-<id>` track does.
+            if (full.videoId) {
+              previewStream = { id: track.id, videoId: full.videoId }
+              streamTried = { id: track.id, urls: new Set([full.url]) }
+            }
+            engine.load(full.url, true)
+            if (autoplay) void tryPlay()
+            return
+          }
+          // No full-length source anywhere: play the instant preview rather than skip the track.
+          engine.load(src, cors)
+          if (autoplay) void tryPlay()
+          return
+        }
+
         if (!videoId) {
           engine.load(src, cors)
           if (autoplay) void tryPlay()
@@ -182,7 +251,9 @@ export const usePlayer = create<PlayerState>()(
         const state = streamTried
         const { current } = get()
         if (!state || !current || state.id !== current.id) return false
-        const videoId = youtubeIdOf(current.id)
+        // A preview row has no video id of its own; a full-length YouTube resolution records the one
+        // it produced so a 403 here can still be retried on another instance.
+        const videoId = youtubeIdOf(current.id) ?? (previewStream?.id === current.id ? previewStream.videoId : null)
         if (!videoId || iframeTried) return false
         const next = await resolveStreamSrc(videoId, state.urls)
         // The user moved on while another candidate was resolving.
@@ -214,6 +285,8 @@ export const usePlayer = create<PlayerState>()(
         })
         useProgress.getState().reset(track.duration ?? 0)
         void load(track, ++loadSeq, autoplay)
+        // Down to the penultimate track: warm the recommendations now, so the queue never runs dry.
+        maybePrefetchTopUp()
       }
 
       // The rest of the library that is not already queued. Only meaningful when the queue came
@@ -245,30 +318,115 @@ export const usePlayer = create<PlayerState>()(
       }
 
       /**
-       * Smart Autoplay: when the queue runs out, fetch fresh online tracks matching the last played
-       * track's artist and language (via `fetchAutoplayTracks`) and append them, so playback keeps
-       * going instead of stopping. Returns false — letting the caller fall back to the library or
+       * Screen a recommended batch against the queue as it now stands: drop any track whose song
+       * family (artist + normalized core title) already appears in the queue or recent history — so
+       * the same song, or a translation / concert / sequel re-upload of it, can never be queued twice
+       * — and cap a run of one artist at {@link MAX_ARTIST_RUN} in a row so the continuation does not
+       * collapse into a single artist's discography. Applied at append time, because the batch may
+       * have been fetched before earlier top-ups grew the queue.
+       */
+      const screenContinuation = (candidates: Track[]): Track[] => {
+        const { queue, order } = get()
+        const families = new Set(queue.map(songFamily))
+        for (const track of useHistory.getState().entries) families.add(songFamily(track))
+        // Seed the artist run from the queue's tail, so the cap spans the hand-off.
+        const tail = order.length > 0 ? queue[order[order.length - 1]] : undefined
+        let runArtist = tail ? normalizeArtist(tail.artist) : ''
+        let run = tail ? 1 : 0
+        const out: Track[] = []
+        for (const track of candidates) {
+          const family = songFamily(track)
+          if (families.has(family)) continue
+          const artist = normalizeArtist(track.artist)
+          if (artist && artist === runArtist && run >= MAX_ARTIST_RUN) continue
+          families.add(family)
+          if (artist && artist === runArtist) run += 1
+          else {
+            runArtist = artist
+            run = 1
+          }
+          out.push(track)
+        }
+        return out
+      }
+
+      /**
+       * Append `tracks` to the end of the queue and extend the play order. The batch is screened for
+       * song-family repeats and same-artist runs first. Returns false — and makes no change — when
+       * nothing survives screening, or when the track / moment that asked for the top-up has already
+       * passed (the user started something else while a lookup was in flight), so a late result can
+       * never hijack a queue the user has moved on from.
+       */
+      const appendToQueue = (tracks: Track[], guardId: string, endedPos: number): boolean => {
+        if (tracks.length === 0) return false
+        if (get().current?.id !== guardId || get().pos !== endedPos) return false
+        const accepted = screenContinuation(tracks)
+        if (accepted.length === 0) return false
+        const { queue, order, context } = get()
+        set({
+          queue: [...queue, ...accepted],
+          order: [...order, ...accepted.map((_, i) => queue.length + i)],
+          context: context && context.type === 'library' ? context : { type: 'autoplay' },
+        })
+        return true
+      }
+
+      /**
+       * Fetch recommendations for the queue's final track before the queue runs out, so
+       * `topUpWithAutoplay` can hand off with zero dead air. `searchOnline` caches by query, so
+       * re-prefetching for the same seed is effectively free. The result is only kept while `track`
+       * is still the queue's last track (nothing replaced the queue under it).
+       */
+      const prefetchTopUp = (track: Track) => {
+        if (!get().smartAutoplay || get().repeat !== 'off') return
+        if (queuedTopUp?.seedId === track.id) return
+        const avoid = [...get().queue, ...useHistory.getState().entries]
+        void fetchAutoplayTracks(track, avoid)
+          .then((tracks) => {
+            const order = get().order
+            const lastId = order.length > 0 ? get().queue[order[order.length - 1]]?.id : undefined
+            if (lastId === track.id) queuedTopUp = { seedId: track.id, tracks }
+          })
+          .catch(() => undefined)
+      }
+
+      /**
+       * Warm the continuation for the track that will actually end the queue, once it is within the
+       * last few positions — so the lookup has several tracks' worth of lead time instead of starting
+       * only as the last track finishes.
+       */
+      const maybePrefetchTopUp = () => {
+        const { pos, order, queue } = get()
+        if (order.length === 0) return
+        if (order.length - 1 - pos > AUTOPLAY_PREFETCH_WINDOW) return
+        const last = queue[order[order.length - 1]]
+        if (last) prefetchTopUp(last)
+      }
+
+      /**
+       * Smart Autoplay: when the queue runs out, append fresh online tracks matching the last played
+       * track's artist and language (via `fetchAutoplayTracks`), so playback keeps going instead of
+       * stopping. A batch pre-fetched while this track played is adopted first (zero dead air);
+       * otherwise it is fetched now. Returns false — letting the caller fall back to the library or
        * stop — when it is disabled, already running, offline, or the lookup finds nothing.
        */
       const topUpWithAutoplay = async (endedPos: number): Promise<boolean> => {
-        if (!get().smartAutoplay || autoplayFetching) return false
+        if (!get().smartAutoplay) return false
         const last = get().current
         if (!last) return false
+        // A batch prepared ahead of time for this very track: hand off immediately.
+        if (queuedTopUp?.seedId === last.id) {
+          const prepared = queuedTopUp.tracks
+          queuedTopUp = null
+          return appendToQueue(prepared, last.id, endedPos)
+        }
+        if (autoplayFetching) return false
         autoplayFetching = true
         set({ autoplayLoading: true })
         try {
-          const { queue, order, context } = get()
-          const avoid = [...queue, ...useHistory.getState().entries]
+          const avoid = [...get().queue, ...useHistory.getState().entries]
           const tracks = await fetchAutoplayTracks(last, avoid)
-          // The user may have started something else while the lookup was in flight.
-          if (get().current?.id !== last.id || get().pos !== endedPos) return false
-          if (tracks.length === 0) return false
-          set({
-            queue: [...queue, ...tracks],
-            order: [...order, ...tracks.map((_, i) => queue.length + i)],
-            context: context && context.type === 'library' ? context : { type: 'autoplay' },
-          })
-          return true
+          return appendToQueue(tracks, last.id, endedPos)
         } finally {
           autoplayFetching = false
           set({ autoplayLoading: false })
@@ -308,6 +466,7 @@ export const usePlayer = create<PlayerState>()(
         playQueue: (tracks, startIndex = 0, context) => {
           if (tracks.length === 0) return
           errorStreak = 0 // a fresh, user-chosen queue gets a fresh failure budget
+          queuedTopUp = null // a new queue invalidates any continuation pre-fetched for the old one
           const { order, pos } = buildOrder(tracks.length, startIndex, get().shuffle)
           set({ queue: tracks, order, context: context ?? null })
           startAt(pos)
@@ -341,8 +500,10 @@ export const usePlayer = create<PlayerState>()(
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, false)
           if (p !== null) { startAt(p); return }
-          // At the end of a subset with repeat off: flow into the rest of the library.
-          if (extendQueue()) startAt(pos + 1)
+          // At the end with repeat off: continue past the queue exactly like an automatic advance —
+          // Smart Autoplay's related online tracks first, then the rest of the library — so a manual
+          // Next never dead-ends on the last track.
+          void continueAtEnd(pos)
         },
 
         prev: () => {
@@ -364,6 +525,7 @@ export const usePlayer = create<PlayerState>()(
           // stays paused on the first library track.
           const wasPlaying = get().status === 'playing'
           errorStreak = 0 // a fresh, user-chosen queue gets a fresh failure budget
+          queuedTopUp = null // a new queue invalidates any continuation pre-fetched for the old one
           const { order, pos } = buildOrder(library.length, 0, get().shuffle)
           set({ queue: library, order, context: { type: 'library' } })
           startAt(pos, wasPlaying)

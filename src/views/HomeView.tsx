@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { HeartIcon, MicIcon, NoteIcon, PauseIcon, PlayIcon, ShuffleIcon } from '@/components/icons'
 import {
@@ -21,11 +21,13 @@ import { SourceBanner } from '@/components/player/SourceBanner'
 import { TransportControls } from '@/components/player/TransportControls'
 import type { QueueContext, Track } from '@/data/types'
 import { useArtistAvatar } from '@/hooks/useArtistAvatar'
-import { artistHref, artistKey, parseArtists } from '@/lib/artists'
+import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { tCount, useT, type TKey } from '@/lib/i18n'
+import { presentTrackIds } from '@/lib/playlists'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { resolveArtwork } from '@/services/defaultCovers'
-import { searchOnline } from '@/services/discovery'
+import { searchOnline, searchPreviews } from '@/services/discovery'
+import { normalizeArtist } from '@/services/trackMetadata'
 import {
   blendByLanguage,
   detectLanguage,
@@ -38,6 +40,7 @@ import {
 } from '@/services/trackLanguage'
 import { useAdmin } from '@/store/admin'
 import { useAuth } from '@/store/auth'
+import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
@@ -261,6 +264,7 @@ function PlaylistRow() {
   const t = useT()
   const location = useLocation()
   const playlists = useUserPlaylists((s) => s.playlists)
+  const tracksById = useLibrary((s) => s.tracksById)
   if (playlists.length === 0) return null
 
   return (
@@ -272,7 +276,7 @@ function PlaylistRow() {
             <Link to={`/my-playlists/${p.id}`} state={{ from: location.pathname }} className="group block">
               <PlaylistCover trackIds={p.trackIds} name={p.name} artwork={p.artwork} className="aspect-square w-full" />
               <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{p.name}</p>
-              <p className="tnum font-mono text-xs text-dim">{tCount('count.track', p.trackIds.length)}</p>
+              <p className="tnum font-mono text-xs text-dim">{tCount('count.track', presentTrackIds(p.trackIds, tracksById).length)}</p>
             </Link>
           </li>
         ))}
@@ -293,10 +297,11 @@ function hueFrom(name: string): number {
  * disc bearing the artist's initial (or a music glyph) — so a photo-less artist still looks
  * intentional instead of a flat dark circle.
  */
-function ArtistAvatar({ name, imageUrl }: { name: string; imageUrl?: string }) {
+function ArtistAvatar({ name, imageUrl, imageVersion }: { name: string; imageUrl?: string; imageVersion?: number }) {
   const apiPhoto = useArtistAvatar(name)
-  // A manual admin override wins over the Wikipedia / Deezer photo lookup.
-  const photo = imageUrl || apiPhoto
+  // A manual admin override wins over the Wikipedia / Deezer photo lookup. `imageVersion` (the
+  // override's `updatedAt`) is appended as `?v=` so a replaced portrait is re-fetched, not cached.
+  const photo = withImageVersion(imageUrl, imageVersion) || apiPhoto
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -445,7 +450,11 @@ function TopArtistsRow() {
                   state={{ from: location.pathname }}
                   className="relative block h-44 w-44 overflow-hidden rounded-full border border-line bg-raised transition-shadow duration-300 ease-out hover:shadow-[var(--shadow-float)] sm:h-48 sm:w-48"
                 >
-                  <ArtistAvatar name={a.name} imageUrl={artistOverride?.imageUrl} />
+                  <ArtistAvatar
+                    name={a.name}
+                    imageUrl={artistOverride?.imageUrl}
+                    imageVersion={artistOverride?.updatedAt}
+                  />
                   {/* Bottom vignette so the overlaid name always stays legible. */}
                   <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
                   <span className="pointer-events-none absolute inset-x-0 bottom-7 truncate px-4 text-center text-base font-bold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">
@@ -566,25 +575,72 @@ const DISCOVER_WAVES: Record<DiscoverCategory, readonly DiscoveryWave[]> = {
 }
 
 /**
- * How many saved library tracks may trail the fresh online hits in a discovery queue. The rest of the
- * queue — and every track at the front — comes from online discovery, so a wave surfaces new music
- * instead of replaying music the user already owns.
+ * How many tracks a discovery wave pulls from. Deliberately well beyond the ~20 the queue keeps, so
+ * each open can rotate within a wide pool of already popularity-ranked hits instead of replaying a
+ * fixed list. `searchOnline` caches the pool per query (SWR), so widening it costs one lookup, not
+ * one per open.
  */
-const DISCOVERY_LOCAL_TAIL = 5
+const MIX_POOL_LIMIT = 45
+
+/** Below this many fresh online hits a wave tops itself up with saved tracks; at or above it, no tail. */
+const MIX_MIN_ONLINE = 10
 
 /**
- * Build a discovery queue for a mood, genre, activity or language wave. Fresh online results lead the
- * queue — the search query is nudged toward the wave's language and the results are filtered to it, so
- * an English wave never plays Russian or Uzbek hits — and only a small, keyword- and language-matched
- * tail of already-saved tracks follows. Everything is deduplicated by normalized `title::artist`, and
- * an "all"-language wave interleaves the online hits so no one language dominates the front.
+ * How many saved library tracks may trail a wave, and only when online discovery came up thin — the
+ * rest of the queue (and everything at the front) is fresh online music, so a wave surfaces new hits
+ * instead of replaying music the user already owns.
+ */
+const DISCOVERY_LOCAL_TAIL = 3
+
+/**
+ * Popularity band the pool is shuffled within. The online pool arrives relevance-ranked (most popular
+ * first); shuffling only *inside* short bands keeps the front hit-heavy while still varying the exact
+ * list on every open.
+ */
+const MIX_SHUFFLE_BAND = 6
+
+/**
+ * Re-order a popularity-ranked pool into a fresh wave. Tracks heard earlier this session are moved to
+ * the back (so a re-opened mix does not replay them first), and the rest is shuffled within its
+ * popularity bands — the pool's own relevance order, in chunks — so the most popular hits stay near
+ * the front while no two opens show the identical static list.
+ */
+function rotateMix(pool: Track[]): Track[] {
+  const recent = new Set(useHistory.getState().entries.map(trackKey))
+  const fresh: Track[] = []
+  const heard: Track[] = []
+  for (const track of pool) (recent.has(trackKey(track)) ? heard : fresh).push(track)
+  for (let i = 0; i < fresh.length; i += MIX_SHUFFLE_BAND) {
+    for (let j = Math.min(i + MIX_SHUFFLE_BAND, fresh.length) - 1; j > i; j--) {
+      const k = i + Math.floor(Math.random() * (j - i + 1))
+      ;[fresh[j], fresh[k]] = [fresh[k], fresh[j]]
+    }
+  }
+  return [...fresh, ...heard]
+}
+
+/**
+ * Build a discovery queue for a mood, genre, activity or language wave. A wide pool of fresh online
+ * results leads the queue — the search query is nudged toward the wave's language and the results are
+ * filtered to it, so an English wave never plays Russian or Uzbek hits — and the pool is rotated so
+ * each open differs while staying hit-heavy. The user's own library is only a small, keyword- and
+ * language-matched fallback for when online discovery comes up thin. Everything is deduplicated by
+ * normalized `title::artist`, and an "all"-language wave interleaves the online hits so no one
+ * language dominates the front.
  */
 async function collectMixedTracks(
   query: string,
   keywords: readonly string[],
   filter: LanguageFilter,
+  signal?: AbortSignal,
 ): Promise<Track[]> {
-  const online = (await searchOnline(withLanguageHint(query, filter))).filter((t) => matchesLanguage(t, filter))
+  const online = (
+    await searchOnline(withLanguageHint(query, filter), MIX_POOL_LIMIT, signal)
+  ).filter((t) => matchesLanguage(t, filter))
+  const fresh = rotateMix(filter === 'all' ? blendByLanguage(online) : online)
+
+  // Enough fresh hits already: serve online music rather than trailing the user's own library.
+  if (fresh.length >= MIX_MIN_ONLINE) return fresh
 
   const plays = useStats.getState().tracks
   const local = useLibrary
@@ -595,7 +651,7 @@ async function collectMixedTracks(
 
   const seen = new Set<string>()
   const merged: Track[] = []
-  for (const track of [...(filter === 'all' ? blendByLanguage(online) : online), ...local]) {
+  for (const track of [...fresh, ...local]) {
     const key = trackKey(track)
     if (seen.has(key)) continue
     seen.add(key)
@@ -614,26 +670,67 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
   const t = useT()
   const [category, setCategory] = useState<DiscoverCategory>('top')
   const [loadingId, setLoadingId] = useState<string | null>(null)
-  const [activeId, setActiveId] = useState<string | null>(null)
+  // The queue's origin and play state, so a card reflects what the player is *actually* doing. A
+  // card is "active" only when the queue it started is the one playing — matched by the canonical
+  // mix id, never by a localized title or the language-hinted query (two mixes can share a query).
+  const context = usePlayer((s) => s.context)
+  const status = usePlayer((s) => s.status)
+  const activeMixId = context?.type === 'search' ? context.mixId : undefined
+
+  // The lookup in flight for the wave currently being opened; a second tap aborts it and starts the
+  // new one instead of the old one resolving into a queue the user has moved past.
+  const waveController = useRef<AbortController | null>(null)
+  const prefetchTimer = useRef<number | undefined>(undefined)
+
+  // Warm a wave's online pool while the pointer / focus rests on it, so the tap is served from
+  // cache at 0 ms. Uses the same query *and* limit the click does, so the prefetch actually fills the
+  // entry the click reads. Debounced, so sliding across the row doesn't fire a search per card.
+  const prefetchWave = useCallback((wave: DiscoveryWave) => {
+    if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current)
+    prefetchTimer.current = window.setTimeout(() => {
+      prefetchTimer.current = undefined
+      void searchOnline(withLanguageHint(wave.query, wave.lang), MIX_POOL_LIMIT).catch(() => undefined)
+    }, 140)
+  }, [])
+
+  useEffect(
+    () => () => {
+      waveController.current?.abort()
+      if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current)
+    },
+    [],
+  )
 
   const onWaveClick = useCallback(
     async (wave: DiscoveryWave) => {
-      if (loadingId) return
+      // This very mix is the one playing: the button is a pause/resume toggle, so it must not rebuild
+      // the queue and restart from track 1.
+      const player = usePlayer.getState()
+      if (activeMixId === wave.id) {
+        player.togglePlay()
+        return
+      }
+      waveController.current?.abort()
+      const controller = new AbortController()
+      waveController.current = controller
       setLoadingId(wave.id)
-      setActiveId(wave.id)
       try {
-        const tracks = await collectMixedTracks(wave.query, wave.keywords, wave.lang)
+        const tracks = await collectMixedTracks(wave.query, wave.keywords, wave.lang, controller.signal)
+        if (controller.signal.aborted) return
         if (tracks.length === 0) {
-          setActiveId(null)
           onMessage(t('mood.noResults', { mood: t(wave.labelKey) }))
           return
         }
-        usePlayer.getState().playQueue(tracks, 0, { type: 'search', query: withLanguageHint(wave.query, wave.lang) })
+        player.playQueue(tracks, 0, {
+          type: 'search',
+          query: withLanguageHint(wave.query, wave.lang),
+          mixId: wave.id,
+        })
       } finally {
-        setLoadingId(null)
+        if (waveController.current === controller) setLoadingId(null)
       }
     },
-    [loadingId, t, onMessage],
+    [t, onMessage, activeMixId],
   )
 
   return (
@@ -668,13 +765,18 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
       <ul data-no-swipe className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
         {DISCOVER_WAVES[category].map((wave) => {
           const loading = loadingId === wave.id
-          const active = activeId === wave.id
+          // Active = this mix owns the current queue; playing = it is also actually playing (not
+          // paused), so the icon flips to Pause only while sound is coming out of it.
+          const active = activeMixId === wave.id
+          const playing = active && status === 'playing'
           const Icon = wave.Icon
           return (
             <li key={wave.id} className="w-72 shrink-0 sm:w-80">
               <button
                 type="button"
                 onClick={() => onWaveClick(wave)}
+                onPointerEnter={() => prefetchWave(wave)}
+                onFocus={() => prefetchWave(wave)}
                 disabled={loading}
                 aria-busy={loading}
                 className={`glass group relative block w-full overflow-hidden rounded-md border p-4 text-left transition-shadow duration-300 hover:shadow-[var(--shadow-float)] ${
@@ -710,7 +812,7 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
                       active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg'
                     }`}
                   >
-                    <PlayIcon size={16} />
+                    {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
                   </span>
                 </span>
               </button>
@@ -718,6 +820,165 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
           )
         })}
       </ul>
+    </section>
+  )
+}
+
+/* ------------------------------------- "30s Hits" preview mix ----------------------------------- */
+
+/** The stable queue id the "30s Hits" card matches, so it recognises its own queue (never by title). */
+const SHORT_HITS_MIX_ID = 'mix.short'
+
+/**
+ * The three preview pools the "30s Hits" mix draws from, in round-robin order: Uzbek, Russian, then
+ * global. Keeping them separate (rather than one blended query) is what lets the mix interleave by
+ * *language* rather than by whatever the detector happens to guess for a given title.
+ */
+const PREVIEW_POOLS = ['uzbek pop hits', 'russian pop hits', 'top world hits']
+
+/** How many previews each language pool contributes, so no one language crowds out the others. */
+const PREVIEW_PER_POOL = 12
+
+/** Total size of the "30s Hits" mix. */
+const PREVIEW_MIX_LIMIT = 30
+
+/** The generic artist placeholder — never treated as a real identity to dedupe on. */
+const UNKNOWN_ARTIST_KEY = 'unknown artist'
+
+/**
+ * Build the dedicated "30s Hits" mix. Three separate pools — Uzbek, Russian and global — are fetched
+ * from Deezer & iTunes (`searchPreviews`) and each rotated within its popularity bands (`rotateMix`),
+ * so every open differs while staying hit-heavy. The pools are then woven together in a strict
+ * round-robin (`uz → ru → global → uz → …`) under two hard diversity rules: a song appears at most
+ * once (deduped by `title::artist`), and **no artist appears twice anywhere in the mix**, so a single
+ * popular singer can never dominate or repeat back-to-back. Every row is `isShortPreview`, so the
+ * player streams its instant 30-second `previewUrl` and hops straight on to the next hit.
+ */
+async function collectPreviewTracks(signal?: AbortSignal): Promise<Track[]> {
+  const pools = (
+    await Promise.all(
+      PREVIEW_POOLS.map((query) => searchPreviews(query, PREVIEW_PER_POOL, signal).catch(() => [] as Track[])),
+    )
+  ).map((pool) => rotateMix(pool))
+
+  const seenSongs = new Set<string>()
+  const seenArtists = new Set<string>()
+  const mix: Track[] = []
+
+  // One pass = one track from each language in turn; repeat until the mix is full or every pool is dry.
+  let progressed = true
+  while (progressed && mix.length < PREVIEW_MIX_LIMIT) {
+    progressed = false
+    for (const pool of pools) {
+      if (mix.length >= PREVIEW_MIX_LIMIT) break
+      // Advance the pool past songs / artists already used, taking its next *new* track this round.
+      while (pool.length > 0) {
+        const candidate = pool.shift()
+        if (!candidate) break
+        const song = trackKey(candidate)
+        const artist = normalizeArtist(candidate.artist)
+        const realArtist = artist !== '' && artist !== UNKNOWN_ARTIST_KEY
+        if (seenSongs.has(song) || (realArtist && seenArtists.has(artist))) continue
+        seenSongs.add(song)
+        if (realArtist) seenArtists.add(artist)
+        mix.push(candidate)
+        progressed = true
+        break
+      }
+    }
+  }
+  return mix
+}
+
+/**
+ * The one-tap "30s Hits" card: it starts a rotated mix of instant 30-second previews from Deezer and
+ * iTunes, each marked `isShortPreview` so the player streams its `previewUrl` directly and hops from
+ * hit to hit. It is the *only* place previews are heard as-is — every other shelf (search, playlists,
+ * library, the Top / Mix cards) plays full-length songs (see `store/player.ts`).
+ */
+function ShortHitsCard({ onMessage }: { onMessage: (text: string) => void }) {
+  const t = useT()
+  const context = usePlayer((s) => s.context)
+  const status = usePlayer((s) => s.status)
+  const [loading, setLoading] = useState(false)
+  const controller = useRef<AbortController | null>(null)
+
+  // Its own mix owns the queue → the card is a pause/resume toggle; matched by the canonical mix id,
+  // never by a localized title.
+  const active = context?.type === 'search' && context.mixId === SHORT_HITS_MIX_ID
+  const playing = active && status === 'playing'
+
+  useEffect(() => () => controller.current?.abort(), [])
+
+  const onClick = useCallback(async () => {
+    const player = usePlayer.getState()
+    if (active) {
+      player.togglePlay()
+      return
+    }
+    // A second tap aborts the in-flight lookup instead of letting it resolve into a queue the user has
+    // already moved past.
+    controller.current?.abort()
+    const c = new AbortController()
+    controller.current = c
+    setLoading(true)
+    try {
+      const tracks = await collectPreviewTracks(c.signal)
+      if (c.signal.aborted) return
+      if (tracks.length === 0) {
+        onMessage(t('mood.noResults', { mood: t('home.shortHits') }))
+        return
+      }
+      player.playQueue(tracks, 0, { type: 'search', query: '30s hits', mixId: SHORT_HITS_MIX_ID })
+    } finally {
+      if (controller.current === c) setLoading(false)
+    }
+  }, [active, onMessage, t])
+
+  return (
+    <section aria-label={t('home.shortHits')}>
+      <button
+        type="button"
+        onClick={() => void onClick()}
+        disabled={loading}
+        aria-busy={loading}
+        className={`glass group relative block w-full overflow-hidden rounded-md border p-4 text-left transition-shadow duration-300 hover:shadow-[var(--shadow-float)] ${
+          active ? 'border-accent/60' : 'border-line'
+        }`}
+      >
+        {/* Deterministic hue wash, so the card reads as its own channel. */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-45 transition-opacity duration-300 group-hover:opacity-70"
+          style={{
+            backgroundImage: 'linear-gradient(135deg, hsl(278 72% 46% / 0.6), hsl(318 60% 18% / 0.12))',
+          }}
+        />
+        <span className="relative flex items-center gap-3">
+          <span
+            className="grid h-12 w-12 shrink-0 place-items-center rounded-md bg-black/25 text-fg backdrop-blur-md"
+            style={{ boxShadow: 'inset 0 0 0 1px hsl(278 80% 72% / 0.4)' }}
+          >
+            {loading ? (
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-fg/30 border-t-fg motion-reduce:animate-none" />
+            ) : (
+              <ZapIcon size={22} />
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-fg">{t('home.shortHits')}</span>
+            <span className="block truncate text-xs text-dim">{t('home.shortHitsHint')}</span>
+          </span>
+          <span
+            aria-hidden="true"
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform duration-150 group-hover:scale-105 ${
+              active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg'
+            }`}
+          >
+            {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+          </span>
+        </span>
+      </button>
     </section>
   )
 }
@@ -763,6 +1024,7 @@ export function HomeView() {
         <SmartWaveCard />
         <TopArtistsRow />
         <DiscoveriesSection onMessage={setMessage} />
+        <ShortHitsCard onMessage={setMessage} />
         <PlaylistRow />
         <VibeRow />
         <AlbumRow />

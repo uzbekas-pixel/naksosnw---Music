@@ -6,6 +6,7 @@ import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
+import { presentTrackIds } from '@/lib/playlists'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { useLikedTracks } from '@/store/likes'
 import { useLibrary, useSavedTracks } from '@/store/library'
@@ -38,6 +39,7 @@ export function AlbumsView() {
   const t = useT()
   const status = useLibrary((s) => s.status)
   const albums = useLibrary((s) => s.albums)
+  const tracksById = useLibrary((s) => s.tracksById)
   const playlists = useUserPlaylists((s) => s.playlists)
   const saved = useSavedTracks()
   const liked = useLikedTracks()
@@ -89,7 +91,7 @@ export function AlbumsView() {
                   <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">
                     {p.name}
                   </p>
-                  <p className="tnum font-mono text-xs text-dim">{tCount('count.track', p.trackIds.length)}</p>
+                  <p className="tnum font-mono text-xs text-dim">{tCount('count.track', presentTrackIds(p.trackIds, tracksById).length)}</p>
                 </Link>
               </li>
             ))}

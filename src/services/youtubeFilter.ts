@@ -13,7 +13,14 @@
  * both the Node middleware and the client.
  */
 
-import { cleanArtistName, cleanTrackTitle } from './trackMetadata.ts'
+import {
+  cleanArtistName,
+  cleanTrackTitle,
+  DUPLICATE_WINDOW_SECONDS,
+  hasDerivativeEdit,
+  normalizeArtist,
+  normalizeCoreTitle,
+} from './trackMetadata.ts'
 
 /** A single YouTube search hit, normalised across the yt-dlp / Invidious / Piped result shapes. */
 export interface YouTubeEntry {
@@ -239,22 +246,39 @@ interface ScoredEntry {
 }
 
 /**
- * Collapse near-duplicate uploads — the same cleaned title with a duration within ±5s, i.e. an
- * original and its re-uploads — keeping only the highest-scored row so a fan repost can't shadow
- * the original. A missing duration still counts as a duplicate.
+ * Collapse near-duplicate uploads — the same song (artists + core title match) with a duration within
+ * {@link DUPLICATE_WINDOW_SECONDS}, i.e. an original and its noisy re-uploads ("(Rəsmi Audio)",
+ * "(bass)", "(slowed)"…) — keeping only the highest-scored row so a fan repost can't shadow the
+ * original. Because the core key folds away derivative descriptors, a remix / cover / slowed edit
+ * merges into its original; when the query itself asked for such an edit, it is kept distinct.
+ * A missing duration still counts as a duplicate.
  */
-function dedupe(rows: ScoredEntry[]): ScoredEntry[] {
+function dedupe(rows: ScoredEntry[], query: string): ScoredEntry[] {
+  const keepDerivative = hasDerivativeEdit(query)
   const kept: ScoredEntry[] = []
+  const keys: string[] = []
   for (const row of rows) {
-    const title = cleanTitle(row.entry.title ?? '').toLowerCase()
+    const { title, artist } = parseTrackTitle(row.entry.title ?? '', row.entry.channel)
+    const core = normalizeCoreTitle(title, keepDerivative)
+    // A row with no recognisable title can't be identified, so it is never folded into another.
+    if (!core) {
+      keys.push(`\u0000${kept.length}`)
+      kept.push(row)
+      continue
+    }
+    const key = `${normalizeArtist(artist)}::${core}`
     const duration = row.entry.duration ?? 0
-    const existing = kept.findIndex((candidate) => {
-      if (cleanTitle(candidate.entry.title ?? '').toLowerCase() !== title) return false
+    const existing = kept.findIndex((candidate, index) => {
+      if (keys[index] !== key) return false
       const other = candidate.entry.duration ?? 0
-      return !other || !duration || Math.abs(other - duration) <= 5
+      return !other || !duration || Math.abs(other - duration) <= DUPLICATE_WINDOW_SECONDS
     })
-    if (existing === -1) kept.push(row)
-    else if (row.score > kept[existing].score) kept[existing] = row
+    if (existing === -1) {
+      keys.push(key)
+      kept.push(row)
+    } else if (row.score > kept[existing].score) {
+      kept[existing] = row
+    }
   }
   return kept
 }
@@ -269,7 +293,7 @@ export function rankEntries(entries: YouTubeEntry[], query: string, limit: numbe
     .map((entry, position) => ({ entry, score: relevance(entry, query, position) }))
     .filter(({ entry }) => isSong(entry) && isMusic(entry, query))
     .sort((a, b) => b.score - a.score)
-  return dedupe(scored)
+  return dedupe(scored, query)
     .slice(0, limit)
     .map(({ entry }) => entry)
 }

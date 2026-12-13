@@ -36,6 +36,18 @@ export function artistHref(name: string): string {
   return `/artists/${encodeURIComponent(name)}`
 }
 
+/**
+ * Cache-bust a shared artist portrait with its override's `updatedAt`, so a replaced image is
+ * re-fetched instead of being served from the browser cache (or the service-worker `artwork`
+ * cache, which keys by URL). Any query string is preserved and a URL that already carries a `v`
+ * parameter is left untouched; `undefined` passes straight through.
+ */
+export function withImageVersion(url: string | undefined, version: number | undefined): string | undefined {
+  if (!url || !version) return url
+  if (/[?&]v=/.test(url)) return url
+  return `${url}${url.includes('?') ? '&' : '?'}v=${version}`
+}
+
 /** Decode a `:name` route param; falls back to the raw value if it is not a valid escape. */
 export function decodeArtistParam(param: string): string {
   try {

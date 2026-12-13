@@ -1,4 +1,5 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
+import { prefetchTrack } from '@/audio/prefetch'
 import { LyricsIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { CheckIcon, PlusIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
@@ -9,6 +10,7 @@ import { maybeShowLyricHint } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useOnlineSearch } from '@/store/search'
+import { trackIdentityKey } from '@/services/trackMetadata'
 import type { Track } from '@/data/types'
 
 interface RowProps {
@@ -44,6 +46,10 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added,
         className={`group grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-2 py-2 transition-colors hover:bg-raised ${
           isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
         }`}
+        // Resting the pointer (or keyboard focus) on a row warms its stream, so a click starts from
+        // an already-open connection rather than a cold resolve.
+        onPointerEnter={() => prefetchTrack(track)}
+        onFocus={() => prefetchTrack(track)}
       >
         <button type="button" onClick={play} aria-label={label} title={label} className="relative h-10 w-10 shrink-0 rounded-sm">
           <Artwork track={track} className="h-10 w-10" />
@@ -124,9 +130,18 @@ export function OnlineResults() {
   const snippets = useOnlineSearch((s) => s.snippets)
   const query = useLibrary((s) => s.query)
   const tracksById = useLibrary((s) => s.tracksById)
+  // Canonical identities of everything already saved, so an online result that is the same song as a
+  // local track reads as "Saved" instead of offering to add a second copy of it.
+  const savedKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const track of Object.values(tracksById)) keys.add(trackIdentityKey(track.artist, track.title))
+    return keys
+  }, [tracksById])
 
   const trimmed = query.trim()
   if (!trimmed || status === 'idle') return null
+
+  const isSaved = (track: Track) => Boolean(tracksById[track.id]) || savedKeys.has(trackIdentityKey(track.artist, track.title))
 
   const loading = status === 'loading'
   // A lyric match carries the snippet that earned its place; everything else is a direct hit.
@@ -158,7 +173,7 @@ export function OnlineResults() {
               index={results.indexOf(track)}
               results={results}
               query={trimmed}
-              added={Boolean(tracksById[track.id])}
+              added={isSaved(track)}
             />
           ))}
         </ul>
@@ -180,7 +195,7 @@ export function OnlineResults() {
                 index={results.indexOf(track)}
                 results={results}
                 query={trimmed}
-                added={Boolean(tracksById[track.id])}
+                added={isSaved(track)}
                 snippet={snippets[track.id]}
               />
             ))}

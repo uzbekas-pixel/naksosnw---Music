@@ -8,6 +8,7 @@ import {
   deleteCachedLyrics,
   deleteSubmittedLyrics,
   fetchLyrics,
+  previewOffsetSeconds,
   readCachedLyrics,
   readSubmittedLyrics,
   refineWithEnvelope,
@@ -16,9 +17,9 @@ import {
 } from '@/services/lyrics'
 import type { LyricLine, Lyrics } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
-import { useAdmin } from '@/store/admin'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useLocalTracks } from '@/store/localTracks'
-import { isYouTubeFallbackActive, usePlayer } from '@/store/player'
+import { isYouTubeFallbackActive, livePlaybackTime, usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import type { Track } from '@/data/types'
 import { AddLyricsSheet } from './AddLyricsSheet'
@@ -130,6 +131,48 @@ function activeRowIndex(rows: LyricRow[], time: number): number {
   return idx
 }
 
+/** Neutral `useLiveSync` result: no active row and no intro countdown. */
+const NO_SYNC = { index: -1, intro: -1 }
+
+/**
+ * Karaoke follow clock. The `<audio>` element's own `timeupdate` fires only ~4×/sec, so reading the
+ * progress store makes the highlight visibly lag the sung words. This samples the *live* playhead on
+ * every animation frame instead — `effectiveTime = livePlaybackTime() + offset` — and commits only
+ * when the active row or the intro countdown actually changes, so the panel re-renders on line
+ * changes rather than every frame.
+ *
+ * `offset` shifts the playhead for a "30s Hits" clip, which opens on the hook rather than at 0:00, so
+ * the full song's timestamped lyrics line up with the segment that is singing; it is 0 for every
+ * full-length track, leaving their sync untouched. `rows` and `offset` are both track-scoped, so a
+ * track switch (a fresh mount) always starts the clock clean.
+ */
+function useLiveSync(rows: LyricRow[] | null, offset: number): { index: number; intro: number } {
+  const [sync, setSync] = useState(NO_SYNC)
+  useEffect(() => {
+    if (!rows || rows.length === 0) return
+    const firstTime = rows[0]?.time
+    let frame = 0
+    const tick = () => {
+      const time = livePlaybackTime() + offset
+      const index = activeRowIndex(rows, time)
+      // Intro stage: 0 = dots (still > lead seconds out), 3/2/1 = countdown, -1 = first line reached.
+      let intro = -1
+      if (firstTime !== undefined) {
+        const left = firstTime - time
+        if (left > 0) intro = left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
+      }
+      // Bail out of the re-render when nothing moved, so the 60 fps loop stays render-free.
+      setSync((prev) => (prev.index === index && prev.intro === intro ? prev : { index, intro }))
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [rows, offset])
+  // No timed rows to follow: derive the neutral result rather than storing it, so the effect never
+  // has to reset state (which would otherwise trigger a cascading render).
+  return rows && rows.length > 0 ? sync : NO_SYNC
+}
+
 /** Case/whitespace-insensitive key so cosmetic differences don't split a repeated line apart. */
 function lineKey(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ')
@@ -181,12 +224,33 @@ export function LyricsView({ track }: { track: Track }) {
   // True while a calibration pass is scanning the track: disables the button and shows progress.
   const [calibrating, setCalibrating] = useState(false)
 
-  // Admin moderation: the delete action is gated behind admin mode and a two-tap confirmation.
-  const isAdmin = useAdmin((s) => s.isAdmin)
+  // Admin moderation: the delete action is gated behind the host/account-guarded admin check.
+  const isAdmin = useIsAdmin()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   // Lyrics share card builder (1–4 quoted lines rendered to a PNG).
   const [showCard, setShowCard] = useState(false)
+
+  // The panel is meant to be remounted per track (see `key={current.id}` in NowPlayingModal), which
+  // resets everything for free. This keeps it correct even if one instance is ever reused across
+  // tracks: the instant the active track changes we drop the previous song's lyrics, highlight and
+  // drafts, so a stale line — or a preview offset carried over — can never bleed into the new song.
+  const [renderedId, setRenderedId] = useState(track.id)
+  if (renderedId !== track.id) {
+    setRenderedId(track.id)
+    const cached = readCachedLyrics(track.id)
+    const submitted = cached ? undefined : readSubmittedLyrics(track.title, track.artist)
+    setState(
+      cached
+        ? { lyrics: cached, status: 'ready' }
+        : submitted
+          ? { lyrics: submitted.lyrics, status: 'ready' }
+          : { lyrics: null, status: 'loading' },
+    )
+    setPhase('idle')
+    setDraft(null)
+    setDraftText('')
+  }
 
   useEffect(() => {
     // The cache (or a submitted set) already resolved this track — nothing to fetch.
@@ -228,8 +292,21 @@ export function LyricsView({ track }: { track: Track }) {
     [activeLyrics],
   )
 
-  // Re-render only when the active row changes, not on every 4 Hz tick.
-  const activeIndex = useProgress((s) => (rows ? activeRowIndex(rows, s.currentTime) : -1))
+  // A "30s Hits" clip opens on the hook, not at 0:00, so the full song's lyrics are matched to the
+  // sung segment by shifting the playhead: a line becomes active at `effectiveTime = currentTime +
+  // previewOffset` (see `previewOffsetSeconds`, which clamps the offset inside `[0, duration - 30]`).
+  // Guarded by `isShortPreview`, so it is 0 for every full-length track and never shifts their sync,
+  // and it is recomputed from the active track's own lyrics/duration — a track switch (a fresh mount)
+  // resets it outright, so no offset ever bleeds across songs.
+  const previewOffset = useMemo(
+    () =>
+      track.isShortPreview && activeLyrics ? previewOffsetSeconds(activeLyrics.synced, durationForTiming) : 0,
+    [track.isShortPreview, activeLyrics, durationForTiming],
+  )
+
+  // Active row + intro countdown, sampled from the live playhead every animation frame (see
+  // `useLiveSync`) so the highlight tracks the sung words instead of the media element's ~4 Hz tick.
+  const { index: activeIndex, intro: introStage } = useLiveSync(rows, previewOffset)
 
   // Lines offered to the lyrics share card: the visible (non-empty) rows, or the plain lines.
   const shareLines = useMemo(() => {
@@ -246,20 +323,12 @@ export function LyricsView({ track }: { track: Track }) {
     return n
   }, [rows, activeIndex])
 
-  // Intro stage, derived so it only re-renders when the value flips: 0 = dots (still >3s out),
-  // 3/2/1 = countdown, -1 = first line reached (overlay hidden).
-  const firstTime = rows?.[0]?.time
-  const introStage = useProgress((s) => {
-    if (firstTime === undefined) return -1
-    const left = firstTime - s.currentTime
-    if (left <= 0) return -1
-    return left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
-  })
-
   /** Seek to the next still-upcoming occurrence of a repeated row, else restart it from the top. */
   const seekRow = (row: LyricRow) => {
-    const now = useProgress.getState().currentTime
-    seek(row.times.find((time) => time > now + 0.05) ?? row.time)
+    // Row times are full-song time; a preview plays from `previewOffset`, so seek in clip time.
+    const now = livePlaybackTime() + previewOffset
+    const target = row.times.find((time) => time > now + 0.05) ?? row.time
+    seek(Math.max(0, target - previewOffset))
   }
 
   // Add-lyrics handlers: paste → live preview → share, then save under the normalised track key.
