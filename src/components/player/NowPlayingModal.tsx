@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { ChevronDownIcon, ListIcon, LyricsIcon } from '@/components/icons'
+import { useEffect, useRef, useState } from 'react'
+import { ChevronDownIcon, ListIcon, LyricsIcon, NextIcon, PrevIcon } from '@/components/icons'
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
@@ -16,7 +16,7 @@ import { MeshAura } from './MeshAura'
 import { PlayerCoverTools, PlayerToolRow } from './PlayerTools'
 import { ProgressBar } from './ProgressBar'
 import { SourceBanner } from './SourceBanner'
-import { TransportControls } from './TransportControls'
+import { PlayPauseButton, TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
 
 export function NowPlayingModal({
@@ -45,6 +45,15 @@ export function NowPlayingModal({
   // Lives in the UI store so the "L" shortcut and the sheet's own button share one source of truth.
   const lyricsOpen = useUi((s) => s.lyricsOpen)
   const toggleLyrics = useUi((s) => s.toggleLyrics)
+  // Mobile lyrics mode keeps only a slim bottom bar; extra tools unfold on demand. Reset the
+  // expanded state during render whenever the track or lyrics mode changes, so no effect fires.
+  const [lyricsControlsExpanded, setLyricsControlsExpanded] = useState(false)
+  const lyricsDockKey = `${current?.id ?? ''}:${lyricsOpen}`
+  const [prevLyricsDockKey, setPrevLyricsDockKey] = useState(lyricsDockKey)
+  if (prevLyricsDockKey !== lyricsDockKey) {
+    setPrevLyricsDockKey(lyricsDockKey)
+    setLyricsControlsExpanded(false)
+  }
 
   // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
   const canStartGesture = (target: EventTarget | null) =>
@@ -130,7 +139,12 @@ export function NowPlayingModal({
           </div>
         </div>
 
-        <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6">
+        <div
+          ref={scrollRef}
+          className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6 ${
+            lyricsOpen ? 'max-md:px-1' : ''
+          }`}
+        >
           {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
               middle of the sheet instead of stretching apart. The group scrolls when short. When
               lyrics are open on mobile it instead stretches to fill the sheet, so the lyrics panel
@@ -184,7 +198,11 @@ export function NowPlayingModal({
                     {lyricsOpen && (
                       <div className="absolute inset-0 md:hidden">
                         <div className="h-full w-full animate-fade overflow-hidden">
-                          <LyricsView key={current.id} track={current} />
+                          <LyricsView
+                            key={current.id}
+                            track={current}
+                            onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
+                          />
                         </div>
                       </div>
                     )}
@@ -201,7 +219,7 @@ export function NowPlayingModal({
                     </div>
                   </div>
 
-                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'max-md:shrink-0 md:flex-none' : 'flex-1'}`}>
+                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'max-md:hidden md:flex-none' : 'flex-1'}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
@@ -236,7 +254,13 @@ export function NowPlayingModal({
                 {/* Mobile only: the 2-row tool bar stays under the playback controls, with enough
                     padding to clear the home indicator. On desktop these tools move into the cover's
                     hover overlay, so the sheet no longer overflows a standard laptop screen. */}
-                <div className="mt-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden">
+                <div
+                  className={
+                    lyricsOpen
+                      ? 'hidden'
+                      : 'mt-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden'
+                  }
+                >
                   <PlayerToolRow
                     onOpenEq={onOpenEq}
                     onOpenQuality={onOpenQuality}
@@ -266,6 +290,94 @@ export function NowPlayingModal({
             </div>
           </div>
         </div>
+
+        {/* Mobile lyrics mode: a slim dock keeps title, seek, prev/play/next and exit within
+            reach while leaving the lyric scroller most of the screen. Extra tools unfold in a
+            smooth grid-row transition above the compact bar instead of stacking in the flow. */}
+        {lyricsOpen && (
+          <div className="backdrop-glass shrink-0 border-t border-line bg-base/90 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden">
+            <div
+              id="lyrics-mobile-extra-controls"
+              className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
+                lyricsControlsExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+              }`}
+            >
+              <div
+                className="min-h-0 overflow-hidden"
+                inert={!lyricsControlsExpanded}
+                aria-hidden={!lyricsControlsExpanded}
+              >
+                <div className="pt-1">
+                  <PlayerToolRow
+                    onOpenEq={onOpenEq}
+                    onOpenQuality={onOpenQuality}
+                    onOpenSleep={onOpenSleep}
+                    onOpenSpeed={onOpenSpeed}
+                    lyricsOpen={lyricsOpen}
+                    onToggleLyrics={toggleLyrics}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 px-3 pt-1.5">
+              <Artwork track={current} className="h-8 w-8 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-medium text-fg">{current.title}</p>
+                <p className="truncate text-[11px] text-dim">{current.artist}</p>
+              </div>
+              <LikeButton trackId={current.id} size="sm" />
+              <IconButton
+                size="sm"
+                label={t(
+                  lyricsControlsExpanded ? 'lyrics.controls.hide' : 'lyrics.controls.show',
+                )}
+                aria-expanded={lyricsControlsExpanded}
+                aria-controls="lyrics-mobile-extra-controls"
+                active={lyricsControlsExpanded}
+                onClick={() => setLyricsControlsExpanded((v) => !v)}
+              >
+                <ChevronDownIcon
+                  size={18}
+                  className={`transition-transform duration-200 motion-reduce:transition-none ${
+                    lyricsControlsExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </IconButton>
+              <IconButton
+                size="sm"
+                label={t('lyrics.exit')}
+                active
+                aria-pressed={lyricsOpen}
+                onClick={toggleLyrics}
+              >
+                <LyricsIcon size={18} />
+              </IconButton>
+            </div>
+
+            <div className="px-3 pt-1.5">
+              <ProgressBar compact showTimes={false} />
+            </div>
+
+            <div className="flex items-center justify-center gap-2 px-3 pb-0.5 pt-0.5">
+              <IconButton
+                size="md"
+                label={t('action.previous')}
+                onClick={() => usePlayer.getState().prev()}
+              >
+                <PrevIcon size={20} />
+              </IconButton>
+              <PlayPauseButton size="md" />
+              <IconButton
+                size="md"
+                label={t('action.next')}
+                onClick={() => usePlayer.getState().next()}
+              >
+                <NextIcon size={20} />
+              </IconButton>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

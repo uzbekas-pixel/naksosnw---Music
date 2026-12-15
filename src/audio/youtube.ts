@@ -23,8 +23,9 @@ interface YTPlayerLike {
   unMute(): void
   getCurrentTime(): number
   getDuration(): number
+  getPlaybackRate?(): number
   getPlayerState(): number
-  loadVideoById(videoId: string): void
+  loadVideoById(videoId: string, startSeconds?: number): void
   destroy(): void
 }
 
@@ -171,6 +172,16 @@ class YouTubeAudio {
     return this.player?.getDuration() ?? 0
   }
 
+  /** Current iframe playback speed; 1 when the player API is not ready or lacks the getter. */
+  get playbackRate(): number {
+    try {
+      const rate = this.player?.getPlaybackRate?.()
+      return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : 1
+    } catch {
+      return 1
+    }
+  }
+
   /** True unless the iframe reports the PLAYING state. */
   get paused(): boolean {
     return this.player?.getPlayerState() !== PLAYING
@@ -184,7 +195,7 @@ class YouTubeAudio {
    * Load `videoId` into the hidden player and (optionally) start it. Resolves once the player has
    * been asked to play — not necessarily once sound is audible (the browser may still be buffering).
    */
-  async play(videoId: string, autoplay = true): Promise<void> {
+  async play(videoId: string, autoplay = true, startAt = 0): Promise<void> {
     this.failed = false
     if (!(await this.ensurePlayer())) {
       this.failed = true
@@ -193,9 +204,13 @@ class YouTubeAudio {
     }
     this.videoId = videoId
     try {
-      this.player?.loadVideoById(videoId)
+      const resumeAt = Number.isFinite(startAt) && startAt > 0 ? startAt : undefined
+      this.player?.loadVideoById(videoId, resumeAt)
       if (autoplay) this.player?.playVideo()
       else this.player?.pauseVideo()
+      // Request the silent keep-alive element while the user gesture is still warm, so mobile
+      // browsers keep the page's audio session alive when the screen turns off.
+      if (autoplay) this.startKeepAlive()
     } catch {
       this.failed = true
       this.emit('error')
@@ -204,6 +219,7 @@ class YouTubeAudio {
 
   resume(): void {
     try {
+      this.startKeepAlive()
       this.player?.playVideo()
     } catch {
       /* the player may have been torn down */
@@ -220,7 +236,8 @@ class YouTubeAudio {
 
   seek(seconds: number): void {
     if (!this.player) return
-    this.player.seekTo(Math.max(0, seconds), true)
+    const max = this.duration > 0 ? this.duration : Number.MAX_SAFE_INTEGER
+    this.player.seekTo(Math.min(Math.max(0, seconds), max), true)
     this.emit('timeupdate')
   }
 
@@ -260,6 +277,7 @@ class YouTubeAudio {
         el.preload = 'auto'
         el.setAttribute('playsinline', '')
         el.setAttribute('webkit-playsinline', '')
+        el.setAttribute('aria-hidden', 'true')
         el.hidden = true
         el.src = silentWavDataUrl()
         document.body.appendChild(el)

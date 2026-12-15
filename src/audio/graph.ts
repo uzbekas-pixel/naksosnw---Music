@@ -67,6 +67,19 @@ function isDesktopClass(): boolean {
   return window.matchMedia('(hover: hover) and (pointer: fine)').matches && !isIOSLike()
 }
 
+/** Phones / touch-first devices, where Web Audio can be suspended when the screen locks. */
+function isMobileLike(): boolean {
+  if (isIOSLike()) return true
+  try {
+    return window.matchMedia('(pointer: coarse)').matches
+  } catch {
+    return false
+  }
+}
+
+/** Tracks whether the engine should currently be producing sound (used to re-arm the graph). */
+let wantPlaying = false
+
 const clampDb = (db: number) => Math.min(EQ_MAX_DB, Math.max(EQ_MIN_DB, db))
 
 /**
@@ -76,6 +89,10 @@ const clampDb = (db: number) => Math.min(EQ_MAX_DB, Math.max(EQ_MIN_DB, db))
  * `engine.load`), so they may pass through the graph too — everything else must be same-origin.
  */
 export function audioGraphAllowed(): boolean {
+  // On phones/tablets the OS can suspend an AudioContext when the screen goes off. Keeping the
+  // media element on the direct output path is the reliable way to keep local and online streams
+  // playing through lock-screen / background playback; desktop still gets EQ, reverb and analyser.
+  if (isMobileLike()) return false
   return useLibrary.getState().tracks.every((track) => {
     if (track.online) return true
     try {
@@ -181,12 +198,24 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
 
       context.onstatechange = () => {
         for (const listener of stateListeners) listener(context.state)
+        // A background/lock-screen interruption can suspend the context. If playback is still
+        // meant to be running, ask the browser to resume it instead of letting the song fall silent.
+        if (context.state !== 'running' && wantPlaying && !engine.paused && !engine.ended) {
+          void context.resume().catch(() => undefined)
+        }
       }
 
       const wake = () => {
         if (context.state !== 'running') void context.resume().catch(() => undefined)
       }
-      engine.on('play', wake)
+      engine.on('play', () => {
+        wantPlaying = true
+        wake()
+      })
+      engine.on('playing', wake)
+      engine.on('pause', () => { wantPlaying = false })
+      engine.on('ended', () => { wantPlaying = false })
+      engine.on('error', () => { wantPlaying = false })
       document.addEventListener('visibilitychange', wake)
       return true
     } catch {

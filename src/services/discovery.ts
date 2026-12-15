@@ -143,6 +143,33 @@ export async function backendAvailable(): Promise<boolean> {
 }
 
 /**
+ * Recently resolved stream URLs. Prefetch fills this while the previous track is still playing, so
+ * an auto-advance in the background (where fresh network lookups can be throttled or slow) swaps
+ * to the already-resolved URL immediately instead of repeating the whole provider race. Entries are
+ * short-lived because public Invidious / Piped URLs can expire; an excluded URL is never reused.
+ */
+const STREAM_CACHE_TTL_MS = 8 * 60 * 1000
+const streamCache = new Map<string, { url: string; at: number }>()
+
+function cachedStream(videoId: string, exclude: ReadonlySet<string>): string | null {
+  const hit = streamCache.get(videoId)
+  if (!hit) return null
+  if (Date.now() - hit.at > STREAM_CACHE_TTL_MS) {
+    streamCache.delete(videoId)
+    return null
+  }
+  return exclude.has(hit.url) ? null : hit.url
+}
+
+function rememberStream(videoId: string, url: string): void {
+  streamCache.set(videoId, { url, at: Date.now() })
+  if (streamCache.size > 80) {
+    const oldest = [...streamCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, streamCache.size - 80)
+    for (const [key] of oldest) streamCache.delete(key)
+  }
+}
+
+/**
  * A directly playable audio URL for a YouTube video: the backend proxy when it is available
  * (same-origin, never expires — the Vite middleware locally or the Vercel function in production),
  * otherwise a public Invidious / Piped stream. Resolved right before playback so a track saved in a
@@ -157,9 +184,14 @@ export async function resolveStreamSrc(
   exclude: ReadonlySet<string> = new Set(),
   signal?: AbortSignal,
 ): Promise<string | null> {
+  const cached = cachedStream(videoId, exclude)
+  if (cached) return cached
   if (await backendAvailable()) {
     const url = backendStreamUrl(videoId)
-    if (!exclude.has(url)) return url
+    if (!exclude.has(url)) {
+      rememberStream(videoId, url)
+      return url
+    }
   }
   // The Invidious and Piped families race side by side: whichever returns a usable, not-yet-tried
   // URL first wins, instead of paying Invidious's full timeout before Piped is even asked.
@@ -167,7 +199,9 @@ export async function resolveStreamSrc(
     invidiousResolve(videoId, exclude, signal),
     pipedResolve(videoId, exclude, signal),
   ])
-  return invidious?.url ?? piped?.url ?? null
+  const url = invidious?.url ?? piped?.url ?? null
+  if (url) rememberStream(videoId, url)
+  return url
 }
 
 /** A resolved full-length stream: its playable URL, and the YouTube video id when one backs it. */
@@ -188,17 +222,38 @@ export interface FullLengthStream {
  * URL (`resolveStreamSrc`); an Audius hit is played from its own stable stream endpoint. Returns null
  * when no full-length source exists, so the caller can fall back to the instant preview.
  */
+const FULL_LENGTH_CACHE_TTL_MS = 8 * 60 * 1000
+const FULL_LENGTH_MISS_TTL_MS = 2 * 60 * 1000
+const fullLengthCache = new Map<string, { value: FullLengthStream | null; at: number }>()
+
 export async function resolveFullLength(track: Track, signal?: AbortSignal): Promise<FullLengthStream | null> {
+  const cached = fullLengthCache.get(track.id)
+  if (cached) {
+    const maxAge = cached.value ? FULL_LENGTH_CACHE_TTL_MS : FULL_LENGTH_MISS_TTL_MS
+    if (Date.now() - cached.at <= maxAge) return cached.value
+    fullLengthCache.delete(track.id)
+  }
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
   const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal)
   const match = results.find((row) => !isPreviewTrack(row) && sameSong(row, { artist, title }))
-  if (!match) return null
+  if (!match) {
+    fullLengthCache.set(track.id, { value: null, at: Date.now() })
+    return null
+  }
   const videoId = youtubeIdOf(match.id)
+  let result: FullLengthStream | null = null
   if (videoId) {
     const url = await resolveStreamSrc(videoId, undefined, signal)
-    return url ? { url, videoId } : null
+    result = url ? { url, videoId } : null
+  } else {
+    result = match.src ? { url: match.src } : null
   }
-  return match.src ? { url: match.src } : null
+  fullLengthCache.set(track.id, { value: result, at: Date.now() })
+  if (fullLengthCache.size > 80) {
+    const oldest = [...fullLengthCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, fullLengthCache.size - 80)
+    for (const [key] of oldest) fullLengthCache.delete(key)
+  }
+  return result
 }
 
 /** What a resolved import produced: a label to report back and the tracks to add. */

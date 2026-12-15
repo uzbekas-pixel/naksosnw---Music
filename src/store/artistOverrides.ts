@@ -4,11 +4,13 @@ import { persist } from 'zustand/middleware'
 /** Kept from the old admin store so overrides already saved on a device survive the upgrade. */
 const STORAGE_KEY = 'monolith:admin'
 
-/** Custom photo / biography / display name for one artist, keyed by `artistKey(name)`. */
+/** Custom photo / display name for one artist, keyed by `artistKey(name)`; legacy `bio` is kept for compatibility. */
 export interface ArtistOverride {
   imageUrl?: string
   bio?: string
   displayName?: string
+  /** Edits are stamped so the image URL can be cache-busted (`?v=`). */
+  updatedAt?: number
 }
 
 type Overrides = Record<string, ArtistOverride>
@@ -53,7 +55,8 @@ export const useArtistOverrides = create<ArtistOverridesState>()(
 
       setCloudOverride: (key, override) =>
         set((s) => {
-          const cloud = withEntry(s.cloud, key, override)
+          const stamped = override && !isEmpty(override) ? { ...override, updatedAt: override.updatedAt ?? Date.now() } : null
+          const cloud = withEntry(s.cloud, key, stamped)
           // A published edit supersedes any device-only edit of the same artist.
           const local = withEntry(s.local, key, null)
           return { cloud, local, artistOverrides: merge(cloud, local) }
@@ -61,7 +64,8 @@ export const useArtistOverrides = create<ArtistOverridesState>()(
 
       setLocalOverride: (key, override) =>
         set((s) => {
-          const local = withEntry(s.local, key, override)
+          const stamped = override && !isEmpty(override) ? { ...override, updatedAt: override.updatedAt ?? Date.now() } : null
+          const local = withEntry(s.local, key, stamped)
           return { local, artistOverrides: merge(s.cloud, local) }
         }),
     }),

@@ -5,7 +5,14 @@ import { initCrossfade } from '@/audio/crossfade'
 import { initPrefetch } from '@/audio/prefetch'
 import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
-import { registerActions, setMetadata, setPlaybackState, updatePositionState } from '@/audio/mediaSession'
+import {
+  clearPositionState,
+  registerActions,
+  setMetadata,
+  setPlaybackState,
+  updatePosition,
+  updatePositionState,
+} from '@/audio/mediaSession'
 import { t } from '@/lib/i18n'
 import { isGeneratedCover } from '@/services/defaultCovers'
 import { useHistory } from '@/store/history'
@@ -62,6 +69,38 @@ export function initAudio() {
 
   // 3. Engine events -> progress store (high-frequency, isolated).
   const progress = useProgress.getState()
+
+  // Keep the OS lock-screen scrubber tracking whichever source is live (element or hidden iframe).
+  const syncPosition = () => {
+    if (youtubeAudio.activeVideoId !== null) {
+      updatePosition(youtubeAudio.currentTime, youtubeAudio.duration, youtubeAudio.playbackRate)
+    } else {
+      updatePositionState(engine.el)
+    }
+  }
+
+  // Online stream stall watchdog: give a buffering source a few seconds to recover by itself, then
+  // reload/reselect its URL at the live position using the existing player source.
+  const STALL_RECOVERY_MS = 8000
+  let recoverTimer = 0
+  const clearRecovery = () => {
+    if (!recoverTimer) return
+    window.clearTimeout(recoverTimer)
+    recoverTimer = 0
+  }
+  const scheduleRecovery = () => {
+    if (recoverTimer) return
+    const state = usePlayer.getState()
+    if (!state.current || state.status !== 'playing') return
+    // Only streamed sources need network recovery; a local file stalling is not fixed by reloading.
+    if (!state.current.online && youtubeAudio.activeVideoId === null) return
+    recoverTimer = window.setTimeout(() => {
+      recoverTimer = 0
+      const latest = usePlayer.getState()
+      if (latest.current && latest.status === 'playing') latest.recoverStream()
+    }, STALL_RECOVERY_MS)
+  }
+
   engine.on('timeupdate', () => progress.setTime(engine.currentTime))
   engine.on('seeked', () => progress.setTime(engine.currentTime))
   engine.on('loadedmetadata', () => progress.setDuration(engine.duration))
@@ -76,7 +115,10 @@ export function initAudio() {
   youtubeAudio.on('buffering', youtubeHandlers.buffering)
   youtubeAudio.on('ended', youtubeHandlers.ended)
   youtubeAudio.on('error', youtubeHandlers.error)
-  youtubeAudio.on('timeupdate', () => progress.setTime(youtubeAudio.currentTime))
+  youtubeAudio.on('timeupdate', () => {
+    progress.setTime(youtubeAudio.currentTime)
+    if (youtubeAudio.activeVideoId !== null) syncPosition()
+  })
   youtubeAudio.on('duration', () => progress.setDuration(youtubeAudio.duration))
 
   // 4. Media Session: lock-screen buttons call the SAME store actions as the UI. The ±10s skip
@@ -102,31 +144,69 @@ export function initAudio() {
   usePlayer.subscribe((state, prev) => {
     const trackChanged = state.current !== prev.current
     const contextChanged = state.current !== null && state.context !== prev.context
+    if (trackChanged) clearRecovery()
     if (trackChanged || contextChanged) {
+      if (trackChanged) clearPositionState()
       setMetadata(state.current, state.current ? metadataFor(state.current, state.context) : undefined)
     }
     if (state.status !== prev.status) setPlaybackState(state.status)
   })
 
-  const positionEvents = ['loadedmetadata', 'durationchange', 'play', 'pause', 'seeked', 'ratechange'] as const
-  for (const e of positionEvents) engine.on(e, () => updatePositionState(engine.el))
+  const positionEvents = [
+    'loadedmetadata',
+    'durationchange',
+    'play',
+    'playing',
+    'pause',
+    'waiting',
+    'canplay',
+    'seeked',
+    'ratechange',
+    'ended',
+  ] as const
+  for (const e of positionEvents) engine.on(e, syncPosition)
+  // The hidden iframe updates its position on its own tick / seek events; mirror those to the OS.
+  for (const e of ['playing', 'paused', 'buffering', 'ended', 'duration'] as const) {
+    youtubeAudio.on(e, syncPosition)
+  }
+  // Stall recovery: if an online source stays buffering/waiting too long (common when the screen
+  // turns off and the network is throttled), reload it near the current position instead of
+  // leaving silent loading forever. Reuse the same engine/iframe instance — never a second audio.
+  engine.on('waiting', scheduleRecovery)
+  engine.on('stalled', scheduleRecovery)
+  engine.on('playing', clearRecovery)
+  engine.on('canplay', clearRecovery)
+  engine.on('pause', clearRecovery)
+  engine.on('ended', clearRecovery)
+  engine.on('error', clearRecovery)
+  youtubeAudio.on('buffering', scheduleRecovery)
+  youtubeAudio.on('playing', clearRecovery)
+  youtubeAudio.on('paused', clearRecovery)
+  youtubeAudio.on('ended', clearRecovery)
+  youtubeAudio.on('error', clearRecovery)
 
   // 7. Returning from background: timers may have been throttled, so re-sync from the active source.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
+    const player = usePlayer.getState()
     // The hidden IFrame is the source: the engine's fields are stale, so read from the iframe and
-    // let its own events own the play/pause status.
+    // keep both the UI store and the lock-screen scrubber in sync with its real play state.
     if (youtubeAudio.activeVideoId !== null) {
       progress.setTime(youtubeAudio.currentTime)
       progress.setDuration(youtubeAudio.duration)
+      if (player.current && !youtubeAudio.hasFailed) {
+        usePlayer.setState({ status: youtubeAudio.paused ? 'paused' : 'playing' })
+      }
+      syncPosition()
       return
     }
     progress.setTime(engine.currentTime)
     progress.setDuration(engine.duration)
     progress.setBuffered(engine.bufferedEnd)
-    if (usePlayer.getState().current && !engine.isSwitching && !engine.ended) {
+    if (player.current && !engine.isSwitching && !engine.ended) {
       usePlayer.setState({ status: engine.paused ? 'paused' : 'playing' })
     }
+    syncPosition()
   })
 
   // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.

@@ -52,7 +52,7 @@ function trim(map: Map<string, Entry>, limit: number): void {
  * Bound the persisted tier the same way: evict the oldest `PREFIX`-namespaced keys until at most
  * {@link MAX_ENTRIES} remain. Wrapped defensively, so a disabled / private-mode storage is a no-op.
  */
-function sweepStorage(): void {
+function sweepStorage(limit = MAX_ENTRIES): void {
   try {
     const entries: { key: string; at: number }[] = []
     for (let i = 0; i < sessionStorage.length; i++) {
@@ -66,9 +66,9 @@ function sweepStorage(): void {
       }
       entries.push({ key, at })
     }
-    if (entries.length <= MAX_ENTRIES) return
+    if (entries.length <= limit) return
     entries.sort((a, b) => a.at - b.at)
-    for (const { key } of entries.slice(0, entries.length - MAX_ENTRIES)) sessionStorage.removeItem(key)
+    for (const { key } of entries.slice(0, entries.length - limit)) sessionStorage.removeItem(key)
   } catch {
     /* disabled storage: tier 1 still serves this session */
   }
@@ -107,6 +107,14 @@ export function put<T>(key: string, value: T): void {
     sessionStorage.setItem(PREFIX + key, JSON.stringify(entry))
     sweepStorage()
   } catch {
-    /* quota / private mode: tier 1 still serves this session */
+    // Quota full: evict the oldest half of the persisted tier and retry once, so a full session store
+    // still accepts fresh entries instead of silently failing every write.
+    try {
+      sweepStorage(Math.floor(MAX_ENTRIES / 2))
+      sessionStorage.setItem(PREFIX + key, JSON.stringify(entry))
+      sweepStorage()
+    } catch {
+      /* private mode / still full: tier 1 still serves this session */
+    }
   }
 }

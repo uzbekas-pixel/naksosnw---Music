@@ -10,6 +10,8 @@ export interface TrackOverride {
   artist?: string
   /** Data URL of the custom cover, or `null` to explicitly fall back to the built-in cover. */
   cover?: string | null
+  /** Last edit time, used for "recently modified" ordering in the Admin Panel. */
+  updatedAt?: number
 }
 
 const STORAGE_KEY = 'monolith:track-meta'
@@ -76,6 +78,7 @@ export function setOverride(
     else delete next.artist
   }
   if (patch.cover !== undefined) next.cover = patch.cover
+  next.updatedAt = Date.now()
 
   if (next.title === undefined && next.artist === undefined && next.cover === undefined) delete cache[id]
   else cache[id] = next
@@ -86,8 +89,9 @@ export function setOverride(
 
 /** Replace (or clear with `null`) this device's whole override of a track. */
 export function replaceOverride(id: string, override: TrackOverride | null): void {
-  if (override && (override.title || override.artist || 'cover' in override)) cache[id] = override
-  else delete cache[id]
+  if (override && (override.title || override.artist || 'cover' in override)) {
+    cache[id] = { ...override, updatedAt: override.updatedAt ?? Date.now() }
+  } else delete cache[id]
   write(STORAGE_KEY, cache)
   notify()
 }
@@ -106,8 +110,9 @@ export function setGlobalTrackOverrides(store: Store): void {
 
 /** Set or clear (`null`) the shared override of one track after the admin published it. */
 export function setGlobalTrackOverride(id: string, override: TrackOverride | null): void {
-  if (override && (override.title || override.artist || override.cover)) globalCache[id] = override
-  else delete globalCache[id]
+  if (override && (override.title || override.artist || override.cover)) {
+    globalCache[id] = { ...override, updatedAt: override.updatedAt ?? Date.now() }
+  } else delete globalCache[id]
   write(GLOBAL_KEY, globalCache)
   notify()
 }

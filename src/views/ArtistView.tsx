@@ -2,14 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
-import { ArrowUpRightIcon, BackIcon } from '@/components/icons-extra'
+import { BackIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
 import { useArtistAvatar } from '@/hooks/useArtistAvatar'
-import { useArtistBio } from '@/hooks/useArtistBio'
-import type { ArtistBio } from '@/services/artistBio'
-import { artistKey, decodeArtistParam, parseArtists } from '@/lib/artists'
+import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
@@ -42,10 +40,11 @@ function HeroFallback() {
  * No track artwork or placeholder stands in — an unverified image would misrepresent the artist.
  */
 function HeroArt({ name }: { name: string }) {
-  // A manual override wins over the Wikipedia / Deezer photo lookup.
-  const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)]?.imageUrl)
+  // A manual override wins over the Wikipedia / Deezer photo lookup. The stored `updatedAt` is
+  // appended as `?v=` so a replaced portrait is re-fetched instead of served from the image cache.
+  const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)])
   const apiPhoto = useArtistAvatar(name)
-  const photo = override || apiPhoto
+  const photo = withImageVersion(override?.imageUrl, override?.updatedAt) || apiPhoto
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -66,13 +65,10 @@ function HeroArt({ name }: { name: string }) {
 /** Stable empty list, so the merge memo keeps a stable dependency while a lookup is in flight. */
 const NO_TRACKS: Track[] = []
 
-/** Whether an online result is credited to the opened artist: an exact parsed name, or a superset. */
+/** Whether an online result is credited to the opened artist by an exact parsed name match. */
 function creditsArtist(track: Track, key: string): boolean {
   if (!key) return false
-  return parseArtists(track.artist).some((name) => {
-    const k = artistKey(name)
-    return k === key || k.includes(key)
-  })
+  return parseArtists(track.artist).some((name) => artistKey(name) === key)
 }
 
 /**
@@ -190,63 +186,35 @@ function formatLength(seconds: number): string {
 }
 
 /**
- * "About the artist": a fetched Wikipedia summary when one exists, otherwise a clean stats panel —
- * track count, total length and the saved-vs-online breakdown — so the section is never empty.
+ * Clean artist stats panel: track count, total length and the library-vs-online breakdown.
+ * The panel always shows these numbers (no bio description block).
  */
-function ArtistAbout({ name, tracks }: { name: string; tracks: Track[] }) {
+function ArtistStats({ tracks }: { tracks: Track[] }) {
   const t = useT()
-  // A manual biography wins over the Wikipedia summary.
-  const overrideBio = useArtistOverrides((s) => s.artistOverrides[artistKey(name)]?.bio)
-  const { bio: wikiBio, loading } = useArtistBio(name)
-  // A custom override is wrapped in the ArtistBio shape (no URL → no “read more” link).
-  const bio: ArtistBio | null = overrideBio ? { text: overrideBio, url: '' } : wikiBio
   const durations = useDurations((s) => s.bySrc)
 
   const stats = useMemo(() => {
     let total = 0
-    let saved = 0
+    let library = 0
     let online = 0
     for (const track of tracks) {
       total += durations[track.src] ?? track.duration ?? 0
-      if (track.local) saved += 1
-      else if (track.online) online += 1
+      if (track.online) online += 1
+      else library += 1
     }
-    return { count: tracks.length, total, saved, online }
+    return { count: tracks.length, total, library, online }
   }, [tracks, durations])
 
   return (
-    <section className="mt-10">
-      <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-dim">{t('artist.about')}</h2>
+    <section className="mt-10" aria-label={t('artist.stats.title')}>
+      <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-dim">{t('artist.stats.title')}</h2>
       <div className="hairline rounded-md bg-raised/40 p-5">
-        {loading ? (
-          <div aria-hidden="true" className="space-y-2.5">
-            <span className="block h-3 w-full animate-pulse rounded-full bg-raised-2" />
-            <span className="block h-3 w-[92%] animate-pulse rounded-full bg-raised-2" />
-            <span className="block h-3 w-[70%] animate-pulse rounded-full bg-raised-2" />
-          </div>
-        ) : bio ? (
-          <>
-            <p className="text-sm leading-relaxed text-fg/90">{bio.text}</p>
-            {bio.url && (
-              <a
-                href={bio.url}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-3 inline-flex items-center gap-1.5 text-xs text-accent transition-opacity hover:opacity-80"
-              >
-                {t('artist.about.readMore')}
-                <ArrowUpRightIcon size={14} />
-              </a>
-            )}
-          </>
-        ) : (
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">
-            <Stat label={t('artist.stats.tracks')} value={String(stats.count)} />
-            <Stat label={t('artist.stats.length')} value={stats.total > 0 ? formatLength(stats.total) : '–'} />
-            <Stat label={t('artist.stats.library')} value={String(stats.saved)} />
-            <Stat label={t('search.online')} value={String(stats.online)} />
-          </dl>
-        )}
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+          <Stat label={t('artist.stats.tracks')} value={String(stats.count)} />
+          <Stat label={t('artist.stats.length')} value={stats.total > 0 ? formatLength(stats.total) : '–'} />
+          <Stat label={t('artist.stats.library')} value={String(stats.library)} />
+          <Stat label={t('artist.stats.online')} value={String(stats.online)} />
+        </dl>
       </div>
     </section>
   )
@@ -442,7 +410,7 @@ export function ArtistView() {
         </ul>
       </div>
 
-      <ArtistAbout name={artistName} tracks={artistTracks} />
+      <ArtistStats tracks={artistTracks} />
     </section>
   )
 }

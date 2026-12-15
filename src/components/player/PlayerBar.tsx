@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { ListIcon } from '@/components/icons'
+import { ListIcon, LyricsIcon } from '@/components/icons'
 import { EqualizerPanel } from '@/components/settings/EqualizerPanel'
 import { SpeedPanel } from '@/components/settings/SpeedPanel'
 import { IconButton } from '@/components/ui/IconButton'
@@ -27,13 +27,21 @@ function TrackText({ track }: { track: Track }) {
   )
 }
 
+/**
+ * The persistent Smart Bar. It keeps playback controls, progress, favorite, quick seek, queue and
+ * lyrics/error recovery within reach on every screen size, while staying one compact glass row.
+ */
 export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
+  const status = usePlayer((s) => s.status)
+  const loading = usePlayer((s) => s.loading)
+  const error = usePlayer((s) => s.error)
   const open = useUi((s) => s.nowPlayingOpen)
   const openNowPlaying = useUi((s) => s.openNowPlaying)
   // Listening history lives in the ui store so the profile modal can open it too.
   const queueOpen = useUi((s) => s.queueOpen)
+  const lyricsOpen = useUi((s) => s.lyricsOpen)
   const [eqOpen, setEqOpen] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
@@ -47,6 +55,11 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
     setSleepOpen(false)
   }, [])
 
+  const openLyrics = useCallback(() => {
+    useUi.getState().openNowPlaying()
+    useUi.getState().openLyrics()
+  }, [])
+
   // Mobile: swipe the mini-bar to change tracks without expanding the full player.
   const swipe = useSwipe({
     onSwipe: (direction) => {
@@ -58,17 +71,37 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
 
   if (!current) return null
 
+  const isError = status === 'error'
+
   return (
     <>
       <div
         role="region"
         aria-label={t('player.region')}
+        aria-busy={loading || undefined}
         aria-hidden={hidden || undefined}
         inert={hidden}
         className={`backdrop-glass bg-raised pb-safe fixed inset-x-0 bottom-0 z-30 overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           hidden ? 'pointer-events-none translate-y-full' : 'translate-y-0'
         }`}
       >
+        {/* Error / retry state: keeps a stalled or dead stream actionable instead of just skipping. */}
+        {isError && (
+          <div
+            role="alert"
+            className="flex items-center justify-center gap-2 border-b border-line bg-red-500/10 px-3 py-1.5 text-xs text-fg"
+          >
+            <span className="min-w-0 truncate">{t(error ?? 'player.error.generic')}</span>
+            <button
+              type="button"
+              onClick={() => usePlayer.getState().play()}
+              className="shrink-0 rounded-sm border border-accent/50 bg-accent/15 px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+            >
+              {t('player.retry')}
+            </button>
+          </div>
+        )}
+
         {/* Mobile: mini-bar. Tap to expand, swipe left/right to skip. */}
         <div
           className="relative touch-pan-y md:hidden"
@@ -94,16 +127,14 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
           </div>
         </div>
 
-        {/* Desktop: info | scrubber + transport | volume + queue. Slim, padding-driven row so it
-            reads like a modern Spotify/Apple-Music bar: 40px artwork, compact scrubber above the
-            controls, and matched compact icon sizes on both flanks. */}
+        {/* Desktop: info | scrubber + transport + quick seek | volume + lyrics + queue. */}
         <div className="hidden grid-cols-[1fr_auto_1fr] items-center gap-6 px-6 py-1.5 md:grid">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={openNowPlaying}
               aria-label={t('player.openNowPlaying')}
-              className="flex min-w-0 items-center gap-2.5 text-left"
+              className="flex min-w-0 items-center gap-2.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
             >
               <Artwork track={current} className="h-10 w-10 shrink-0" />
               <TrackText track={current} />
@@ -114,16 +145,30 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
             <div className="w-[300px] lg:w-[420px]">
               <ProgressBar compact />
             </div>
-            <TransportControls size="sm" />
+            <TransportControls size="sm" showSeek />
           </div>
           <div className="flex items-center justify-end gap-2">
             <SleepTimerBadge />
             <VolumeControl />
+            <IconButton
+              size="sm"
+              label={t('lyrics.toggle')}
+              active={lyricsOpen}
+              aria-pressed={lyricsOpen}
+              onClick={openLyrics}
+            >
+              <LyricsIcon size={18} />
+            </IconButton>
             <IconButton size="sm" label={t('queue.open')} onClick={() => useUi.getState().openQueue()}>
               <ListIcon size={18} />
             </IconButton>
           </div>
         </div>
+
+        {/* Screen-reader live status for buffering changes without visual noise. */}
+        <span className="sr-only" role="status" aria-live="polite">
+          {loading ? t('player.buffering') : ''}
+        </span>
       </div>
 
       <NowPlayingModal

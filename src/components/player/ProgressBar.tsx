@@ -45,12 +45,25 @@ export function ProgressBar({ showTimes = true, compact = false }: { showTimes?:
   )
 }
 
-/** Non-interactive 2px line for the mobile mini-bar. */
+/** Non-interactive 2px line for compact surfaces (kept as a lightweight progress fallback). */
 export function ProgressLine() {
-  const pct = useProgress((s) => (s.duration > 0 ? (s.currentTime / s.duration) * 100 : 0))
+  const t = useT()
+  const currentTime = useProgress((s) => s.currentTime)
+  const duration = useProgress((s) => s.duration)
+  const bufferedEnd = useProgress((s) => s.bufferedEnd)
+  const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
+  const buffered = duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0
   return (
-    <div className="absolute inset-x-0 top-0 h-[2px] bg-line">
-      <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+    <div
+      role="progressbar"
+      aria-label={t('progress.of', { current: formatTime(currentTime), total: formatTime(duration) })}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(pct)}
+      className="absolute inset-x-0 top-0 h-[3px] bg-line"
+    >
+      <div className="absolute inset-y-0 left-0 bg-fg/15" style={{ width: `${buffered}%` }} />
+      <div className="relative h-full bg-accent" style={{ width: `${pct}%` }} />
     </div>
   )
 }

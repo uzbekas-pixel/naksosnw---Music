@@ -1,13 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { TrashIcon } from '@/components/icons'
 import { QuoteIcon } from '@/components/icons-extra'
 import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
 import {
+  buildWordSweepWindows,
   deleteCachedLyrics,
   deleteSubmittedLyrics,
+  estimateLineVocalDuration,
   fetchLyrics,
+  normalizeLyricsTiming,
   previewOffsetSeconds,
   readCachedLyrics,
   readSubmittedLyrics,
@@ -15,11 +18,17 @@ import {
   submitLyrics,
   writeCachedLyrics,
 } from '@/services/lyrics'
-import type { LyricLine, Lyrics } from '@/services/lyrics'
+import type { LyricLine, LyricWord, Lyrics } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
-import { useAdminAccess } from '@/lib/adminAccess'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useLocalTracks } from '@/store/localTracks'
-import { isYouTubeFallbackActive, livePlaybackTime, usePlayer } from '@/store/player'
+import {
+  isYouTubeFallbackActive,
+  livePlaybackPaused,
+  livePlaybackRate,
+  livePlaybackTime,
+  usePlayer,
+} from '@/store/player'
 import { useProgress } from '@/store/progress'
 import type { Track } from '@/data/types'
 import { AddLyricsSheet } from './AddLyricsSheet'
@@ -45,7 +54,16 @@ interface LyricRow {
   time: number
   /** Every occurrence in this run, ascending (length > 1 means the line repeats). */
   times: number[]
+  /** Optional word timings for each occurrence, aligned with `times`. */
+  wordLines: (LyricWord[] | undefined)[]
   text: string
+}
+
+/** A sweepable rendering token: a word plus its trailing spacing. */
+interface SweepToken {
+  text: string
+  time?: number
+  end?: number
 }
 
 /** How long the auto-scroll stays paused after the user scrolls the lyrics by hand. */
@@ -114,6 +132,9 @@ function IntroIndicator({ stage }: { stage: number }) {
   )
 }
 
+/** Small activation tolerance so a line never jumps noticeably ahead of the vocal. */
+const SYNC_EARLY_TOLERANCE = 0.02
+
 /** Index of the last row whose timestamp has been reached (-1 before the first row). */
 function activeRowIndex(rows: LyricRow[], time: number): number {
   let lo = 0
@@ -121,7 +142,7 @@ function activeRowIndex(rows: LyricRow[], time: number): number {
   let idx = -1
   while (lo <= hi) {
     const mid = (lo + hi) >> 1
-    if (rows[mid].time <= time + 0.05) {
+    if (rows[mid].time <= time + SYNC_EARLY_TOLERANCE) {
       idx = mid
       lo = mid + 1
     } else {
@@ -131,30 +152,66 @@ function activeRowIndex(rows: LyricRow[], time: number): number {
   return idx
 }
 
+/** Index of the current occurrence in a repeated row's `times` (defaults to the first). */
+function activeOccurrenceIndex(times: number[], time: number): number {
+  let idx = 0
+  for (let i = 0; i < times.length; i++) {
+    if (times[i] <= time + SYNC_EARLY_TOLERANCE) idx = i
+    else break
+  }
+  return idx
+}
+
 /** Neutral `useLiveSync` result: no active row and no intro countdown. */
-const NO_SYNC = { index: -1, intro: -1 }
+const NO_SYNC = { index: -1, intro: -1, occurrence: -1 }
 
 /**
  * Karaoke follow clock. The `<audio>` element's own `timeupdate` fires only ~4×/sec, so reading the
  * progress store makes the highlight visibly lag the sung words. This samples the *live* playhead on
- * every animation frame instead — `effectiveTime = livePlaybackTime() + offset` — and commits only
- * when the active row or the intro countdown actually changes, so the panel re-renders on line
- * changes rather than every frame.
+ * every animation frame instead — `effectiveTime = livePlaybackTime() + offset` — and commits React
+ * state only when the active row, repeat occurrence, or intro countdown changes, so the panel
+ * re-renders on line changes rather than every frame. The same live time is passed to `onFrame` so
+ * word progress can update CSS variables directly, without per-frame React renders.
  *
  * `offset` shifts the playhead for a "30s Hits" clip, which opens on the hook rather than at 0:00, so
  * the full song's timestamped lyrics line up with the segment that is singing; it is 0 for every
  * full-length track, leaving their sync untouched. `rows` and `offset` are both track-scoped, so a
  * track switch (a fresh mount) always starts the clock clean.
  */
-function useLiveSync(rows: LyricRow[] | null, offset: number): { index: number; intro: number } {
-  const [sync, setSync] = useState(NO_SYNC)
+function useLiveSync(
+  rows: LyricRow[] | null,
+  offset: number,
+  onFrame?: (time: number, index: number, occurrence: number, rate: number) => void,
+): { index: number; intro: number; occurrence: number } {
+  // The stored highlight is tagged with the exact rows/offset it was computed for. During render a
+  // mismatch (a new track or preview offset) derives NO_SYNC immediately, so the previous song's
+  // active line can never bleed through for even one frame before the first rAF tick.
+  const [clock, setClock] = useState<{
+    rows: LyricRow[] | null
+    offset: number
+    sync: { index: number; intro: number; occurrence: number }
+  }>(() => ({ rows: null, offset: 0, sync: NO_SYNC }))
+  const onFrameRef = useRef(onFrame)
+  useEffect(() => {
+    onFrameRef.current = onFrame
+  }, [onFrame])
   useEffect(() => {
     if (!rows || rows.length === 0) return
     const firstTime = rows[0]?.time
     let frame = 0
-    const tick = () => {
-      const time = livePlaybackTime() + offset
+    let lastTime = Number.NaN
+    let lastIndex = -2
+    let lastOccurrence = -2
+    const sample = () => {
+      const rawRate = livePlaybackRate()
+      const paused = livePlaybackPaused() || rawRate <= 0
+      // Media time advances at the element's playbackRate, so progress speed follows speed changes
+      // automatically. When paused it stays still: skip redundant frame writes, but still apply
+      // once after a seek while paused so the sweep lands on the new position cleanly.
+      const rate = paused ? 0 : rawRate
+      const time = Math.max(0, livePlaybackTime() + offset)
       const index = activeRowIndex(rows, time)
+      const occurrence = index >= 0 ? activeOccurrenceIndex(rows[index].times, time) : -1
       // Intro stage: 0 = dots (still > lead seconds out), 3/2/1 = countdown, -1 = first line reached.
       let intro = -1
       if (firstTime !== undefined) {
@@ -162,15 +219,78 @@ function useLiveSync(rows: LyricRow[] | null, offset: number): { index: number; 
         if (left > 0) intro = left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
       }
       // Bail out of the re-render when nothing moved, so the 60 fps loop stays render-free.
-      setSync((prev) => (prev.index === index && prev.intro === intro ? prev : { index, intro }))
+      setClock((prev) =>
+        prev.rows === rows &&
+        prev.offset === offset &&
+        prev.sync.index === index &&
+        prev.sync.intro === intro &&
+        prev.sync.occurrence === occurrence
+          ? prev
+          : { rows, offset, sync: { index, intro, occurrence } },
+      )
+      const unchangedWhilePaused =
+        paused && time === lastTime && index === lastIndex && occurrence === lastOccurrence
+      if (!unchangedWhilePaused) onFrameRef.current?.(time, index, occurrence, rate)
+      lastTime = time
+      lastIndex = index
+      lastOccurrence = occurrence
+    }
+    const tick = () => {
+      sample()
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(frame)
+    // Seek updates the progress store immediately; sample once so word progress resets without
+    // waiting for the next animation frame.
+    const unsubscribe = useProgress.subscribe(() => sample())
+    return () => {
+      cancelAnimationFrame(frame)
+      unsubscribe()
+    }
   }, [rows, offset])
-  // No timed rows to follow: derive the neutral result rather than storing it, so the effect never
-  // has to reset state (which would otherwise trigger a cascading render).
-  return rows && rows.length > 0 ? sync : NO_SYNC
+  if (!rows || rows.length === 0) return NO_SYNC
+  return clock.rows === rows && clock.offset === offset ? clock.sync : NO_SYNC
+}
+
+/** Split a plain line into word tokens that keep their trailing spacing for exact layout. */
+function splitTokens(text: string): SweepToken[] {
+  return (text.match(/\S+\s*/g) ?? []).map((part) => ({ text: part }))
+}
+
+/** Word tokens for one occurrence: enhanced-LRC timings when present, else whole-line words. */
+function tokensForRow(row: LyricRow, occurrence: number): SweepToken[] {
+  const timed = row.wordLines[occurrence]
+  if (timed && timed.length > 0) return timed
+  return splitTokens(row.text)
+}
+
+/** Start/end times for one row occurrence: next repeat, next row, or an estimated duration. */
+function lineBounds(rows: LyricRow[], index: number, occurrence: number): { start: number; end: number } {
+  const row = rows[index]
+  const start = row.times[occurrence] ?? row.time
+  const nextSame = row.times[occurrence + 1]
+  const nextRow = rows[index + 1]?.time
+  const next = nextSame ?? nextRow
+  if (next !== undefined && next > start) return { start, end: next }
+  const estimate = Math.max(1.2, Math.min(10, estimateLineVocalDuration(tokensForRow(row, occurrence))))
+  return { start, end: start + estimate }
+}
+
+const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
+
+/**
+ * Per-word 0..1 progress at `time` from the vocal-aware schedule in `services/lyrics`:
+ * real word timestamps keep their own start/end windows; line-level rows use syllable/length
+ * weight plus subtle punctuation pauses. Upcoming words stay at 0 and finished words at 1.
+ */
+function wordProgress(tokens: SweepToken[], lineStart: number, lineEnd: number, time: number): number[] {
+  if (tokens.length === 0) return []
+  const windows = buildWordSweepWindows(tokens, lineStart, lineEnd)
+  return windows.map(({ start, end }) => {
+    if (time <= start) return 0
+    if (time >= end) return 1
+    return clamp01((time - start) / Math.max(0.04, end - start))
+  })
 }
 
 /** Case/whitespace-insensitive key so cosmetic differences don't split a repeated line apart. */
@@ -191,9 +311,10 @@ function buildRows(lines: LyricLine[]): LyricRow[] {
     const key = lineKey(line.text)
     if (prev && key && key === lineKey(prev.text)) {
       prev.times.push(line.time)
+      prev.wordLines.push(line.words)
       continue
     }
-    rows.push({ time: line.time, times: [line.time], text: line.text })
+    rows.push({ time: line.time, times: [line.time], wordLines: [line.words], text: line.text })
   }
   return rows
 }
@@ -203,9 +324,27 @@ function buildRows(lines: LyricLine[]): LyricRow[] {
  * playing position, keeps the active line centred, and seeks on tap. Mount it with
  * `key={track.id}` so cached lyrics are applied synchronously on the first render.
  */
-export function LyricsView({ track }: { track: Track }) {
+export function LyricsView({
+  track,
+  onSurfaceTap,
+}: {
+  track: Track
+  /** Fired when the user taps empty lyric space (not a lyric row or action button). */
+  onSurfaceTap?: () => void
+}) {
   const t = useT()
   const seek = usePlayer((s) => s.seek)
+
+  // Tap-to-toggle for the compact mobile controls: ignore taps that land on a lyric row,
+  // share/delete pill, or any interactive control so existing actions never change.
+  const handleSurfaceClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onSurfaceTap) return
+    const target = event.target
+    if (target instanceof Element && target.closest('button, a, input, textarea, [role="slider"]')) {
+      return
+    }
+    onSurfaceTap()
+  }
 
   const [state, setState] = useState<State>(() => {
     const cached = readCachedLyrics(track.id)
@@ -225,7 +364,7 @@ export function LyricsView({ track }: { track: Track }) {
   const [calibrating, setCalibrating] = useState(false)
 
   // Admin moderation: only where the Admin Panel itself is reachable, plus a two-tap confirmation.
-  const isAdmin = useAdminAccess().allowed
+  const isAdmin = useIsAdmin()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   // Lyrics share card builder (1–4 quoted lines rendered to a PNG).
@@ -261,6 +400,7 @@ export function LyricsView({ track }: { track: Track }) {
       trackName: track.title,
       artistName: track.artist,
       duration: track.duration ?? 0,
+      isShortPreview: track.isShortPreview,
     })
       .then((result) => {
         if (cancelled) return
@@ -277,7 +417,7 @@ export function LyricsView({ track }: { track: Track }) {
     return () => {
       cancelled = true
     }
-  }, [track.id, track.title, track.artist, track.duration, reloadKey])
+  }, [track.id, track.title, track.artist, track.duration, track.isShortPreview, reloadKey])
 
   const { lyrics, status } = state
   // Prefer the track's own duration; fall back to the live progress duration until it is known.
@@ -286,10 +426,19 @@ export function LyricsView({ track }: { track: Track }) {
 
   // While previewing/submitting, the panel renders the generated draft; otherwise the fetched lyrics.
   const activeLyrics = phase === 'preview' || phase === 'thanks' ? draft : lyrics
+  // Normalise provider timing for the real track duration: reject mismatched versions, clamp drift
+  // and keep word timestamps inside their lines. Cached lyrics pass through the same guard.
+  const playbackLyrics = useMemo(
+    () =>
+      activeLyrics
+        ? normalizeLyricsTiming(activeLyrics, durationForTiming, { isShortPreview: track.isShortPreview })
+        : activeLyrics,
+    [activeLyrics, durationForTiming, track.isShortPreview],
+  )
   // Rows collapse back-to-back repeats; stable per track (the panel is remounted via `key`).
   const rows = useMemo<LyricRow[] | null>(
-    () => (activeLyrics && activeLyrics.synced.length > 0 ? buildRows(activeLyrics.synced) : null),
-    [activeLyrics],
+    () => (playbackLyrics && playbackLyrics.synced.length > 0 ? buildRows(playbackLyrics.synced) : null),
+    [playbackLyrics],
   )
 
   // A "30s Hits" clip opens on the hook, not at 0:00, so the full song's lyrics are matched to the
@@ -300,19 +449,55 @@ export function LyricsView({ track }: { track: Track }) {
   // resets it outright, so no offset ever bleeds across songs.
   const previewOffset = useMemo(
     () =>
-      track.isShortPreview && activeLyrics ? previewOffsetSeconds(activeLyrics.synced, durationForTiming) : 0,
-    [track.isShortPreview, activeLyrics, durationForTiming],
+      track.isShortPreview && playbackLyrics ? previewOffsetSeconds(playbackLyrics.synced, durationForTiming) : 0,
+    [track.isShortPreview, playbackLyrics, durationForTiming],
+  )
+
+  const wordRefs = useRef<(HTMLSpanElement | null)[]>([])
+  const renderedKeyRef = useRef('')
+  const applyWordSweep = useCallback(
+    (time: number, index: number, occurrence: number) => {
+      if (!rows || index < 0 || occurrence < 0) return
+      if (renderedKeyRef.current !== `${index}:${occurrence}`) return
+      const row = rows[index]
+      if (!row || !row.text) return
+      const tokens = tokensForRow(row, occurrence)
+      const bounds = lineBounds(rows, index, occurrence)
+      const progress = wordProgress(tokens, bounds.start, bounds.end, time)
+      for (let i = 0; i < progress.length; i++) {
+        const el = wordRefs.current[i]
+        if (!el) continue
+        const value = progress[i]
+        const state = value <= 0 ? 'idle' : value >= 1 ? 'done' : 'active'
+        if (el.dataset.sweep !== state) el.dataset.sweep = state
+        el.style.setProperty('--p', `${(value * 100).toFixed(2)}%`)
+      }
+    },
+    [rows],
   )
 
   // Active row + intro countdown, sampled from the live playhead every animation frame (see
   // `useLiveSync`) so the highlight tracks the sung words instead of the media element's ~4 Hz tick.
-  const { index: activeIndex, intro: introStage } = useLiveSync(rows, previewOffset)
+  const { index: activeIndex, intro: introStage, occurrence: activeOccurrence } = useLiveSync(
+    rows,
+    previewOffset,
+    applyWordSweep,
+  )
+  const activeKey = activeIndex >= 0 && activeOccurrence >= 0 ? `${activeIndex}:${activeOccurrence}` : ''
+
+  // Apply the current sweep as soon as a new active line / repeat occurrence is committed, before
+  // paint, so a track switch, repeat, or seek never shows an old highlight.
+  useLayoutEffect(() => {
+    renderedKeyRef.current = activeKey
+    if (!activeKey || !rows) return
+    applyWordSweep(livePlaybackTime() + previewOffset, activeIndex, activeOccurrence)
+  }, [activeKey, rows, previewOffset, activeIndex, activeOccurrence, applyWordSweep])
 
   // Lines offered to the lyrics share card: the visible (non-empty) rows, or the plain lines.
   const shareLines = useMemo(() => {
     if (rows) return rows.map((row) => row.text.trim()).filter(Boolean)
-    return activeLyrics ? activeLyrics.plain.map((line) => line.trim()).filter(Boolean) : []
-  }, [rows, activeLyrics])
+    return playbackLyrics ? playbackLyrics.plain.map((line) => line.trim()).filter(Boolean) : []
+  }, [rows, playbackLyrics])
   // Index of the active line inside `shareLines` (empty rows are skipped), or -1 when unknown.
   const activeLineIndex = useMemo(() => {
     if (!rows || activeIndex < 0) return -1
@@ -499,10 +684,11 @@ export function LyricsView({ track }: { track: Track }) {
     body = (
       <div
         ref={containerRef}
+        onClick={handleSurfaceClick}
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
         <div
-          className="flex flex-col gap-4 px-3 text-center"
+          className="flex flex-col gap-4 px-1 text-center sm:px-3"
           // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
           // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
           // the first child, in the flow above line 1, so the dots/countdown own their own slot and
@@ -513,6 +699,8 @@ export function LyricsView({ track }: { track: Track }) {
           {rows.map((row, i) => {
             const active = i === activeIndex
             const repeats = row.times.length
+            const occurrence = active && activeOccurrence >= 0 ? activeOccurrence : 0
+            const tokens = active && row.text ? tokensForRow(row, occurrence) : []
             return (
               <button
                 key={`${row.time}-${i}`}
@@ -523,15 +711,32 @@ export function LyricsView({ track }: { track: Track }) {
                 onClick={() => seekRow(row)}
                 className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
                   active
-                    ? 'lyric-glow scale-105 text-xl font-bold text-accent sm:text-2xl lg:text-3xl'
+                    ? 'scale-105 text-xl font-bold sm:text-2xl lg:text-3xl'
                     : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
                 }`}
               >
                 {row.text ? (
                   // A repeated line is drawn once; the `×N` badge keeps the repeat explicit while
                   // the highlight spans every occurrence (see `buildRows`).
-                  <span className="inline-flex items-baseline">
-                    {row.text}
+                  <span className="inline-flex flex-wrap items-baseline justify-center">
+                    {active ? (
+                      tokens.map((token, k) => (
+                        <span key={`${activeIndex}-${activeOccurrence}-${k}`} className="relative inline-block whitespace-pre-wrap">
+                          <span className="lyric-glow text-fg/40">{token.text}</span>
+                          <span
+                            ref={(el) => {
+                              wordRefs.current[k] = el
+                            }}
+                            aria-hidden="true"
+                            className="lyric-word-fill pointer-events-none absolute inset-0 whitespace-pre-wrap"
+                          >
+                            {token.text}
+                          </span>
+                        </span>
+                      ))
+                    ) : (
+                      <span>{row.text}</span>
+                    )}
                     {repeats > 1 && (
                       <span
                         className={`ml-2 text-xs font-semibold tnum ${active ? 'text-accent/80' : 'text-dim/60'}`}
@@ -556,12 +761,15 @@ export function LyricsView({ track }: { track: Track }) {
         </div>
       </div>
     )
-  } else if (activeLyrics) {
+  } else if (playbackLyrics) {
     // Plain (untimed) lyrics: a clean, non-interactive scroll with the same edge fade.
     body = (
-      <div className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}>
-        <div className="flex flex-col gap-4 px-3 py-6 text-center">
-          {activeLyrics.plain.map((line, i) => (
+      <div
+        onClick={handleSurfaceClick}
+        className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
+      >
+        <div className="flex flex-col gap-4 px-1 pb-20 pt-10 text-center sm:px-3">
+          {playbackLyrics.plain.map((line, i) => (
             <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
               {line}
             </p>

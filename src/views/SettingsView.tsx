@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { ChevronRightIcon, CloseIcon } from '@/components/icons'
@@ -23,7 +23,7 @@ import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { imageFileToDataUrl, isUsableBackdropUrl, videoFileToDataUrl, type BackdropFileError } from '@/services/backdropFiles'
-import { sendFeedback } from '@/services/feedback'
+import { FeedbackChat } from '@/components/settings/FeedbackChat'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, FONTS, THEMES, useSettings, type BackdropKind, type ThemeKey } from '@/store/settings'
 import { useUi } from '@/store/ui'
@@ -228,60 +228,6 @@ function FaqItem({ q, a }: { q: string; a: string }) {
       </button>
       {open && <p className="animate-fade px-4 pb-4 text-sm leading-relaxed text-dim">{a}</p>}
     </div>
-  )
-}
-
-/**
- * Feedback / bug-report form: a textarea plus a "Yuborish" button that posts through
- * `sendFeedback`. It reports the outcome via `onDone` so the surrounding screen shows the shared
- * toast — the thank-you note on success, a graceful error otherwise.
- */
-function FeedbackForm({ onDone }: { onDone: (message: string) => void }) {
-  const t = useT()
-  const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
-  const trimmed = text.trim()
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!trimmed || sending) return
-    setSending(true)
-    const ok = await sendFeedback({ message: trimmed })
-    setSending(false)
-    if (ok) {
-      setText('')
-      onDone(t('help.feedback.thanks'))
-    } else {
-      onDone(t('help.feedback.error'))
-    }
-  }
-
-  return (
-    <form onSubmit={onSubmit} className="space-y-3.5 p-4">
-      <p className="text-xs leading-relaxed text-dim">{t('help.feedback.hint')}</p>
-      <textarea
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        rows={4}
-        maxLength={2000}
-        placeholder={t('help.feedback.placeholder')}
-        aria-label={t('help.feedback.placeholder')}
-        className="w-full resize-y rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none"
-      />
-      <div className="flex items-center justify-between gap-3">
-        <span className="tnum text-[11px] text-dim">{text.length}/2000</span>
-        <button
-          type="submit"
-          disabled={!trimmed || sending}
-          className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40"
-        >
-          {sending && (
-            <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent/40 border-t-on-accent motion-reduce:animate-none" />
-          )}
-          {sending ? t('help.feedback.sending') : t('help.feedback.submit')}
-        </button>
-      </div>
-    </form>
   )
 }
 
@@ -683,7 +629,7 @@ export function SettingsView() {
       <div>
         <GroupHeader title={t('settings.feedback')} />
         <Card>
-          <FeedbackForm onDone={setToast} />
+          <FeedbackChat />
         </Card>
       </div>
 

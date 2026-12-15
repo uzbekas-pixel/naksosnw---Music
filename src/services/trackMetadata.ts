@@ -135,10 +135,11 @@ export function cleanTrackTitle(raw: string): string {
  * A trailing "feat." / "ft." / "featuring" credit — collapsed to the primary artist. Any bracketed
  * credit is already gone, so only a bare, unbracketed one is matched here.
  *
- * A bare "&" is deliberately NOT split: it joins real duo / group names ("ARTIK & ASTI",
- * "Miyagi & Andy Panda", "Simon & Garfunkel"), which must survive on the displayed artist and in the
- * identity key. Only the fallback lyrics lookup narrows a "&" credit down to the lead artist
- * (see `primaryArtist` in `services/lyrics.ts`).
+ * A bare "&" is deliberately NOT split here: the displayed artist credit keeps its full text.
+ * Aggregation uses `parseArtists` in `lib/artists.ts`, which splits ordinary collaborations while
+ * preserving known duo / group names ("ARTIK & ASTI", "Miyagi & Andy Panda", "Simon & Garfunkel").
+ * The fallback lyrics lookup narrows a generic "&" credit to its first artist (see `primaryArtist`
+ * in `services/lyrics.ts`).
  */
 const ARTIST_CREDIT = /\s*(?:\bfeat(?:uring)?\b\.?|\bft\b\.?)\s*[\s\S]*$/i
 
@@ -205,6 +206,14 @@ function fold(value: string): string {
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** Known duo/group acts written with `&` — kept whole by artist aggregation and query fallbacks. */
+const KNOWN_AMPERSAND_GROUPS = new Set(['simon garfunkel', 'artik asti', 'miyagi andy panda'])
+
+/** True when a credit names a known ampersand duo/group rather than two collaborating artists. */
+export function isKnownAmpersandGroupName(name: string): boolean {
+  return KNOWN_AMPERSAND_GROUPS.has(fold(cleanArtistName(name)))
 }
 
 /** The performing artist reduced to a canonical, punctuation- and case-insensitive key. */

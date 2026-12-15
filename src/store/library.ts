@@ -4,7 +4,7 @@ import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
 import { DEMO_TRACKS } from '@/data/demoTracks'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
-const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL ?? '/library.json'
+const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL || '/library.json'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 

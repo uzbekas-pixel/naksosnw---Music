@@ -1,6 +1,6 @@
 export type EngineEvent =
   | 'play' | 'playing' | 'pause' | 'ended' | 'timeupdate' | 'loadstart'
-  | 'loadedmetadata' | 'durationchange' | 'progress' | 'waiting'
+  | 'loadedmetadata' | 'durationchange' | 'progress' | 'waiting' | 'stalled'
   | 'canplay' | 'seeked' | 'ratechange' | 'error'
 
 export type PlayResult = 'started' | 'aborted' | 'blocked'
@@ -30,6 +30,8 @@ class AudioEngine {
    * created `blob:` source is otherwise referenced only by the element's own attribute.
    */
   private currentSrc: string | null = null
+  /** When set, a reload resumes at this many seconds once the new source has metadata. */
+  private pendingSeek = 0
 
   constructor() {
     const el = document.createElement('audio')
@@ -43,6 +45,17 @@ class AudioEngine {
     document.body.appendChild(el)
     // After load(), stale 'pause' events may fire before 'loadstart'; see isSwitching.
     el.addEventListener('loadstart', () => { this.switching = false })
+    // Recover from a dropped/stalled online stream by reloading near the last position instead of
+    // restarting the track from 0:00. The seek is applied once the new source reports metadata.
+    el.addEventListener('loadedmetadata', () => {
+      if (this.pendingSeek <= 0) return
+      const target = this.pendingSeek
+      this.pendingSeek = 0
+      try {
+        const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : target
+        el.currentTime = Math.min(Math.max(target, 0), max)
+      } catch { /* metadata may still be settling; ignore */ }
+    })
     this.el = el
   }
 
@@ -55,8 +68,9 @@ class AudioEngine {
    * Web Audio graph when they are loaded that way, so online tracks pass `true`; every same-origin
    * source stays in the default (opaque) mode.
    */
-  load(src: string, cors = false) {
+  load(src: string, cors = false, startAt = 0) {
     this.switching = true
+    this.pendingSeek = Number.isFinite(startAt) && startAt > 0 ? startAt : 0
     // Upgrade an insecure plain-HTTP source before it reaches the element (see `secureSrc`).
     const next = secureSrc(src)
     if (this.currentSrc !== next) {
@@ -134,6 +148,11 @@ class AudioEngine {
 
   get currentTime() { return this.el.currentTime }
   get duration() { return Number.isFinite(this.el.duration) ? this.el.duration : 0 }
+  /** Effective speed of the audio element (falls back to the stored rate before load). */
+  get playbackRate() {
+    const value = this.el.playbackRate
+    return Number.isFinite(value) && value > 0 ? value : this.rate
+  }
   get paused() { return this.el.paused }
   get ended() { return this.el.ended }
   get isSwitching() { return this.switching }

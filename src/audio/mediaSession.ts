@@ -172,16 +172,31 @@ export function setPlaybackState(status: 'idle' | 'playing' | 'paused' | 'error'
   ms.playbackState = status === 'playing' ? 'playing' : status === 'idle' ? 'none' : 'paused'
 }
 
-/** Call on metadata load / play / pause / seek, NOT on every timeupdate. */
-export function updatePositionState(el: HTMLAudioElement) {
+/** Clear the lock-screen scrubber when the active track is unloaded or switched. */
+export function clearPositionState() {
   if (!ms || !('setPositionState' in ms)) return
-  const d = el.duration
-  if (!Number.isFinite(d) || d <= 0) return
   try {
-    ms.setPositionState({
-      duration: d,
-      playbackRate: el.playbackRate || 1,
-      position: Math.min(el.currentTime, d),
-    })
+    // Calling without an object clears the OS position state (duration / position / rate).
+    ms.setPositionState()
+  } catch { /* unsupported or invalid state; ignore */ }
+}
+
+/**
+ * Push the active source's position to the OS lock screen / notification shade. Works for both the
+ * audio element and the hidden YouTube iframe, so the scrubber stays accurate regardless of which
+ * source is playing (including while the app is in the background).
+ */
+export function updatePosition(position: number, duration: number, playbackRate = 1) {
+  if (!ms || !('setPositionState' in ms)) return
+  if (!Number.isFinite(duration) || duration <= 0) return
+  const safePosition = Number.isFinite(position) ? Math.min(Math.max(position, 0), duration) : 0
+  const safeRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1
+  try {
+    ms.setPositionState({ duration, playbackRate: safeRate, position: safePosition })
   } catch { /* invalid state; ignore */ }
+}
+
+/** Convenience wrapper for the primary `<audio>` element. */
+export function updatePositionState(el: HTMLAudioElement) {
+  updatePosition(el.currentTime, el.duration, el.playbackRate || 1)
 }

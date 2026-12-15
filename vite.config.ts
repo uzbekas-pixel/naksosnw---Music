@@ -5,6 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'node:path'
 import { musicApi } from './server/musicApi.ts'
 import { feedbackApi } from './server/feedbackApi.ts'
+import { telegramWebhookApi } from './server/telegramWebhookApi.ts'
 
 
 export default defineConfig(({ mode }) => {
@@ -16,9 +17,26 @@ export default defineConfig(({ mode }) => {
 
   return {
     resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
+    build: {
+      // Split the large framework / cloud SDKs into stable vendor chunks so the app entry stays
+      // below the 500 kB warning threshold and repeat visits reuse cached chunks.
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('@supabase')) return 'supabase'
+            if (id.includes('react-router')) return 'router'
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('/scheduler/')) return 'react'
+            if (id.includes('zustand')) return 'zustand'
+            return 'vendor'
+          },
+        },
+      },
+    },
     plugins: [
       musicApi(),
       feedbackApi(),
+      telegramWebhookApi(),
       react(),
       tailwindcss(),
       VitePWA({

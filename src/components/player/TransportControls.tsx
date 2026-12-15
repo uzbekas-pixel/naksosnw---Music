@@ -1,7 +1,17 @@
-import { NextIcon, PauseIcon, PlayIcon, PrevIcon, RepeatIcon, RepeatOneIcon, ShuffleIcon } from '@/components/icons'
+import {
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  RepeatIcon,
+  RepeatOneIcon,
+  SeekBackIcon,
+  SeekForwardIcon,
+  ShuffleIcon,
+} from '@/components/icons'
 import { GooeyButton } from '@/components/ui/GooeyButton'
 import { IconButton } from '../ui/IconButton'
-import { usePlayer } from '@/store/player'
+import { livePlaybackTime, usePlayer } from '@/store/player'
 import { useT } from '@/lib/i18n'
 
 type Size = 'sm' | 'md' | 'lg'
@@ -19,8 +29,9 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
       <button
         type="button"
         onClick={togglePlay}
-        aria-label={playing ? t('action.pause') : t('action.play')}
-        className={`grid shrink-0 place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
+        aria-label={loading ? t('player.buffering') : playing ? t('action.pause') : t('action.play')}
+        aria-busy={loading || undefined}
+        className={`grid shrink-0 touch-manipulation place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
           size === 'lg' ? 'h-16 w-16' : size === 'sm' ? 'h-8 w-8' : 'h-10 w-10'
         }`}
       >
@@ -32,7 +43,26 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
   )
 }
 
-export function TransportControls({ size = 'md' }: { size?: Size }) {
+/** Quick ±10 second jump, usable from the Smart Bar and the full player controls. */
+export function SeekButton({ direction, size = 'md' }: { direction: 'back' | 'forward'; size?: Size }) {
+  const t = useT()
+  const px = size === 'lg' ? 22 : size === 'sm' ? 15 : 18
+  return (
+    <IconButton
+      size={size}
+      label={direction === 'back' ? t('action.seekBack') : t('action.seekForward')}
+      onClick={() => {
+        const player = usePlayer.getState()
+        const delta = direction === 'back' ? -10 : 10
+        player.seek(Math.max(0, livePlaybackTime() + delta))
+      }}
+    >
+      {direction === 'back' ? <SeekBackIcon size={px} /> : <SeekForwardIcon size={px} />}
+    </IconButton>
+  )
+}
+
+export function TransportControls({ size = 'md', showSeek = false }: { size?: Size; showSeek?: boolean }) {
   const t = useT()
   const shuffle = usePlayer((s) => s.shuffle)
   const repeat = usePlayer((s) => s.repeat)
@@ -47,6 +77,7 @@ export function TransportControls({ size = 'md' }: { size?: Size }) {
       <IconButton size={size} label={t('action.shuffle')} active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle}>
         <ShuffleIcon size={px} />
       </IconButton>
+      {showSeek && <SeekButton direction="back" size={size} />}
       <IconButton size={size} label={t('action.previous')} onClick={prev}>
         <PrevIcon size={px} />
       </IconButton>
@@ -54,6 +85,7 @@ export function TransportControls({ size = 'md' }: { size?: Size }) {
       <IconButton size={size} label={t('action.next')} onClick={next}>
         <NextIcon size={px} />
       </IconButton>
+      {showSeek && <SeekButton direction="forward" size={size} />}
       <IconButton size={size} label={t('action.repeat', { mode: t(`repeat.${repeat}`) })} active={repeat !== 'off'} onClick={cycleRepeat}>
         {repeat === 'one' ? <RepeatOneIcon size={px} /> : <RepeatIcon size={px} />}
       </IconButton>

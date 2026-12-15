@@ -150,7 +150,42 @@
 
   /* Active karaoke line: a soft accent halo that lifts it off the dimmed lines around it. */
   .lyric-glow {
-    text-shadow: 0 0 30px color-mix(in srgb, var(--color-accent) 60%, transparent);
+    text-shadow: 0 0 16px color-mix(in srgb, var(--color-accent) 30%, transparent);
+  }
+
+  /*
+   * Word-by-word vocal sweep: the accent copy sits over the dim base copy and fills according to
+   * the per-word progress (`--p`, written directly on the span from the rAF clock). A short
+   * feathered gradient at the leading edge makes the fill read like singing/writing along the
+   * phrase instead of a hard vertical cut. `data-sweep` keeps idle words at 0% and completed words
+   * cleanly at 100%, so no mask edge can leave a completed word partly dim.
+   */
+  .lyric-word-fill {
+    opacity: 0;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    background-image: linear-gradient(
+      90deg,
+      var(--color-accent) 0%,
+      var(--color-accent) max(0%, calc(var(--p, 0%) - 6%)),
+      color-mix(in srgb, var(--color-accent) 55%, transparent) var(--p, 0%),
+      transparent min(100%, calc(var(--p, 0%) + 2%))
+    );
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+
+  .lyric-word-fill[data-sweep='active'] {
+    opacity: 1;
+  }
+
+  .lyric-word-fill[data-sweep='done'] {
+    opacity: 1;
+    background-image: none;
+    color: var(--color-accent);
+    -webkit-text-fill-color: var(--color-accent);
   }
 
   /*

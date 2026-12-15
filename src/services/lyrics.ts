@@ -3,12 +3,23 @@
  * result is cached in localStorage, so repeat plays and offline sessions render instantly.
  */
 
-import { cleanTrackMetadata } from '@/services/trackMetadata'
+import { cleanTrackMetadata, isKnownAmpersandGroupName } from '@/services/trackMetadata'
+
+export interface LyricWord {
+  /** Absolute start time of the word in seconds. */
+  time: number
+  /** Word text, including any trailing spacing needed to rebuild the line. */
+  text: string
+  /** Optional explicit end time when a provider supplies timed word spans. */
+  end?: number
+}
 
 export interface LyricLine {
   /** Start time in seconds. */
   time: number
   text: string
+  /** Optional word-level timings from enhanced LRC (`<mm:ss.xx>` tags). */
+  words?: LyricWord[]
 }
 
 export interface Lyrics {
@@ -21,8 +32,10 @@ export interface Lyrics {
 export interface LyricsQuery {
   trackName: string
   artistName: string
-  /** Seconds, used by LRCLIB to disambiguate covers and remixes. 0 = unknown. */
+  /** Full song duration in seconds, used by LRCLIB to disambiguate versions. 0 = unknown. */
   duration: number
+  /** True for the dedicated 30-second preview mix; full-length timestamps are validated before use. */
+  isShortPreview?: boolean
 }
 
 const API = 'https://lrclib.net/api'
@@ -31,6 +44,7 @@ const TIMEOUT_MS = 8000
 interface LrclibRecord {
   trackName?: string
   artistName?: string
+  duration?: number
   plainLyrics?: string | null
   syncedLyrics?: string | null
 }
@@ -38,18 +52,53 @@ interface LrclibRecord {
 // --- LRC parsing --------------------------------------------------------------------------------
 
 const TIME_TAG = /\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g
+const WORD_TAG_SOURCE = '<\\s*(\\d{1,3}):(\\d{1,2}(?:[.:]\\d{1,3})?)\\s*>'
+const WORD_TAG_STRIP = new RegExp(WORD_TAG_SOURCE, 'g')
+
+function timeFromParts(minutesText: string, secondsText: string): number {
+  return Number(minutesText) * 60 + Number(secondsText.replace(':', '.'))
+}
+
+/** Parse enhanced-LRC `<mm:ss.xx>` word tags. Returns `undefined` for a plain line. */
+function parseWordTags(content: string): LyricWord[] | undefined {
+  const parsed = content.trim()
+  if (!parsed.includes('<')) return undefined
+  const tag = new RegExp(WORD_TAG_SOURCE, 'g')
+  const matches = [...parsed.matchAll(tag)]
+  if (matches.length === 0) return undefined
+  const words: LyricWord[] = []
+  const prefix = parsed.slice(0, matches[0].index ?? 0)
+  for (let i = 0; i < matches.length; i++) {
+    const match = matches[i]
+    const minutes = Number(match[1])
+    const seconds = Number(match[2].replace(':', '.'))
+    if (!Number.isFinite(minutes) || !Number.isFinite(seconds)) continue
+    const start = (match.index ?? 0) + match[0].length
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? parsed.length) : parsed.length
+    let text = parsed.slice(start, end)
+    if (i === 0 && prefix) text = prefix + text
+    if (text) words.push({ time: timeFromParts(match[1], match[2]), text })
+  }
+  return words.length > 0 ? words : undefined
+}
 
 /** Parse `[mm:ss.xx]` timestamps into a time-sorted list; a line with several tags repeats. */
 export function parseLrc(lrc: string): LyricLine[] {
   const lines: LyricLine[] = []
   for (const raw of lrc.split(/\r?\n/)) {
-    const text = raw.replace(/\[[^\]]*\]/g, '').trim()
+    const content = raw.replace(/\[[^\]]*\]/g, '')
+    const text = content.replace(WORD_TAG_STRIP, '').trim()
+    const words = parseWordTags(content)
     TIME_TAG.lastIndex = 0 // the regex is module-level, so rewind it before every line
     let match: RegExpExecArray | null
     while ((match = TIME_TAG.exec(raw)) !== null) {
       const minutes = Number(match[1])
       const seconds = Number(match[2].replace(':', '.'))
-      if (Number.isFinite(minutes) && Number.isFinite(seconds)) lines.push({ time: minutes * 60 + seconds, text })
+      if (Number.isFinite(minutes) && Number.isFinite(seconds)) {
+        const line: LyricLine = { time: minutes * 60 + seconds, text }
+        if (words) line.words = words
+        lines.push(line)
+      }
     }
   }
   return lines.sort((a, b) => a.time - b.time)
@@ -80,6 +129,171 @@ function lineWeight(text: string): number {
 /** Case/whitespace-insensitive line key; the empty string marks a blank (break) line. */
 function normLineKey(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+// --- vocal-aware word pacing --------------------------------------------------------------------
+
+/** One vocal-weight unit, in seconds, at a natural singing pace. */
+const WORD_UNIT_SECONDS = 0.32
+/** Keep very short words (`a`, `I`, `to`) snappy, while still giving them a visible start. */
+const MIN_WORD_SECONDS = 0.14
+const MIN_LINE_SECONDS = 0.6
+/** Cap an estimated line so a long instrumental gap never makes words crawl through silence. */
+const MAX_LINE_VOCAL_SECONDS = 12
+/** Punctuation pauses stay subtle: at most this share of a line's active vocal weight. */
+const MAX_PAUSE_SHARE = 0.22
+
+/** The word's text without surrounding quotes/brackets, still keeping its trailing punctuation. */
+function wordCore(text: string): string {
+  return text
+    .replace(/^[\s"'“”«»„‘’(]+/u, '')
+    .replace(/[\s"'“”«»„‘’)\]]+$/u, '')
+}
+
+/** Letters/numbers only, lowercased and without combining accents, for syllable estimation. */
+function wordLetters(text: string): string {
+  return wordCore(text)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+/**
+ * Approximate syllable count across Latin and Cyrillic lyrics: one syllable per vowel group, with
+ * a common silent-final-e correction for English words ("love" → 1, not 2). Zero for punctuation
+ * or symbols with no letters.
+ */
+export function estimateSyllables(text: string): number {
+  const letters = wordLetters(text)
+  if (!letters) return 0
+  const groups = letters.match(/[aeiouyаеиоуыэюяўіїє]+/g)
+  let syllables = groups?.length ?? 0
+  if (syllables === 0) syllables = 1
+  if (syllables > 1 && /[a-z]$/.test(letters) && /e$/.test(letters) && !/[aeiouy]{2}e$/.test(letters)) syllables -= 1
+  return Math.max(1, syllables)
+}
+
+/**
+ * Relative time weight for one sung word. Syllables carry the vocal pacing, character length adds a
+ * smaller articulation cost, and the character term is capped so a very long word cannot starve
+ * the short words around it. Short words keep a small floor so `a` / `I` / `to` stay snappy.
+ */
+export function vocalWordWeight(text: string): number {
+  const letters = wordLetters(text)
+  if (!letters) return 0.3
+  const syllables = Math.min(6, Math.max(1, estimateSyllables(text)))
+  const chars = Math.min(letters.length, 10)
+  return Math.max(0.75, syllables * 1.05 + chars * 0.09)
+}
+
+/** Extra pause weight after a phrase ending, so commas and full stops breathe naturally. */
+function pauseUnitsAfter(text: string): number {
+  const core = wordCore(text)
+  if (!core) return 0
+  if (/(?:\.{3,}|…)$/u.test(core)) return 1.15
+  if (/[.!?]$/u.test(core)) return 0.9
+  if (/[;:—–]$/u.test(core)) return 0.7
+  if (/,$/u.test(core)) return 0.5
+  return 0
+}
+
+/** Estimated natural singing duration for a line, including subtle punctuation breaths. */
+export function estimateLineVocalDuration(tokens: readonly { text: string }[] | string): number {
+  const list = typeof tokens === 'string' ? [{ text: tokens }] : tokens
+  if (list.length === 0) return MIN_LINE_SECONDS
+  let totalWeight = 0
+  let totalPause = 0
+  for (let i = 0; i < list.length; i++) {
+    totalWeight += vocalWordWeight(list[i].text)
+    if (i < list.length - 1) totalPause += pauseUnitsAfter(list[i].text)
+  }
+  const pauseCap = Math.max(totalWeight, 1) * MAX_PAUSE_SHARE
+  const pause = Math.min(totalPause, pauseCap)
+  return Math.min(MAX_LINE_VOCAL_SECONDS, Math.max(MIN_LINE_SECONDS, (totalWeight + pause) * WORD_UNIT_SECONDS))
+}
+
+export interface SweepWordInput {
+  text: string
+  time?: number
+  end?: number
+}
+
+export interface WordSweepWindow {
+  start: number
+  end: number
+}
+
+/**
+ * Build per-word start/end windows for the karaoke sweep.
+ *
+ * - Real word timestamps (`<mm:ss.xx>`) are authoritative for starts. Each word ends at the next
+ *   timed word, but never stretches past its own estimated vocal length, so a long silence between
+ *   words does not make the previous word crawl. A word that finishes early stays at 100% until the
+ *   next word's own start, which stays at 0% until then.
+ * - Line-level lyrics use vocal weight (syllable count + capped character length), subtle
+ *   punctuation pauses, and a capped line duration so the phrase finishes naturally instead of
+ *   crawling across a long gap before the next line.
+ */
+export function buildWordSweepWindows(
+  tokens: readonly SweepWordInput[],
+  lineStart: number,
+  lineEnd: number,
+): WordSweepWindow[] {
+  if (tokens.length === 0) return []
+  const safeEnd = Math.max(lineStart, lineEnd)
+  const hasTimed = tokens.some((token) => typeof token.time === 'number' && Number.isFinite(token.time))
+
+  if (hasTimed) {
+    const windows: WordSweepWindow[] = []
+    let previousEnd = lineStart
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      const timed = typeof token.time === 'number' && Number.isFinite(token.time)
+      const start = timed ? Math.max(token.time as number, lineStart) : previousEnd
+      let next: number | undefined
+      for (let j = i + 1; j < tokens.length; j++) {
+        const candidate = tokens[j].time
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > start) {
+          next = candidate
+          break
+        }
+      }
+      const estimate = Math.max(MIN_WORD_SECONDS, vocalWordWeight(token.text) * WORD_UNIT_SECONDS)
+      const explicitEnd = typeof token.end === 'number' && Number.isFinite(token.end) && token.end > start ? token.end : undefined
+      let end = explicitEnd !== undefined ? explicitEnd : start + estimate
+      if (next !== undefined) end = Math.min(end, next)
+      if (safeEnd > start) end = Math.min(end, safeEnd)
+      if (end < start + 0.04) end = start + 0.04
+      windows.push({ start, end })
+      previousEnd = end
+    }
+    return windows
+  }
+
+  const weights = tokens.map((token) => vocalWordWeight(token.text))
+  const rawPauses = tokens.map((token, i) => (i === tokens.length - 1 ? 0 : pauseUnitsAfter(token.text)))
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0) || 1
+  const rawPause = rawPauses.reduce((sum, pause) => sum + pause, 0)
+  const pauseCap = totalWeight * MAX_PAUSE_SHARE
+  const pauseScale = rawPause > pauseCap && rawPause > 0 ? pauseCap / rawPause : 1
+  const pauses = rawPauses.map((pause) => pause * pauseScale)
+  const pauseTotal = pauses.reduce((sum, pause) => sum + pause, 0)
+  const estimated = Math.min(
+    MAX_LINE_VOCAL_SECONDS,
+    Math.max(MIN_LINE_SECONDS, (totalWeight + pauseTotal) * WORD_UNIT_SECONDS),
+  )
+  const available = Math.max(0, safeEnd - lineStart)
+  const duration = Math.max(0.05, Math.min(available > 0 ? available : 0.05, Math.max(0.05, estimated)))
+  const units = totalWeight + pauses.reduce((sum, pause) => sum + pause, 0) || 1
+  const horizon = safeEnd > lineStart ? safeEnd : lineStart + duration
+  let cursor = lineStart
+  return tokens.map((_, i) => {
+    const start = cursor
+    const end = Math.min(horizon, start + duration * (weights[i] / units))
+    cursor = end + duration * (pauses[i] / units)
+    return { start, end: Math.max(start, end) }
+  })
 }
 
 /**
@@ -205,24 +419,146 @@ function firstChorusStart(synced: LyricLine[]): number | null {
   return null
 }
 
+/** Latest timestamp in a synced lyric set, including enhanced word timings. */
+function maxTimedSecond(synced: LyricLine[]): number {
+  let last = 0
+  for (const line of synced) {
+    if (Number.isFinite(line.time)) last = Math.max(last, line.time)
+    for (const word of line.words ?? []) {
+      if (Number.isFinite(word.time)) last = Math.max(last, word.time)
+    }
+  }
+  return last
+}
+
+/**
+ * Whether provider timestamps plausibly belong to a track of `duration` seconds. Small overruns are
+ * tolerated as a slight offset drift; clear mismatches (a full-length LRC on a 30s preview, or a
+ * short edit on a long track) are rejected so stale timestamps are never applied blindly.
+ */
+export function timingFitsDuration(synced: LyricLine[], duration: number, strict = false): boolean {
+  if (!Number.isFinite(duration) || duration <= 0 || synced.length === 0) return true
+  const last = maxTimedSecond(synced)
+  if (last <= 0) return true
+  const tolerance = strict ? Math.max(2, duration * 0.03) : Math.max(5, duration * 0.08)
+  if (last > duration + tolerance) return false
+  if (duration >= 120 && last < duration * 0.25) return false
+  return true
+}
+
+/** Safe bound for shifting slightly drifted provider timestamps globally. */
+const MAX_GLOBAL_TIMING_DRIFT = 2.5
+
+/** Clamp word timings inside their line and keep them monotonic. */
+function normalizeWords(words: LyricWord[] | undefined, lineStart: number, nextLineStart?: number): LyricWord[] | undefined {
+  if (!words || words.length === 0) return undefined
+  const upper = nextLineStart !== undefined ? Math.max(lineStart, nextLineStart - 0.01) : undefined
+  let previous = lineStart
+  const out: LyricWord[] = []
+  for (const word of words) {
+    if (!Number.isFinite(word.time) || !word.text) continue
+    let time = Math.max(word.time, lineStart, previous)
+    if (upper !== undefined) time = Math.min(time, upper)
+    time = Math.round(time * 1000) / 1000
+    const nextWord: LyricWord = { time, text: word.text }
+    if (typeof word.end === 'number' && Number.isFinite(word.end)) {
+      const end = Math.min(Math.max(word.end, time), upper ?? Infinity)
+      nextWord.end = Math.round(end * 1000) / 1000
+    }
+    out.push(nextWord)
+    previous = time
+  }
+  return out.length > 0 ? out : undefined
+}
+
+/**
+ * Normalise synced provider lyrics for the actual track duration:
+ * - rejects clearly mismatched timestamps and rebuilds safe line timing from the lyrics text;
+ * - repairs monotonic order and clamps negative / over-duration values;
+ * - shifts slight global drift (bounded) so the last line is not cut off by a short overrun;
+ * - clamps enhanced-LRC word timestamps inside their line so word progress cannot leak.
+ */
+export function normalizeLyricsTiming(
+  lyrics: Lyrics,
+  duration: number,
+  options: { isShortPreview?: boolean } = {},
+): Lyrics {
+  const strictPreview = options.isShortPreview === true
+  if (lyrics.synced.length === 0) return lyrics
+  const valid = lyrics.synced
+    .filter((line) => Number.isFinite(line.time) && line.time >= 0)
+    .map((line) => ({ ...line, text: line.text ?? '' }))
+
+  if (valid.length === 0) {
+    const source = lyrics.plain.length > 0 ? lyrics.plain : lyrics.synced.map((line) => line.text).filter((text) => text.trim().length > 0)
+    const timed = source.length > 0 && duration > 0 ? autoTimeLines(source, duration) : []
+    return { synced: timed, plain: source }
+  }
+
+  if (duration > 0 && !timingFitsDuration(valid, duration, strictPreview)) {
+    const source = lyrics.plain.length > 0 ? lyrics.plain : valid.map((line) => line.text).filter((text) => text.trim().length > 0)
+    const timed = autoTimeLines(source, duration)
+    return { synced: timed, plain: lyrics.plain.length > 0 ? lyrics.plain : source }
+  }
+
+  const sorted = [...valid].sort((a, b) => a.time - b.time)
+  let shift = 0
+  if (duration > 0) {
+    const last = maxTimedSecond(sorted)
+    if (sorted[0].time < 0) shift = Math.min(-sorted[0].time, MAX_GLOBAL_TIMING_DRIFT)
+    else if (last > duration) shift = -Math.min(last - duration + 0.25, MAX_GLOBAL_TIMING_DRIFT)
+    if (sorted[0].time + shift < 0) shift = -sorted[0].time
+  }
+
+  let previous = 0
+  const normalized: LyricLine[] = []
+  for (let i = 0; i < sorted.length; i++) {
+    const line = sorted[i]
+    let time = line.time + shift
+    if (duration > 0) time = Math.min(time, duration)
+    time = Math.max(0, time)
+    if (i > 0) time = Math.max(time, previous + 0.05)
+    if (duration > 0) time = Math.min(time, duration)
+    time = Math.round(time * 1000) / 1000
+    previous = time
+    const shiftedWords = line.words?.map((word) => ({
+      ...word,
+      time: word.time + shift,
+      ...(typeof word.end === 'number' && Number.isFinite(word.end) ? { end: word.end + shift } : {}),
+    }))
+    normalized.push({ ...line, time, words: shiftedWords })
+  }
+
+  const result = normalized.map((line, i) => {
+    const next = normalized[i + 1]?.time
+    const upper = next !== undefined ? next : duration > 0 ? duration : undefined
+    return { ...line, words: normalizeWords(line.words, line.time, upper) }
+  })
+  return { ...lyrics, synced: result }
+}
+
 /**
  * Where a 30-second preview most likely starts inside the full song, so the full song's timestamped
  * lyrics can be matched to the clip — a Deezer / iTunes preview opens on the hook / chorus, not 0:00.
  *
  * The first stanza that recurs later (the chorus) is the hook, so its first appearance becomes the
- * offset; with no recurring stanza it falls back to ~30% of the full duration. The result is clamped
- * to `[0, duration - 30]`, so the whole clip stays inside the song, and is 0 when the duration is
- * unknown or too short to hold a preview (leaving the lyrics on the raw timeline).
+ * offset; with no recurring stanza it falls back to ~30% of the full duration. Timestamps that do
+ * not fit the song duration return 0 instead of being shifted blindly. The result is clamped to
+ * `[0, duration - 30]`, and is 0 when the duration is unknown or too short to hold a preview.
  */
 export function previewOffsetSeconds(synced: LyricLine[], duration: number): number {
   const maxOffset = duration - PREVIEW_SECONDS
   if (!Number.isFinite(duration) || maxOffset <= 0) return 0
+  if (synced.length === 0) return Math.min(Math.max(duration * PREVIEW_FALLBACK_RATIO, 0), maxOffset)
+  if (!timingFitsDuration(synced, duration)) return 0
   const offset = firstChorusStart(synced) ?? duration * PREVIEW_FALLBACK_RATIO
   return Math.min(Math.max(offset, 0), maxOffset)
 }
 
 /** How far (seconds) a line may be pulled to reach a nearby energy onset during calibration. */
 const ONSET_WINDOW = 1.6
+/** Maximum global drift calibration may correct in one pass. */
+const MAX_CALIBRATION_DRIFT = 1.25
 
 /**
  * Nudge each line's start time toward the nearest detected vocal onset — a rise in the track's
@@ -246,25 +582,56 @@ export function refineWithEnvelope(
   }
   if (onsets.length === 0) return lines
 
-  let previous = -Infinity
-  return lines.map((line) => {
-    if (!line.text.trim()) {
-      previous = line.time // instrumental break: keep its slot, just track ordering
-      return line
-    }
-    let best = line.time
+  // First estimate a bounded global drift from the median nearest-onset delta. This fixes a whole
+  // lyric set shifted a little early/late, then the per-line pass only corrects local residuals.
+  const deltas: number[] = []
+  for (const line of lines) {
+    if (!line.text.trim()) continue
     let bestDistance = Infinity
+    let best = line.time
     for (const onset of onsets) {
-      if (onset > line.time + 0.35) continue // an onset well past the line is a different phrase
+      if (onset > line.time + 0.35) continue
       const distance = line.time - onset
       if (distance < bestDistance) {
         bestDistance = distance
         best = onset
       }
     }
-    const time = Math.max(bestDistance <= ONSET_WINDOW ? best : line.time, previous + 0.05)
+    if (bestDistance <= ONSET_WINDOW) deltas.push(line.time - best)
+  }
+  deltas.sort((a, b) => a - b)
+  const median = deltas.length >= 2 ? deltas[Math.floor(deltas.length / 2)] : 0
+  const globalShift = -Math.max(-MAX_CALIBRATION_DRIFT, Math.min(MAX_CALIBRATION_DRIFT, median))
+
+  let previous = -Infinity
+  return lines.map((line) => {
+    if (!line.text.trim()) {
+      previous = line.time // instrumental break: keep its slot, just track ordering
+      return line
+    }
+    const base = Math.max(0, line.time + globalShift)
+    let best = base
+    let bestDistance = Infinity
+    for (const onset of onsets) {
+      if (onset > base + 0.35) continue // an onset well past the line is a different phrase
+      const distance = base - onset
+      if (distance < bestDistance) {
+        bestDistance = distance
+        best = onset
+      }
+    }
+    const time = Math.max(bestDistance <= ONSET_WINDOW ? best : base, previous + 0.05)
     previous = time
-    return { time: Math.round(time * 100) / 100, text: line.text }
+    const rounded = Math.round(time * 100) / 100
+    const delta = rounded - line.time
+    return {
+      ...line,
+      time: rounded,
+      words:
+        line.words && delta !== 0
+          ? line.words.map((word) => ({ ...word, time: Math.round((word.time + delta) * 100) / 100 }))
+          : line.words,
+    }
   })
 }
 
@@ -460,6 +827,7 @@ export function cleanForLyricsQuery(raw: string): string {
  * the query. Used as a fallback when the full artist string finds nothing.
  */
 export function primaryArtist(raw: string): string {
+  if (isKnownAmpersandGroupName(raw)) return cleanForLyricsQuery(raw)
   const first = raw.split(COLLAB_SPLIT)[0]?.trim()
   return cleanForLyricsQuery(first || raw)
 }
@@ -486,12 +854,25 @@ function exactUrl(trackName: string, artistName: string, duration: number): stri
   return `${API}/get?${params}`
 }
 
-async function search(trackName: string, artistName: string): Promise<LrclibRecord | null> {
+function recordGap(record: LrclibRecord, duration: number): number {
+  if (!duration || typeof record.duration !== 'number' || record.duration <= 0) return Number.POSITIVE_INFINITY
+  return Math.abs(record.duration - duration)
+}
+
+async function search(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
   const params = new URLSearchParams({ q: artistName ? `${artistName} ${trackName}` : trackName })
   const list = await request<LrclibRecord[]>(`${API}/search?${params}`)
   if (!Array.isArray(list) || list.length === 0) return null
+  const usable = list.filter(hasLyrics)
+  if (usable.length === 0) return null
+  if (duration > 0) {
+    const tolerance = Math.max(10, duration * 0.08)
+    const matching = usable.filter((record) => recordGap(record, duration) <= tolerance)
+    const pool = (matching.length > 0 ? matching : usable).sort((a, b) => recordGap(a, duration) - recordGap(b, duration))
+    return pool.find((record) => record.syncedLyrics?.trim()) ?? pool[0] ?? null
+  }
   // A hit that actually carries timed lyrics beats one with only plain text.
-  return list.find((r) => r.syncedLyrics) ?? list.find((r) => r.plainLyrics) ?? null
+  return usable.find((record) => record.syncedLyrics?.trim()) ?? usable.find((record) => record.plainLyrics?.trim()) ?? null
 }
 
 /** True when a record carries any usable lyric text; narrows away `null`. */
@@ -513,7 +894,7 @@ function toLyrics(record: LrclibRecord): Lyrics | null {
 async function lookup(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
   const exact = artistName ? await request<LrclibRecord>(exactUrl(trackName, artistName, duration)) : null
   if (hasLyrics(exact)) return exact
-  const found = await search(trackName, artistName)
+  const found = await search(trackName, artistName, duration)
   return hasLyrics(found) ? found : null
 }
 
@@ -540,7 +921,7 @@ export async function fetchLyrics(query: LyricsQuery): Promise<Lyrics | null> {
   for (const { title, artist } of attempts) {
     const record = await lookup(title, artist, query.duration)
     const lyrics = record ? toLyrics(record) : null
-    if (lyrics) return lyrics
+    if (lyrics) return normalizeLyricsTiming(lyrics, query.duration, { isShortPreview: query.isShortPreview })
   }
   return null
 }

@@ -65,6 +65,8 @@ interface PlayerState {
   handleEnded: () => void
   /** Report a dead source. `reason` is the i18n key naming the `MediaError`, rendered by the toast. */
   handleError: (reason: TKey) => void
+  /** Recover a stalled/background-interrupted online stream at its current position. */
+  recoverStream: () => void
 }
 
 let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
@@ -82,6 +84,10 @@ let streamTried: { id: string; urls: Set<string> } | null = null
  * lets `retryStream` try another Invidious / Piped instance when the resolved URL 403s or expires.
  */
 let previewStream: { id: string; videoId: string } | null = null
+/** The URL currently loaded into the engine (or last resolved for the active track), for recovery. */
+let activeStream: { id: string; url: string; cors: boolean } | null = null
+/** Guard so overlapping stall watchdogs do not start two reloads for the same track. */
+let recovering = false
 /**
  * How many consecutive failed tracks the player will skip past before it gives up. Without this a
  * broken queue (offline, every stream URL expired) would silently race through the entire library.
@@ -135,6 +141,16 @@ export const isYouTubeFallbackActive = (): boolean => iframeActive()
 export const livePlaybackTime = (): number =>
   iframeActive() ? youtubeAudio.currentTime : engine.currentTime
 
+/** Whether the active audio source is paused right now (pausing must freeze lyric progression). */
+export const livePlaybackPaused = (): boolean =>
+  iframeActive() ? youtubeAudio.paused : engine.paused
+
+/** Current playback speed of the active source; 1 when unknown. */
+export const livePlaybackRate = (): number => {
+  const rate = iframeActive() ? youtubeAudio.playbackRate : engine.playbackRate
+  return Number.isFinite(rate) && rate > 0 ? rate : 1
+}
+
 /** Rewind whichever source is playing (queue end / sleep-timer stop) and leave it paused. */
 const rewindActive = (): void => {
   if (iframeActive()) {
@@ -160,12 +176,13 @@ export const usePlayer = create<PlayerState>()(
        * audio element is silenced first so the two sources never overlap, and the iframe is given
        * the persisted volume / mute so it starts at the user's level.
        */
-      const playViaYouTube = async (videoId: string, autoplay: boolean) => {
+      const playViaYouTube = async (videoId: string, autoplay: boolean, startAt = 0) => {
         engine.hold()
         engine.pause()
+        activeStream = null
         iframeTried = true
         set({ status: autoplay ? 'playing' : 'paused', loading: true, error: null, fatal: false })
-        await youtubeAudio.play(videoId, autoplay)
+        await youtubeAudio.play(videoId, autoplay, startAt)
         const { volume, muted } = get()
         youtubeAudio.setVolume(volume)
         youtubeAudio.setMuted(muted)
@@ -184,6 +201,8 @@ export const usePlayer = create<PlayerState>()(
         const cors = track.online === true
         streamTried = null
         previewStream = null
+        activeStream = null
+        recovering = false
         iframeTried = false
         // Leaving a fallback track: tear the hidden iframe down before the next source starts.
         if (iframeActive()) youtubeAudio.stop()
@@ -206,17 +225,20 @@ export const usePlayer = create<PlayerState>()(
               previewStream = { id: track.id, videoId: full.videoId }
               streamTried = { id: track.id, urls: new Set([full.url]) }
             }
+            activeStream = { id: track.id, url: full.url, cors: true }
             engine.load(full.url, true)
             if (autoplay) void tryPlay()
             return
           }
           // No full-length source anywhere: play the instant preview rather than skip the track.
+          activeStream = { id: track.id, url: src, cors }
           engine.load(src, cors)
           if (autoplay) void tryPlay()
           return
         }
 
         if (!videoId) {
+          activeStream = { id: track.id, url: src, cors }
           engine.load(src, cors)
           if (autoplay) void tryPlay()
           return
@@ -236,6 +258,7 @@ export const usePlayer = create<PlayerState>()(
         }
         tried.add(resolved)
         streamTried = { id: track.id, urls: tried }
+        activeStream = { id: track.id, url: resolved, cors: true }
         engine.load(resolved, true)
         if (autoplay) void tryPlay()
       }
@@ -247,7 +270,7 @@ export const usePlayer = create<PlayerState>()(
        * "Source not found or not supported". When every candidate is gone the track is handed to the
        * hidden IFrame player; only a failure there is counted. Returns false once nothing is left.
        */
-      const retryStream = async (): Promise<boolean> => {
+      const retryStream = async (resumeAt = 0): Promise<boolean> => {
         const state = streamTried
         const { current } = get()
         if (!state || !current || state.id !== current.id) return false
@@ -260,14 +283,15 @@ export const usePlayer = create<PlayerState>()(
         if (state.id !== get().current?.id) return false
         if (next) {
           state.urls.add(next)
+          activeStream = { id: current.id, url: next, cors: true }
           engine.hold()
-          engine.load(next, true)
+          engine.load(next, true, resumeAt)
           set({ status: 'playing', loading: true, error: null })
           void tryPlay()
           return true
         }
         // Every direct candidate is gone: fall back to the IFrame instead of skipping the track.
-        await playViaYouTube(videoId, true)
+        await playViaYouTube(videoId, true, resumeAt)
         return true
       }
 
@@ -588,6 +612,46 @@ export const usePlayer = create<PlayerState>()(
           // End of the queue with repeat off: Smart Autoplay keeps the music going (related online
           // tracks), falling back to the rest of the library, and only then rewinding to a stop.
           void continueAtEnd(pos)
+        },
+
+        recoverStream: () => {
+          const state = get()
+          if (!state.current || state.status !== 'playing' || recovering) return
+          const targetId = state.current.id
+          recovering = true
+          void (async () => {
+            try {
+              if (iframeActive()) {
+                const videoId = youtubeAudio.activeVideoId
+                if (!videoId) return
+                const time = youtubeAudio.currentTime
+                youtubeAudio.pause()
+                await youtubeAudio.play(videoId, true, time)
+                return
+              }
+              const time = engine.currentTime || useProgress.getState().currentTime
+              // A YouTube-backed direct stream can rotate to another instance at the same position.
+              if (await retryStream(time)) return
+              if (get().current?.id !== targetId) return
+              const current = get().current
+              if (!current) return
+              if (current.online) {
+                const stream = activeStream?.id === current.id ? activeStream : { id: current.id, url: current.src, cors: true }
+                activeStream = stream
+                engine.hold()
+                engine.load(stream.url, stream.cors, time)
+                set({ status: 'playing', loading: true, error: null })
+                void tryPlay()
+                return
+              }
+              if (!engine.paused) {
+                engine.seek(time)
+                void tryPlay()
+              }
+            } finally {
+              recovering = false
+            }
+          })()
         },
 
         handleError: (reason) => {

@@ -30,7 +30,7 @@ export function IconButton({
       type="button"
       aria-label={label}
       title={label}
-      className={`relative grid shrink-0 place-items-center rounded-sm transition-colors duration-100 disabled:opacity-40 ${SIZES[size]} ${color} ${led} ${className}`}
+      className={`relative grid shrink-0 touch-manipulation place-items-center rounded-sm transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:opacity-40 ${SIZES[size]} ${color} ${led} ${className}`}
       {...rest}
     >
       {children}

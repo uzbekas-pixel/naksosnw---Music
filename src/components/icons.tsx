@@ -47,6 +47,20 @@ export const NextIcon = (p: IconProps) => (
   </Svg>
 )
 
+export const SeekBackIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  </Svg>
+)
+
+export const SeekForwardIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+    <path d="M21 3v5h-5" />
+  </Svg>
+)
+
 export const ShuffleIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M16 3h5v5" />

@@ -1,6 +1,7 @@
 import { engine } from '@/audio/engine'
+import { youtubeAudio } from '@/audio/youtube'
 import { nextPosition } from '@/audio/queue'
-import { resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
+import { isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
 import { usePlayer } from '@/store/player'
 import type { Track } from '@/data/types'
 
@@ -13,15 +14,18 @@ import type { Track } from '@/data/types'
  * a lead time — means DNS is resolved, the connection is open and the first bytes are already in the
  * HTTP cache by the time the engine swaps to it.
  *
- * A hidden `<audio preload="auto">` element does the warming for a direct stream; a YouTube track
- * (whose `src` is a short-lived resolved URL the player re-resolves anyway) instead pre-runs the
- * resolution and then warms the URL it produced.
+ * A single hidden `<audio preload="auto">` element does the warming for a direct stream; it reuses
+ * the same CORS mode as the engine so the browser cache entry is actually reusable. A YouTube track
+ * instead pre-runs the resolution (the result is shared through the discovery URL cache) and warms
+ * the URL it produced. Preview rows that will be upgraded to full-length resolve that full source
+ * ahead of time too, while deliberate 30-second `isShortPreview` rows keep their preview URL.
  */
 
 /** Hidden element that pulls the next track's bytes into the HTTP cache without ever playing. */
 const warm = document.createElement('audio')
 warm.preload = 'auto'
 warm.setAttribute('playsinline', '')
+warm.setAttribute('webkit-playsinline', '')
 warm.hidden = true
 document.body.appendChild(warm)
 
@@ -29,7 +33,8 @@ document.body.appendChild(warm)
 const RETRY_WINDOW = 15
 
 let warmedId: string | null = null
-let resolving = false
+/** Monotonic token so a slow resolve for an old "next" can never warm over the current one. */
+let warmSeq = 0
 let stop: (() => void) | null = null
 
 /** The track `Next` / `onEnded` would advance to, or null when this is the last one. */
@@ -43,8 +48,9 @@ function peekNext(): Track | null {
 }
 
 /** Point the warm element at a URL (best-effort: a failure just means a colder next track). */
-function warmUp(src: string) {
+function warmUp(src: string, cors: boolean) {
   try {
+    warm.crossOrigin = cors ? 'anonymous' : null
     warm.src = src
     warm.load()
   } catch { /* the element may be detached; nothing to do */ }
@@ -55,30 +61,48 @@ function clearWarm() {
   try {
     warm.pause()
     warm.removeAttribute('src')
+    warm.crossOrigin = null
     warm.load()
   } catch { /* noop */ }
 }
 
-async function prefetch(track: Track | null) {
+/**
+ * Warm one track. Returns early when a newer prefetch has claimed `warmedId`, so only one hidden
+ * audio element is ever loading and a stale resolution cannot overwrite the current next track.
+ */
+async function warmTrack(track: Track, seq: number): Promise<void> {
+  // A preview row in a normal queue is upgraded to its full-length stream on play; resolve now so
+  // background auto-advance does not need to run a catalogue search. Deliberate 30s Hits rows
+  // (`isShortPreview`) stay on their instant preview URL.
+  if (isPreviewTrack(track) && !track.isShortPreview) {
+    const full = await resolveFullLength(track).catch(() => null)
+    if (seq !== warmSeq || warmedId !== track.id) return
+    if (full) {
+      warmUp(full.url, true)
+      return
+    }
+    warmUp(track.src, track.online === true)
+    return
+  }
+
+  const videoId = youtubeIdOf(track.id)
+  if (!videoId) {
+    warmUp(track.src, track.online === true)
+    return
+  }
+  const url = await resolveStreamSrc(videoId).catch(() => null)
+  if (url && seq === warmSeq && warmedId === track.id) warmUp(url, true)
+}
+
+function prefetch(track: Track | null): void {
   if (!track) {
     clearWarm()
     return
   }
   if (track.id === warmedId) return
+  const seq = ++warmSeq
   warmedId = track.id
-
-  const videoId = youtubeIdOf(track.id)
-  if (!videoId) {
-    warmUp(track.src)
-    return
-  }
-  // A single resolution at a time; the resolved URL is what actually gets buffered.
-  if (resolving) return
-  resolving = true
-  const url = await resolveStreamSrc(videoId).catch(() => null)
-  resolving = false
-  // The user moved on while we were resolving: don't warm a track that is no longer next.
-  if (url && warmedId === track.id) warmUp(url)
+  void warmTrack(track, seq)
 }
 
 /** How long the pointer / focus must rest on a track before its stream is warmed. */
@@ -89,26 +113,26 @@ let hoverTimer: number | undefined
 /**
  * Warm a track the pointer or keyboard focus is resting on, so a click (or Enter) starts from an
  * already-open connection instead of a cold resolve. Debounced, so dragging across a list fires one
- * request rather than one per row. Unlike the next-track warm-up this is not gated on a resolution
- * already running — the hovered track is what the user is most likely to play next — and it claims
- * `warmedId`, so the regular warm-up re-warms the queued track as soon as playback moves on.
+ * request rather than one per row. Unlike the next-track warm-up this is gated by its own sequence,
+ * and it claims `warmedId`, so the regular warm-up re-warms the queued track as soon as playback
+ * moves on.
  */
 export function prefetchTrack(track: Track): void {
   if (hoverTimer !== undefined) window.clearTimeout(hoverTimer)
   hoverTimer = window.setTimeout(() => {
     hoverTimer = undefined
-    const videoId = youtubeIdOf(track.id)
-    if (!videoId) {
-      warmUp(track.src)
-      return
-    }
+    const seq = ++warmSeq
     warmedId = track.id
-    void resolveStreamSrc(videoId)
-      .then((url) => {
-        if (url && warmedId === track.id) warmUp(url)
-      })
-      .catch(() => undefined)
+    void warmTrack(track, seq)
   }, HOVER_DELAY_MS)
+}
+
+/** Retry the next-track warm-up when the active source nears its end. */
+function maybeRetryNext(time: number, duration: number): void {
+  if (!usePlayer.getState().current) return
+  if (!Number.isFinite(duration) || duration <= 0 || duration - time > RETRY_WINDOW) return
+  const next = peekNext()
+  if (next && next.id !== warmedId) prefetch(next)
 }
 
 /** Start watching the queue: warm the upcoming track on every change and again near the end. */
@@ -116,23 +140,25 @@ export function initPrefetch(): () => void {
   if (stop) return stop
 
   const offCurrent = usePlayer.subscribe((state, prev) => {
-    if (state.current !== prev.current) void prefetch(peekNext())
+    if (state.current !== prev.current) prefetch(peekNext())
   })
 
   // Re-attempt as the current track nears its end, covering a warm-up that failed on the first try.
-  const offTime = engine.on('timeupdate', () => {
-    if (!usePlayer.getState().current) return
-    const d = engine.duration
-    if (!Number.isFinite(d) || d <= 0 || d - engine.currentTime > RETRY_WINDOW) return
-    const next = peekNext()
-    if (next && next.id !== warmedId) void prefetch(next)
+  const offEngineTime = engine.on('timeupdate', () => {
+    maybeRetryNext(engine.currentTime, engine.duration)
+  })
+  // The hidden iframe fallback has its own ticking clock, so cover background playback there too.
+  const offYouTubeTime = youtubeAudio.on('timeupdate', () => {
+    if (youtubeAudio.activeVideoId === null) return
+    maybeRetryNext(youtubeAudio.currentTime, youtubeAudio.duration)
   })
 
-  void prefetch(peekNext())
+  prefetch(peekNext())
 
   stop = () => {
     offCurrent()
-    offTime()
+    offEngineTime()
+    offYouTubeTime()
     clearWarm()
     stop = null
   }

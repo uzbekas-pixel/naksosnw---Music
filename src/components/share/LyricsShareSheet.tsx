@@ -91,7 +91,12 @@ export function LyricsShareSheet({
   useEffect(() => {
     if (providedLines || lines) return
     let cancelled = false
-    void fetchLyrics({ trackName: track.title, artistName: track.artist, duration: track.duration ?? 0 })
+    void fetchLyrics({
+      trackName: track.title,
+      artistName: track.artist,
+      duration: track.duration ?? 0,
+      isShortPreview: track.isShortPreview,
+    })
       .then((result) => {
         if (cancelled) return
         if (!result) {
@@ -108,7 +113,7 @@ export function LyricsShareSheet({
     return () => {
       cancelled = true
     }
-  }, [providedLines, lines, track.id, track.title, track.artist, track.duration])
+  }, [providedLines, lines, track.id, track.title, track.artist, track.duration, track.isShortPreview])
 
   // Pre-select the active line and its neighbours the first time the lines are known.
   useEffect(() => {
