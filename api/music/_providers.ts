@@ -296,13 +296,13 @@ async function pipedSearchHost(host: string, query: string, ask: number): Promis
  * Relevance-ranked YouTube search. Every instance is asked at once and the first non-empty answer
  * is filtered through the shared `rankEntries`, so the result set matches a local backend search.
  */
-export async function searchYouTube(query: string, limit: number): Promise<ApiTrack[]> {
+export async function searchYouTube(query: string, limit: number, targetDuration = 0): Promise<ApiTrack[]> {
   const ask = Math.min(limit * 3, 50)
   const entries = await firstResult<YouTubeEntry[]>([
     ...INVIDIOUS_INSTANCES.map((host) => invidiousSearchHost(host, query, ask)),
     ...PIPED_INSTANCES.map((host) => pipedSearchHost(host, query, ask)),
   ])
-  return rankEntries(entries ?? [], query, limit)
+  return rankEntries(entries ?? [], query, limit, targetDuration)
     .map(toApiTrack)
     .filter((t): t is ApiTrack => t !== null)
 }

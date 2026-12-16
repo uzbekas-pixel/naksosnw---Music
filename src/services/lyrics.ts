@@ -27,6 +27,8 @@ export interface Lyrics {
   synced: LyricLine[]
   /** Untimed lines from `plainLyrics`. */
   plain: string[]
+  /** The matched official lyric record's duration in seconds, when the provider supplied it. */
+  providerDuration?: number
 }
 
 export interface LyricsQuery {
@@ -446,6 +448,75 @@ export function timingFitsDuration(synced: LyricLine[], duration: number, strict
   return true
 }
 
+/** Smallest intro gap worth correcting automatically; normal tracks below this stay untouched. */
+export const AUTO_SYNC_MIN_GAP = 2.5
+/** Largest automatic intro shift allowed, so a bad match can never push lyrics far off. */
+export const AUTO_SYNC_MAX_GAP = 35
+
+/** Clamp an automatic intro delay; values below the safe floor become 0. */
+export function clampAutoSyncOffset(value: number): number {
+  if (!Number.isFinite(value) || value < AUTO_SYNC_MIN_GAP) return 0
+  const clamped = Math.min(AUTO_SYNC_MAX_GAP, Math.max(0, value))
+  return Math.round(clamped * 100) / 100
+}
+
+/** Intro delay from a playing-audio duration longer than the matched official LRC duration. */
+export function durationIntroOffset(actualDuration: number, lrcDuration: number): number {
+  if (!Number.isFinite(actualDuration) || !Number.isFinite(lrcDuration)) return 0
+  if (actualDuration <= 0 || lrcDuration <= 0) return 0
+  const gap = actualDuration - lrcDuration
+  if (gap < AUTO_SYNC_MIN_GAP || gap > AUTO_SYNC_MAX_GAP) return 0
+  return clampAutoSyncOffset(gap)
+}
+
+export interface IntroEnergyScan {
+  /** Loudness samples across the opening window, 0..1. */
+  envelope: number[]
+  /** Length of the scanned opening window in seconds. */
+  windowSeconds: number
+}
+
+/**
+ * Detect a delayed main onset in a short opening energy scan. When the first sustained rise in
+ * energy starts clearly after the first LRC line, that distance is the automatic intro delay.
+ */
+export function energyIntroOffset(scan: IntroEnergyScan | null, firstLineTime: number): number {
+  if (!scan || scan.envelope.length < 4 || !(scan.windowSeconds > 0)) return 0
+  const peak = Math.max(...scan.envelope)
+  if (peak < 0.04) return 0
+  const threshold = Math.max(peak * 0.28, 0.05)
+  const step = scan.windowSeconds / scan.envelope.length
+  let run = 0
+  for (let i = 0; i < scan.envelope.length; i++) {
+    if (scan.envelope[i] >= threshold) {
+      run += 1
+      if (run >= 2) {
+        const onset = Math.max(0, (i - 1 + 0.5) * step)
+        return clampAutoSyncOffset(onset - Math.max(0, firstLineTime))
+      }
+    } else {
+      run = 0
+    }
+  }
+  return 0
+}
+
+/**
+ * Resolve the automatic per-track intro offset. A reliable energy onset wins; otherwise the
+ * duration-delta against the matched official LRC is used when it falls in the intro margin.
+ */
+export function computeAutoSyncOffset(
+  lyrics: Lyrics,
+  actualDuration: number,
+  scan: IntroEnergyScan | null = null,
+): number {
+  if (lyrics.synced.length === 0) return 0
+  const firstLine = lyrics.synced.find((line) => line.text.trim()) ?? lyrics.synced[0]
+  const energyOffset = scan ? energyIntroOffset(scan, firstLine.time) : 0
+  if (energyOffset > 0) return energyOffset
+  return durationIntroOffset(actualDuration, lyrics.providerDuration ?? 0)
+}
+
 /** Safe bound for shifting slightly drifted provider timestamps globally. */
 const MAX_GLOBAL_TIMING_DRIFT = 2.5
 
@@ -665,6 +736,56 @@ export function readCachedLyrics(trackId: string): Lyrics | undefined {
   return cacheMap()[trackId]?.lyrics
 }
 
+// --- automatic intro offset cache -----------------------------------------------------------------
+
+const OFFSET_CACHE_KEY = 'monolith:lyrics-auto-sync'
+const OFFSET_CACHE_LIMIT = 300
+
+interface CachedOffset {
+  offset: number
+  at: number
+}
+
+type OffsetCache = Record<string, CachedOffset>
+
+let offsetCache: OffsetCache | null = null
+
+function offsetMap(): OffsetCache {
+  if (offsetCache) return offsetCache
+  try {
+    const raw = localStorage.getItem(OFFSET_CACHE_KEY)
+    offsetCache = raw ? (JSON.parse(raw) as OffsetCache) : {}
+  } catch {
+    offsetCache = {}
+  }
+  return offsetCache
+}
+
+/** Cached automatic intro offset for a track, or `undefined` when it has not been computed yet. */
+export function readAutoSyncOffset(trackId: string): number | undefined {
+  const entry = offsetMap()[trackId]
+  if (!entry) return undefined
+  return clampAutoSyncOffset(entry.offset)
+}
+
+/** Store the automatic intro offset for a track and return the clamped value. */
+export function writeAutoSyncOffset(trackId: string, offset: number): number {
+  const value = clampAutoSyncOffset(offset)
+  const map = offsetMap()
+  map[trackId] = { offset: value, at: Date.now() }
+  const keys = Object.keys(map)
+  if (keys.length > OFFSET_CACHE_LIMIT) {
+    keys.sort((a, b) => map[a].at - map[b].at)
+    for (const key of keys.slice(0, keys.length - OFFSET_CACHE_LIMIT)) delete map[key]
+  }
+  try {
+    localStorage.setItem(OFFSET_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // Storage unavailable: keep the in-memory offset for this session.
+  }
+  return value
+}
+
 export function writeCachedLyrics(trackId: string, lyrics: Lyrics): void {
   const map = cacheMap()
   map[trackId] = { at: Date.now(), lyrics }
@@ -859,20 +980,23 @@ function recordGap(record: LrclibRecord, duration: number): number {
   return Math.abs(record.duration - duration)
 }
 
+/** Pick the synced candidate closest to the real track duration; plain-only is the last resort. */
+function pickBestRecord(records: Array<LrclibRecord | null | undefined>, duration: number): LrclibRecord | null {
+  const usable = records.filter((record): record is LrclibRecord => hasLyrics(record ?? null))
+  if (usable.length === 0) return null
+  const synced = usable.filter((record) => Boolean(record.syncedLyrics?.trim()))
+  const pool = synced.length > 0 ? synced : usable
+  if (duration > 0) {
+    return [...pool].sort((a, b) => recordGap(a, duration) - recordGap(b, duration))[0] ?? null
+  }
+  return pool[0] ?? null
+}
+
 async function search(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
   const params = new URLSearchParams({ q: artistName ? `${artistName} ${trackName}` : trackName })
   const list = await request<LrclibRecord[]>(`${API}/search?${params}`)
   if (!Array.isArray(list) || list.length === 0) return null
-  const usable = list.filter(hasLyrics)
-  if (usable.length === 0) return null
-  if (duration > 0) {
-    const tolerance = Math.max(10, duration * 0.08)
-    const matching = usable.filter((record) => recordGap(record, duration) <= tolerance)
-    const pool = (matching.length > 0 ? matching : usable).sort((a, b) => recordGap(a, duration) - recordGap(b, duration))
-    return pool.find((record) => record.syncedLyrics?.trim()) ?? pool[0] ?? null
-  }
-  // A hit that actually carries timed lyrics beats one with only plain text.
-  return usable.find((record) => record.syncedLyrics?.trim()) ?? usable.find((record) => record.plainLyrics?.trim()) ?? null
+  return pickBestRecord(list, duration)
 }
 
 /** True when a record carries any usable lyric text; narrows away `null`. */
@@ -887,15 +1011,18 @@ function toLyrics(record: LrclibRecord): Lyrics | null {
     ? record.plainLyrics.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0)
     : []
   if (synced.length === 0 && plain.length === 0) return null
-  return { synced, plain }
+  const lyrics: Lyrics = { synced, plain }
+  if (typeof record.duration === 'number' && Number.isFinite(record.duration) && record.duration > 0) {
+    lyrics.providerDuration = Math.round(record.duration * 100) / 100
+  }
+  return lyrics
 }
 
-/** Exact `/get` first, then a free-text `/search`; `null` when neither yields a usable record. */
+/** Exact `/get` plus free-text `/search`; pick the synced candidate closest to the track duration. */
 async function lookup(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
   const exact = artistName ? await request<LrclibRecord>(exactUrl(trackName, artistName, duration)) : null
-  if (hasLyrics(exact)) return exact
   const found = await search(trackName, artistName, duration)
-  return hasLyrics(found) ? found : null
+  return pickBestRecord([exact, found], duration)
 }
 
 /** Look a track up on LRCLIB; `null` means the database has nothing for it. */

@@ -80,12 +80,9 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
     setSaving(true)
     try {
       // A picked file is uploaded to shared storage first; the override then holds a durable public
-      // URL instead of a device-local data URL.
+      // URL instead of a device-local data URL. A failed upload stops the save.
       if (pendingImage) {
-        const uploaded = await uploadArtistImage(track.id, pendingImage)
-        if (uploaded) override.cover = uploaded
-        else if (fields.cover.trim()) override.cover = fields.cover.trim()
-        else throw new Error('Image upload failed')
+        override.cover = await uploadArtistImage(track.id, pendingImage)
       } else if (fields.cover.trim()) {
         override.cover = fields.cover.trim()
       }

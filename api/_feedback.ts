@@ -44,15 +44,46 @@ const MAX_PAGE = 300
 const MAX_NAME = 120
 const MAX_USAGE = 200
 const MAX_DEVICE = 128
-const MAX_BODY_BYTES = 64 * 1024
+/** Allows a bounded image attachment (2.5 MB raw image -> ~3.4 MB base64 plus JSON). */
+const MAX_BODY_BYTES = 4 * 1024 * 1024
 /** Max access token size accepted inside the JSON body (large Supabase JWTs live here, not in headers). */
 const MAX_TOKEN = 40 * 1024
-const TELEGRAM_TIMEOUT_MS = 5000
+const TELEGRAM_TIMEOUT_MS = 15000
+/** Raw image limit; base64 plus overhead stays below the serverless request body limit. */
+const MAX_IMAGE_BYTES = Math.floor(2.5 * 1024 * 1024)
+const IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/
 /** Quick reactions the chat offers; the API rejects anything else. */
 const REACTIONS = ['👍', '❤️', '😂', '🎉', '🙏']
 const MESSAGE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** A validated feedback report plus the light context captured client-side. */
+export interface FeedbackContextTrack {
+  title: string
+  artist: string
+  duration?: number
+  currentTime?: number
+}
+
+export interface FeedbackContext {
+  track?: FeedbackContextTrack | null
+  view?: {
+    path?: string
+    nowPlaying?: boolean
+    lyrics?: boolean
+  }
+  viewport?: {
+    width: number
+    height: number
+  }
+}
+
+export interface FeedbackAttachment {
+  mime: string
+  base64: string
+  name: string
+  size: number
+}
+
+/** A validated feedback report plus the light context and optional image captured client-side. */
 export interface FeedbackInput {
   message: string
   deviceId?: string
@@ -60,6 +91,8 @@ export interface FeedbackInput {
   usage?: string
   lang?: string
   page?: string
+  context?: FeedbackContext
+  attachment?: FeedbackAttachment
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -97,12 +130,98 @@ function messageId(value: unknown): string | undefined {
   return MESSAGE_ID_RE.test(id) ? id : undefined
 }
 
-/** Validate a raw request body into a report, or `null` when the message is missing / blank. */
+/** Validate an optional boolean field. */
+function flag(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
+/** Validate an optional non-negative number, clamped to a safe bound. */
+function boundedNumber(value: unknown, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
+  return Math.min(value, max)
+}
+
+/** Normalise the optional client context snapshot, dropping unknown or malformed fields. */
+function normalizeContext(value: unknown): FeedbackContext | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  const out: FeedbackContext = {}
+
+  if (raw.track === null) out.track = null
+  else if (raw.track && typeof raw.track === 'object') {
+    const track = raw.track as Record<string, unknown>
+    const title = field(track.title, 120)
+    const artist = field(track.artist, 120)
+    if (title || artist) {
+      const duration = boundedNumber(track.duration, 24 * 60 * 60)
+      const currentTime = boundedNumber(track.currentTime, 24 * 60 * 60)
+      out.track = {
+        title: title ?? 'Unknown',
+        artist: artist ?? 'Unknown',
+        ...(duration !== undefined ? { duration } : {}),
+        ...(currentTime !== undefined ? { currentTime } : {}),
+      }
+    }
+  }
+
+  if (raw.view && typeof raw.view === 'object') {
+    const view = raw.view as Record<string, unknown>
+    const path = field(view.path, 300)
+    const nowPlaying = flag(view.nowPlaying)
+    const lyrics = flag(view.lyrics)
+    if (path || nowPlaying !== undefined || lyrics !== undefined) {
+      out.view = {
+        ...(path ? { path } : {}),
+        ...(nowPlaying !== undefined ? { nowPlaying } : {}),
+        ...(lyrics !== undefined ? { lyrics } : {}),
+      }
+    }
+  }
+
+  if (raw.viewport && typeof raw.viewport === 'object') {
+    const viewport = raw.viewport as Record<string, unknown>
+    const width = boundedNumber(viewport.width, 10000)
+    const height = boundedNumber(viewport.height, 10000)
+    if (width && height) out.viewport = { width: Math.round(width), height: Math.round(height) }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+type AttachmentParse = { ok: true; value?: FeedbackAttachment } | { ok: false }
+
+/** Validate an optional image data URL (type + decoded size) and extract its bytes for Telegram. */
+function parseAttachment(value: unknown): AttachmentParse {
+  if (value === undefined || value === null) return { ok: true }
+  if (typeof value !== 'object') return { ok: false }
+  const raw = value as Record<string, unknown>
+  const dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl.trim() : ''
+  if (!dataUrl || dataUrl.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 100) return { ok: false }
+  const match = IMAGE_DATA_URL.exec(dataUrl)
+  if (!match) return { ok: false }
+  const mime = match[1].toLowerCase()
+  const base64 = match[2]
+  const bytes = Buffer.from(base64, 'base64')
+  if (bytes.length <= 0 || bytes.length > MAX_IMAGE_BYTES) return { ok: false }
+  const rawName = field(raw.name, 120) ?? 'screenshot'
+  let cleanedName = ''
+  for (const ch of rawName) {
+    const code = ch.charCodeAt(0)
+    if (code >= 32 && code !== 127) cleanedName += ch
+  }
+  const name = cleanedName.trim() || 'screenshot'
+  return { ok: true, value: { mime, base64, name, size: bytes.length } }
+}
+
+/** Validate a raw request body into a report, or `null` when the message or attachment is invalid. */
 export function normalizeFeedback(body: unknown): FeedbackInput | null {
   if (!body || typeof body !== 'object') return null
   const raw = body as Record<string, unknown>
   const message = field(raw.message, MAX_MESSAGE)
   if (!message) return null
+  const attachment = parseAttachment(raw.attachment)
+  if (!attachment.ok) return null
+  const context = normalizeContext(raw.context)
   return {
     message,
     deviceId: field(raw.deviceId, MAX_DEVICE),
@@ -110,6 +229,8 @@ export function normalizeFeedback(body: unknown): FeedbackInput | null {
     usage: field(raw.usage, MAX_USAGE),
     lang: field(raw.lang, 8),
     page: field(raw.page, MAX_PAGE),
+    ...(context ? { context } : {}),
+    ...(attachment.value ? { attachment: attachment.value } : {}),
   }
 }
 
@@ -121,8 +242,19 @@ function escapeMarkdown(value: string): string {
   return value.replace(/[_*`[]/g, (ch) => `\\${ch}`)
 }
 
-/** The text the developer receives, with a little context so the report is actionable. */
-export function formatFeedback(input: FeedbackInput, when = new Date(), threadId?: string): string {
+/** Compact clock string for track timing (`m:ss` or `h:mm:ss`). */
+function formatClock(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${minutes}:${String(secs).padStart(2, '0')}`
+}
+
+/** Header lines shared by the full report and the compact photo caption. */
+function headerLines(input: FeedbackInput, threadId?: string): string[] {
   const lines = [
     '📬 *User feedback / bug report:*',
     '',
@@ -130,7 +262,59 @@ export function formatFeedback(input: FeedbackInput, when = new Date(), threadId
   ]
   if (input.usage) lines.push(`⏱ Experience: ${escapeMarkdown(input.usage)}`)
   if (threadId) lines.push(`🧵 Thread: ${threadId.slice(0, 8)}`)
+  return lines
+}
+
+/** Optional technical context block: track timing, screen state and viewport. */
+function contextLines(context?: FeedbackContext): string[] {
+  if (!context) return []
+  const lines: string[] = []
+  if (context.track) {
+    lines.push(`🎵 Track: ${escapeMarkdown(context.track.title)} — ${escapeMarkdown(context.track.artist)}`)
+    const timing: string[] = []
+    if (context.track.duration !== undefined) timing.push(`duration ${formatClock(context.track.duration)}`)
+    if (context.track.currentTime !== undefined) timing.push(`position ${formatClock(context.track.currentTime)}`)
+    if (timing.length > 0) lines.push(`⏱ ${timing.join(' · ')}`)
+  } else if (context.track === null) {
+    lines.push('🎵 Track: none')
+  }
+  if (context.view) {
+    const parts: string[] = []
+    if (context.view.path) parts.push(`view ${escapeMarkdown(context.view.path)}`)
+    if (context.view.nowPlaying !== undefined) parts.push(`player ${context.view.nowPlaying ? 'open' : 'closed'}`)
+    if (context.view.lyrics !== undefined) parts.push(`lyrics ${context.view.lyrics ? 'open' : 'closed'}`)
+    if (parts.length > 0) lines.push(`🧭 Screen: ${parts.join(' · ')}`)
+  }
+  if (context.viewport) lines.push(`📐 Viewport: ${context.viewport.width}x${context.viewport.height}`)
+  return lines
+}
+
+/** Compact caption used when a long report must continue in a second Telegram message. */
+function formatPhotoCaption(input: FeedbackInput, threadId?: string): string {
+  const lines = headerLines(input, threadId)
+  const ctx = contextLines(input.context)
+  if (ctx.length > 0) lines.push('', '🧭 Context:', ...ctx)
+  lines.push(
+    '',
+    `🖼 ${escapeMarkdown(input.attachment?.name ?? 'Screenshot')}`,
+    '',
+    '📝 Full message follows in the next message.',
+    '',
+    '↩ Reply to the next message to answer the user.',
+  )
+  return lines.join('\n').slice(0, 1024)
+}
+
+/** The text the developer receives, with compact context so the report is actionable. */
+export function formatFeedback(input: FeedbackInput, when = new Date(), threadId?: string): string {
+  const lines = headerLines(input, threadId)
+  const ctx = contextLines(input.context)
+  if (ctx.length > 0) lines.push('', '🧭 Context:', ...ctx)
   lines.push('', '📝 Message:', escapeMarkdown(input.message))
+  if (input.attachment) {
+    const kb = Math.max(1, Math.round(input.attachment.size / 1024))
+    lines.push('', `🖼 Image attached: ${escapeMarkdown(input.attachment.name)} (${kb} KB)`)
+  }
   const meta: string[] = []
   if (input.lang) meta.push(`lang: ${input.lang}`)
   if (input.page) meta.push(`page: ${input.page}`)
@@ -157,8 +341,24 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-/** Forward a message to the developer's Telegram chat and return the sent message id. */
-async function sendTelegramMessage(text: string): Promise<number | null> {
+interface TelegramApiData {
+  ok?: boolean
+  result?: { message_id?: number }
+  description?: string
+}
+
+/** Parse a Telegram Bot API response into the sent message id, logging failures. */
+async function telegramMessageId(res: Response, label: string): Promise<number | null> {
+  const data = (await res.json().catch(() => null)) as TelegramApiData | null
+  if (!res.ok || !data?.ok) {
+    console.error(`[feedback] Telegram ${label} responded ${res.status}: ${data?.description ?? 'unknown error'}`)
+    return null
+  }
+  return typeof data.result?.message_id === 'number' ? data.result.message_id : null
+}
+
+/** Forward a text message to the developer's Telegram chat and return the sent message id. */
+async function sendTelegramMessage(text: string, replyToMessageId?: number): Promise<number | null> {
   const { token, adminChatId } = telegramConfig()
   if (!token || !adminChatId) {
     console.error(`[feedback] Telegram env vars are missing (${telegramEnvIssue()}); feedback was not forwarded`)
@@ -175,23 +375,73 @@ async function sendTelegramMessage(text: string): Promise<number | null> {
         text,
         parse_mode: 'Markdown',
         disable_web_page_preview: true,
+        ...(replyToMessageId !== undefined ? { reply_to_message_id: replyToMessageId } : {}),
       }),
       signal: controller.signal,
     })
-    const data = (await res.json().catch(() => null)) as
-      | { ok?: boolean; result?: { message_id?: number }; description?: string }
-      | null
-    if (!res.ok || !data?.ok) {
-      console.error(`[feedback] Telegram responded ${res.status}: ${data?.description ?? 'unknown error'}`)
-      return null
-    }
-    return typeof data.result?.message_id === 'number' ? data.result.message_id : null
+    return await telegramMessageId(res, 'sendMessage')
   } catch (error) {
     console.error('[feedback] Telegram forward failed:', error instanceof Error ? error.message : error)
     return null
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** Upload an image attachment to Telegram with a Markdown caption and return the sent message id. */
+async function sendTelegramPhoto(
+  attachment: FeedbackAttachment,
+  caption: string,
+  replyToMessageId?: number,
+): Promise<number | null> {
+  const { token, adminChatId } = telegramConfig()
+  if (!token || !adminChatId) {
+    console.error(`[feedback] Telegram env vars are missing (${telegramEnvIssue()}); feedback was not forwarded`)
+    return null
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TELEGRAM_TIMEOUT_MS)
+  try {
+    const form = new FormData()
+    form.append('chat_id', adminChatId)
+    form.append('caption', caption.slice(0, 1024))
+    form.append('parse_mode', 'Markdown')
+    if (replyToMessageId !== undefined) form.append('reply_to_message_id', String(replyToMessageId))
+    const bytes = new Uint8Array(Buffer.from(attachment.base64, 'base64'))
+    form.append('photo', new Blob([bytes], { type: attachment.mime }), attachment.name)
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    })
+    return await telegramMessageId(res, 'sendPhoto')
+  } catch (error) {
+    console.error('[feedback] Telegram photo upload failed:', error instanceof Error ? error.message : error)
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Deliver a report to Telegram. Text-only reports stay one message. With an image, a short report
+ * fits in one photo caption; a long report sends the photo with a compact context caption, then
+ * the full text as a reply so the stored message id still drives the admin Reply loop.
+ */
+async function forwardFeedbackToTelegram(
+  input: FeedbackInput,
+  text: string,
+  threadId?: string,
+): Promise<number | null> {
+  if (!input.attachment) return sendTelegramMessage(text)
+  if (text.length <= 1024) {
+    const photoId = await sendTelegramPhoto(input.attachment, text)
+    return photoId ?? (await sendTelegramMessage(text))
+  }
+  const photoId = await sendTelegramPhoto(input.attachment, formatPhotoCaption(input, threadId))
+  if (photoId === null) return sendTelegramMessage(text)
+  const textId = await sendTelegramMessage(text, photoId)
+  return textId ?? photoId
 }
 
 function queryParam(url: string | undefined, name: string): string | undefined {
@@ -379,9 +629,14 @@ async function handleReact(req: IncomingMessage, body: Record<string, unknown>):
 }
 
 async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status: number; body: unknown }> {
-  const input = normalizeFeedback(raw)
-  if (!input) return { status: 400, body: { error: 'A message is required' } }
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  const input = normalizeFeedback(raw)
+  if (!input) {
+    if (rawObj && field(rawObj.message, MAX_MESSAGE) && !parseAttachment(rawObj.attachment).ok) {
+      return { status: 400, body: { error: 'Image attachment is invalid or too large (max 2.5 MB, PNG/JPEG/WebP)' } }
+    }
+    return { status: 400, body: { error: 'A message is required' } }
+  }
   const accessToken = accessTokenFrom(req, rawObj)
 
   const config = storeConfig()
@@ -390,7 +645,7 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
 
   if (!config) {
     console.error(`[feedback] Supabase env vars are missing (${storeEnvIssue()}); message was not stored`)
-    const telegramId = await sendTelegramMessage(text)
+    const telegramId = await forwardFeedbackToTelegram(input, text)
     return {
       status: 200,
       body: { ok: true, persisted: false, telegramDelivered: telegramId !== null, message: null },
@@ -429,7 +684,7 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
   // Forward once (with the thread id when saved), then store the Telegram message id so a Telegram
   // Reply can always map back to this exact thread.
   const telegramText = savedMessage && thread ? formatFeedback(input, new Date(), thread.id) : text
-  const telegramId = await sendTelegramMessage(telegramText)
+  const telegramId = await forwardFeedbackToTelegram(input, telegramText, thread?.id)
   telegramDelivered = telegramId !== null
   if (savedMessage && config && telegramId !== null) {
     try {

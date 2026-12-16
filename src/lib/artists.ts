@@ -75,13 +75,20 @@ export function artistHref(name: string): string {
 /**
  * Cache-bust a shared artist portrait with its override's `updatedAt`, so a replaced image is
  * re-fetched instead of being served from the browser cache (or the service-worker `artwork`
- * cache, which keys by URL). Any query string is preserved and a URL that already carries a `v`
- * parameter is left untouched; `undefined` passes straight through.
+ * cache, which keys by URL). Other query parameters and any hash are preserved, and an existing
+ * `v` parameter is replaced so reusing the same image URL still loads the new version.
  */
 export function withImageVersion(url: string | undefined, version: number | undefined): string | undefined {
   if (!url || !version) return url
-  if (/[?&]v=/.test(url)) return url
-  return `${url}${url.includes('?') ? '&' : '?'}v=${version}`
+  if (/^(data|blob):/i.test(url)) return url
+  const hashIndex = url.indexOf('#')
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : ''
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url
+  const queryIndex = base.indexOf('?')
+  const path = queryIndex >= 0 ? base.slice(0, queryIndex) : base
+  const params = new URLSearchParams(queryIndex >= 0 ? base.slice(queryIndex + 1) : '')
+  params.set('v', String(version))
+  return `${path}?${params.toString()}${hash}`
 }
 
 /** Decode a `:name` route param; falls back to the raw value if it is not a valid escape. */

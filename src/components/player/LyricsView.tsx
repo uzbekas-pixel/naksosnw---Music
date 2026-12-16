@@ -6,20 +6,24 @@ import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
 import {
   buildWordSweepWindows,
+  computeAutoSyncOffset,
   deleteCachedLyrics,
   deleteSubmittedLyrics,
   estimateLineVocalDuration,
   fetchLyrics,
   normalizeLyricsTiming,
   previewOffsetSeconds,
+  readAutoSyncOffset,
   readCachedLyrics,
   readSubmittedLyrics,
   refineWithEnvelope,
   submitLyrics,
+  writeAutoSyncOffset,
   writeCachedLyrics,
 } from '@/services/lyrics'
 import type { LyricLine, LyricWord, Lyrics, WordSweepWindow } from '@/services/lyrics'
-import { scanEnergy } from '@/audio/scan'
+import { hasAnalyser } from '@/audio/graph'
+import { scanEnergy, scanIntroEnergy } from '@/audio/scan'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useLocalTracks } from '@/store/localTracks'
 import {
@@ -257,6 +261,24 @@ function useLiveSync(
   return clock.rows === rows && clock.offset === offset ? clock.sync : NO_SYNC
 }
 
+/**
+ * Run a calibration/scan pass without disturbing the listener: remember the exact playhead and play
+ * state, let the pass seek freely, then snap back to where the user was.
+ */
+async function withPlaybackPreserved<T>(pass: () => Promise<T>): Promise<T> {
+  const player = usePlayer.getState()
+  const savedTime = useProgress.getState().currentTime
+  const wasPlaying = player.status === 'playing'
+  player.pause()
+  try {
+    return await pass()
+  } finally {
+    const live = usePlayer.getState()
+    live.seek(savedTime)
+    if (wasPlaying) live.play()
+  }
+}
+
 /** Split a plain line into word tokens that keep their trailing spacing for exact layout. */
 function splitTokens(text: string): SweepToken[] {
   return (text.match(/\S+\s*/g) ?? []).map((part) => ({ text: part }))
@@ -438,12 +460,13 @@ export function LyricsView({
   })
   const [reloadKey, setReloadKey] = useState(0)
 
+  // Automatic intro-delay offset cached per track, so listeners never adjust timing by hand.
+  const [autoSyncOffset, setAutoSyncOffset] = useState(() => readAutoSyncOffset(track.id) ?? 0)
+
   // Add-lyrics flow state: the paste panel, the generated draft, and the text kept for re-editing.
   const [phase, setPhase] = useState<Phase>('idle')
   const [draft, setDraft] = useState<Lyrics | null>(null)
   const [draftText, setDraftText] = useState('')
-  // True while a calibration pass is scanning the track: disables the button and shows progress.
-  const [calibrating, setCalibrating] = useState(false)
 
   // Admin moderation: only where the Admin Panel itself is reachable, plus a two-tap confirmation.
   const isAdmin = useIsAdmin()
@@ -468,6 +491,7 @@ export function LyricsView({
           ? { lyrics: submitted.lyrics, status: 'ready' }
           : { lyrics: null, status: 'loading' },
     )
+    setAutoSyncOffset(readAutoSyncOffset(track.id) ?? 0)
     setPhase('idle')
     setDraft(null)
     setDraftText('')
@@ -504,6 +528,7 @@ export function LyricsView({
   const { lyrics, status } = state
   // Prefer the track's own duration; fall back to the live progress duration until it is known.
   const liveDuration = useProgress((s) => s.duration)
+  const durationReady = useProgress((s) => s.durationReady)
   const durationForTiming = track.duration && track.duration > 0 ? track.duration : liveDuration
 
   // While previewing/submitting, the panel renders the generated draft; otherwise the fetched lyrics.
@@ -573,9 +598,12 @@ export function LyricsView({
 
   // Active row + intro countdown, sampled from the live playhead every animation frame (see
   // `useLiveSync`) so the highlight tracks the sung words instead of the media element's ~4 Hz tick.
+  // Positive autoSyncOffset means the playing audio has an extra intro, so the lyric clock lags
+  // behind the playhead by that many seconds. Previews use their own positive previewOffset.
+  const syncPlayheadShift = previewOffset - autoSyncOffset
   const { index: activeIndex, intro: introStage, occurrence: activeOccurrence } = useLiveSync(
     rows,
-    previewOffset,
+    syncPlayheadShift,
     applyWordSweep,
   )
   const activeKey = activeIndex >= 0 && activeOccurrence >= 0 ? `${activeIndex}:${activeOccurrence}` : ''
@@ -585,8 +613,8 @@ export function LyricsView({
   useLayoutEffect(() => {
     renderedKeyRef.current = activeKey
     if (!activeKey || !rows) return
-    applyWordSweep(livePlaybackTime() + previewOffset, activeIndex, activeOccurrence)
-  }, [activeKey, rows, previewOffset, activeIndex, activeOccurrence, applyWordSweep])
+    applyWordSweep(livePlaybackTime() + syncPlayheadShift, activeIndex, activeOccurrence)
+  }, [activeKey, rows, syncPlayheadShift, activeIndex, activeOccurrence, applyWordSweep])
 
   // Lines offered to the lyrics share card: the visible (non-empty) rows, or the plain lines.
   const shareLines = useMemo(() => {
@@ -606,12 +634,12 @@ export function LyricsView({
   /** Seek to the next still-upcoming occurrence of a repeated row, else restart it from the top. */
   const seekRow = useCallback(
     (row: LyricRow) => {
-      // Row times are full-song time; a preview plays from `previewOffset`, so seek in clip time.
-      const now = livePlaybackTime() + previewOffset
+      // Row times are lyric time; convert to the playing audio timeline for previews and intro delays.
+      const now = livePlaybackTime() + syncPlayheadShift
       const target = row.times.find((time) => time > now + 0.05) ?? row.time
-      seek(Math.max(0, target - previewOffset))
+      seek(Math.max(0, target - previewOffset + autoSyncOffset))
     },
-    [previewOffset, seek],
+    [previewOffset, autoSyncOffset, syncPlayheadShift, seek],
   )
 
   // Add-lyrics handlers: paste → live preview → share, then save under the normalised track key.
@@ -619,6 +647,13 @@ export function LyricsView({
     setDraftText(text)
     setDraft(generated)
     setPhase('preview')
+    if (generated.synced.length === 0) return
+    // Refine the generated draft automatically, with no manual calibration button in the UI.
+    void withPlaybackPreserved(async () => {
+      const envelope = isYouTubeFallbackActive() ? null : await scanEnergy(durationForTiming)
+      const synced = refineWithEnvelope(generated.synced, durationForTiming, envelope)
+      setDraft((current) => (current && current.synced === generated.synced ? { ...current, synced } : current))
+    })
   }
   const shareDraft = () => {
     if (!draft || draft.synced.length === 0) return
@@ -645,43 +680,33 @@ export function LyricsView({
     useLocalTracks.getState().notify('ok', t('lyrics.deleted'))
   }
 
-  /**
-   * Run a calibration pass without disturbing the listener: remember the exact playhead and play
-   * state, let the pass seek freely through the track, then snap back to where the user was — so a
-   * calibration never kicks them to another song or leaves them at the wrong timestamp.
-   */
-  const runPreservingPlayback = async (pass: () => Promise<void>) => {
-    const player = usePlayer.getState()
-    const savedTime = useProgress.getState().currentTime
-    const wasPlaying = player.status === 'playing'
-    player.pause()
-    try {
-      await pass()
-    } finally {
-      const live = usePlayer.getState()
-      live.seek(savedTime)
-      if (wasPlaying) live.play()
+  // Automatic intro alignment: once the real audio duration is known, compute and cache the
+  // per-track offset in the background. A matched LRC duration gap in the intro margin is enough;
+  // when a Web Audio analyser is available, a short opening energy scan refines the delay. A
+  // YouTube-iframe source or device without an analyser simply uses the safe duration check.
+  useEffect(() => {
+    if (phase !== 'idle' || track.isShortPreview) return
+    if (!playbackLyrics || playbackLyrics.synced.length === 0) return
+    if (readAutoSyncOffset(track.id) !== undefined) return
+    // Wait for the real audio duration; a metadata hint can differ from the playing upload.
+    if (!durationReady || !(liveDuration > 0)) return
+    let cancelled = false
+    void (async () => {
+      let scan = null
+      if (hasAnalyser() && !isYouTubeFallbackActive()) {
+        scan = await withPlaybackPreserved(() => scanIntroEnergy(liveDuration))
+      }
+      if (cancelled) return
+      const offset = writeAutoSyncOffset(
+        track.id,
+        computeAutoSyncOffset(playbackLyrics, liveDuration, scan),
+      )
+      setAutoSyncOffset(offset)
+    })()
+    return () => {
+      cancelled = true
     }
-  }
-
-  /**
-   * Quick calibration pass: scan the track's loudness envelope and snap each generated line to the
-   * nearest vocal onset, refining the draft so the highlight lines up with the singing. A device
-   * without the Web Audio analyser — or a YouTube-iframe source — keeps the structural estimate.
-   */
-  const calibrate = async () => {
-    if (!draft || draft.synced.length === 0 || calibrating) return
-    setCalibrating(true)
-    try {
-      await runPreservingPlayback(async () => {
-        const envelope = isYouTubeFallbackActive() ? null : await scanEnergy(durationForTiming)
-        const synced = refineWithEnvelope(draft.synced, durationForTiming, envelope)
-        setDraft((current) => (current ? { ...current, synced } : current))
-      })
-    } finally {
-      setCalibrating(false)
-    }
-  }
+  }, [phase, track.id, track.isShortPreview, playbackLyrics, liveDuration, durationReady])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -800,8 +825,23 @@ export function LyricsView({
   let body: ReactNode
   if (status === 'loading' && phase === 'idle') {
     body = (
-      <div className="grid h-full w-full place-items-center">
-        <p className="animate-pulse text-sm text-dim">{t('lyrics.loading')}</p>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+        aria-label={t('lyrics.loading')}
+        className="mx-auto flex h-full w-full max-w-3xl flex-col items-center justify-center gap-4 px-14 sm:px-16 md:px-16 lg:px-20 xl:px-24"
+      >
+        <span className="sr-only">{t('lyrics.loading')}</span>
+        <div className="flex w-full flex-col items-center gap-3.5" aria-hidden="true">
+          {[64, 48, 72, 42, 58].map((width, i) => (
+            <span
+              key={i}
+              className="block h-3.5 animate-pulse rounded-full bg-fg/10 motion-reduce:animate-none"
+              style={{ width: `${width}%` }}
+            />
+          ))}
+        </div>
       </div>
     )
   } else if ((status !== 'ready' || !lyrics) && phase !== 'preview' && phase !== 'thanks') {
@@ -946,7 +986,7 @@ export function LyricsView({
         )}
       </div>
 
-      {/* Preview bar: the generated lyrics render live above, so the user can check the sync. */}
+      {/* Preview bar: the generated lyrics render live above and auto-calibrate in the background. */}
       {rows && phase === 'preview' && (
         <div className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-gradient-to-b from-base/95 via-base/70 to-transparent px-3 pb-8 pt-2">
           <button
@@ -957,14 +997,6 @@ export function LyricsView({
             {t('action.back')}
           </button>
           <span className="min-w-0 flex-1 truncate text-center text-[11px] text-dim">{t('lyrics.previewHint')}</span>
-          <button
-            type="button"
-            onClick={calibrate}
-            disabled={calibrating}
-            className="shrink-0 rounded-full border border-line px-2.5 py-1 text-xs text-fg transition-colors hover:bg-raised disabled:opacity-50"
-          >
-            {calibrating ? t('lyrics.calibrating') : t('lyrics.calibrate')}
-          </button>
           <button
             type="button"
             onClick={shareDraft}

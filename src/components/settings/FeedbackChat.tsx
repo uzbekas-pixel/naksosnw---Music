@@ -3,14 +3,18 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckIcon, PencilIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
+import { CloseIcon } from '@/components/icons'
+import { CheckIcon, ImageIcon, PencilIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
 import {
+  FEEDBACK_IMAGE_MAX_BYTES,
+  FEEDBACK_IMAGE_TYPES,
   FEEDBACK_REACTIONS,
   deleteFeedbackMessage,
   editFeedbackMessage,
@@ -18,6 +22,7 @@ import {
   markFeedbackRead,
   sendFeedback,
   toggleFeedbackReaction,
+  type FeedbackAttachment,
   type FeedbackMessage,
   type FeedbackThreadState,
 } from '@/services/feedback'
@@ -27,6 +32,20 @@ import { useSettings } from '@/store/settings'
 const MAX_MESSAGE = 2000
 const POLL_MS = 5000
 const LONG_PRESS_MS = 500
+
+function readImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result)) // data:image/...
+    reader.onerror = () => reject(new Error('Could not read image'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
 
 function formatStamp(iso: string, language: string): string {
   const date = new Date(iso)
@@ -423,6 +442,8 @@ function FeedbackChatSession() {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [includeContext, setIncludeContext] = useState(true)
+  const [attachment, setAttachment] = useState<FeedbackAttachment | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const trimmed = text.trim()
 
@@ -477,17 +498,53 @@ function FeedbackChatSession() {
     })
   }, [unreadCount])
 
+  const onPickImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    input.value = '' // allow picking the same file again after removing it
+    if (!file) return
+    setError('')
+    if (!(FEEDBACK_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+      setError(t('help.feedback.imageType'))
+      return
+    }
+    if (file.size > FEEDBACK_IMAGE_MAX_BYTES) {
+      setError(t('help.feedback.imageTooLarge'))
+      return
+    }
+    try {
+      const dataUrl = await readImageFile(file)
+      if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(dataUrl)) {
+        setError(t('help.feedback.imageType'))
+        return
+      }
+      setAttachment({
+        dataUrl,
+        name: file.name.trim().slice(0, 80) || 'screenshot',
+        mime: file.type,
+        size: file.size,
+      })
+    } catch {
+      setError(t('help.feedback.imageType'))
+    }
+  }
+
   const submit = async () => {
     if (!trimmed || sending) return
     setSending(true)
     setError('')
-    const ok = await sendFeedback({ message: trimmed })
+    const ok = await sendFeedback({
+      message: trimmed,
+      includeContext,
+      ...(attachment ? { attachment: { dataUrl: attachment.dataUrl, name: attachment.name } } : {}),
+    })
     if (!ok) {
       setSending(false)
       setError(t('help.feedback.error'))
       return
     }
     setText('')
+    setAttachment(null)
     await refresh()
     setSending(false)
   }
@@ -540,6 +597,31 @@ function FeedbackChatSession() {
       </div>
 
       <form onSubmit={onSubmit} className="space-y-2">
+        {attachment && (
+          <div className="flex items-center gap-2 rounded-xl border border-line bg-base/50 p-1.5 pr-2">
+            <img
+              src={attachment.dataUrl}
+              alt={attachment.name}
+              className="h-10 w-10 shrink-0 rounded-lg border border-line object-cover"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-medium text-fg">{attachment.name}</p>
+              <p className="text-[10px] text-dim">{formatAttachmentSize(attachment.size)}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachment(null)
+                setError('')
+              }}
+              aria-label={t('help.feedback.removeImage')}
+              title={t('help.feedback.removeImage')}
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-dim transition-colors hover:bg-raised hover:text-fg"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
         <textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -555,6 +637,27 @@ function FeedbackChatSession() {
           aria-label={t('help.feedback.placeholder')}
           className="max-h-32 w-full resize-none rounded-xl border border-line bg-base/50 px-3.5 py-2.5 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:max-h-36"
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-[11px] leading-snug text-dim">
+            <input
+              type="checkbox"
+              checked={includeContext}
+              onChange={(event) => setIncludeContext(event.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
+            />
+            <span>{t('help.feedback.attachContext')}</span>
+          </label>
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-dim transition-colors hover:border-line-strong hover:text-fg">
+            <ImageIcon size={13} />
+            {t('help.feedback.attachImage')}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="sr-only"
+              onChange={(event) => void onPickImage(event)}
+            />
+          </label>
+        </div>
         {error && <p className="text-xs text-accent">{error}</p>}
         <div className="flex items-center gap-2">
           <span className="hidden min-w-0 flex-1 truncate text-[11px] text-dim sm:inline">

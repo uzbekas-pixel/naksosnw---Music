@@ -1,3 +1,4 @@
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { setGlobalTrackOverrides, type TrackOverride } from '@/services/trackOverrides'
 import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides'
@@ -11,6 +12,9 @@ import { useOverrideStatus } from '@/store/overrideStatus'
  */
 
 const IMAGE_BUCKET = 'catalog-images'
+const OVERRIDES_BROADCAST_EVENT = 'overrides-changed'
+
+let syncChannel: RealtimeChannel | null = null
 
 interface ArtistRow {
   artist_key: string
@@ -48,13 +52,24 @@ function requireClient() {
   return supabase
 }
 
+function toMillis(value: string | number | null | undefined): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  // PostgREST may return a bigint as either a number or a numeric string.
+  if (/^\d+$/.test(trimmed)) return Number(trimmed)
+  const parsed = Date.parse(trimmed)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
 function toArtist(row: ArtistRow): ArtistOverride {
   const out: ArtistOverride = {}
   if (row.display_name) out.displayName = row.display_name
   if (row.image_url) out.imageUrl = row.image_url
   if (row.bio) out.bio = row.bio
-  const updatedAt = typeof row.updated_at === 'number' ? row.updated_at : Date.parse(row.updated_at ?? '')
-  if (Number.isFinite(updatedAt)) out.updatedAt = updatedAt
+  const updatedAt = toMillis(row.updated_at)
+  if (updatedAt !== undefined) out.updatedAt = updatedAt
   return out
 }
 
@@ -63,9 +78,18 @@ function toTrack(row: TrackRow): TrackOverride {
   if (row.title) out.title = row.title
   if (row.artist) out.artist = row.artist
   if (row.artwork) out.cover = row.artwork
-  const updatedAt = typeof row.updated_at === 'number' ? row.updated_at : Date.parse(row.updated_at ?? '')
-  if (Number.isFinite(updatedAt)) out.updatedAt = updatedAt
+  const updatedAt = toMillis(row.updated_at)
+  if (updatedAt !== undefined) out.updatedAt = updatedAt
   return out
+}
+
+/** Tell every other open client to pull the changed rows right away. */
+function notifyGlobalOverridesChanged(): void {
+  void syncChannel?.send({
+    type: 'broadcast',
+    event: OVERRIDES_BROADCAST_EVENT,
+    payload: { at: Date.now() },
+  })
 }
 
 export async function fetchArtistOverrides(): Promise<Record<string, ArtistOverride>> {
@@ -97,6 +121,7 @@ export async function publishArtistOverride(key: string, override: ArtistOverrid
       useOverrideStatus.getState().setError(`Artist override delete failed: ${formatOverrideError(error)}`)
       throw error
     }
+    notifyGlobalOverridesChanged()
     return
   }
   const { error } = await client.from('artist_overrides').upsert(
@@ -113,6 +138,7 @@ export async function publishArtistOverride(key: string, override: ArtistOverrid
     useOverrideStatus.getState().setError(`Artist override save failed: ${formatOverrideError(error)}`)
     throw error
   }
+  notifyGlobalOverridesChanged()
 }
 
 /** Upsert a track override for everyone; an empty override deletes the row instead. */
@@ -124,6 +150,7 @@ export async function publishTrackOverride(id: string, override: TrackOverride |
       useOverrideStatus.getState().setError(`Track override delete failed: ${formatOverrideError(error)}`)
       throw error
     }
+    notifyGlobalOverridesChanged()
     return
   }
   const { error } = await client.from('track_overrides').upsert(
@@ -140,6 +167,7 @@ export async function publishTrackOverride(id: string, override: TrackOverride |
     useOverrideStatus.getState().setError(`Track override save failed: ${formatOverrideError(error)}`)
     throw error
   }
+  notifyGlobalOverridesChanged()
 }
 
 /** Short stable hash, so any artist name (Cyrillic, punctuation…) maps to a safe storage folder. */
@@ -158,7 +186,8 @@ function folderFor(key: string): string {
  */
 export async function uploadArtistAvatar(key: string, image: Blob): Promise<string> {
   const client = requireClient()
-  const path = `artists/${folderFor(key)}/${Date.now()}.jpg`
+  const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const path = `artists/${folderFor(key)}/${unique}.jpg`
   const { error } = await client.storage
     .from(IMAGE_BUCKET)
     .upload(path, image, { contentType: image.type || 'image/jpeg', cacheControl: '31536000', upsert: false })
@@ -213,13 +242,19 @@ export function startGlobalOverrides(): void {
   }
   document.addEventListener('visibilitychange', onResume)
   window.addEventListener('focus', onResume)
-  // Live updates: when the admin publishes a new artist photo or override, every open client
-  // refreshes its shared copy immediately instead of waiting for a reload or focus change.
-  client
-    .channel('global-overrides-sync')
+  // Live updates: table changes and a broadcast signal from the saving client both refresh every
+  // open client immediately. The broadcast works even if the table is not in the Realtime
+  // publication, and the postgres listener stays as a second path for dashboard-side edits.
+  syncChannel = client
+    .channel('global-overrides-sync', { config: { broadcast: { self: false } } })
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'artist_overrides' },
+      () => void refreshGlobalOverrides(),
+    )
+    .on(
+      'broadcast',
+      { event: OVERRIDES_BROADCAST_EVENT },
       () => void refreshGlobalOverrides(),
     )
     .subscribe()

@@ -27,6 +27,8 @@ import { SourceBanner } from './SourceBanner'
 import { TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
 
+const LYRICS_PANEL_TRANSITION_MS = 220
+
 function DockPlayButton() {
   const t = useT()
   const status = usePlayer((s) => s.status)
@@ -83,6 +85,33 @@ export function NowPlayingModal({
     setPrevLyricsDockKey(lyricsDockKey)
     setLyricsControlsExpanded(false)
   }
+
+  // Keep the mobile lyrics layout mounted while its close animation runs. The cover stays hidden
+  // until the panel has finished leaving, so closing never resizes or enlarges the artwork.
+  const [lyricsPanelMounted, setLyricsPanelMounted] = useState(lyricsOpen)
+  const [lyricsClosing, setLyricsClosing] = useState(false)
+  const [prevLyricsOpen, setPrevLyricsOpen] = useState(lyricsOpen)
+  if (prevLyricsOpen !== lyricsOpen) {
+    setPrevLyricsOpen(lyricsOpen)
+    if (lyricsOpen) {
+      setLyricsPanelMounted(true)
+      setLyricsClosing(false)
+    } else if (lyricsPanelMounted) {
+      setLyricsClosing(true)
+    }
+  }
+  useEffect(() => {
+    if (!lyricsClosing) return
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const timer = window.setTimeout(
+      () => {
+        setLyricsClosing(false)
+        setLyricsPanelMounted(false)
+      },
+      reduceMotion ? 0 : LYRICS_PANEL_TRANSITION_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [lyricsClosing])
 
   // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
   const canStartGesture = (target: EventTarget | null) =>
@@ -170,9 +199,7 @@ export function NowPlayingModal({
 
         <div
           ref={scrollRef}
-          className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6 ${
-            lyricsOpen ? 'max-md:px-0' : ''
-          }`}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6"
         >
           {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
               middle of the sheet instead of stretching apart. The group scrolls when short. When
@@ -180,13 +207,17 @@ export function NowPlayingModal({
               takes the whole space between the source banner and the controls. */}
           <div
             className={`flex w-full flex-col ${
-              lyricsOpen ? 'max-md:min-h-full max-md:flex-1 md:my-auto md:shrink-0' : 'my-auto shrink-0'
+              lyricsPanelMounted
+                ? 'max-md:min-h-0 max-md:flex-1 md:my-auto md:shrink-0'
+                : 'my-auto shrink-0'
             }`}
           >
             <div
               className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:items-center md:py-10 ${
+                lyricsPanelMounted ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-0 max-md:py-0' : ''
+              } ${
                 lyricsOpen
-                  ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-3 max-md:py-0 md:max-w-7xl md:justify-center md:gap-10 xl:gap-12'
+                  ? 'md:max-w-7xl md:justify-center md:gap-10 xl:gap-12'
                   : 'md:max-w-4xl md:gap-14'
               }`}
             >
@@ -196,45 +227,28 @@ export function NowPlayingModal({
                   hover overlay, so nothing is clipped at the bottom of the viewport. */}
               <div
                 className={`flex min-w-0 flex-col ${
+                  lyricsPanelMounted ? 'max-md:min-h-0 max-md:flex-1' : ''
+                } ${
                   lyricsOpen
-                    ? 'max-md:min-h-0 max-md:flex-1 md:w-[min(23rem,38vw)] md:shrink-0 md:justify-center'
+                    ? 'md:w-[min(23rem,38vw)] md:shrink-0 md:justify-center'
                     : 'md:flex-1'
                 }`}
               >
                 <div
                   className={`flex min-w-0 flex-col gap-4 ${
-                    lyricsOpen ? 'max-md:min-h-0 max-md:flex-1' : 'md:flex-row md:items-center md:gap-14'
-                  }`}
+                    lyricsPanelMounted ? 'max-md:hidden' : ''
+                  } ${lyricsOpen ? '' : 'md:flex-row md:items-center md:gap-14'}`}
                 >
                   <div
                     onTouchStart={coverSwipe.onTouchStart}
                     onTouchEnd={coverSwipe.onTouchEnd}
                     className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:max-w-none ${
-                      lyricsOpen
-                        ? 'max-md:aspect-auto max-md:min-h-0 max-md:max-w-none max-md:flex-1 md:w-full'
-                        : 'md:w-[min(24rem,40vw)]'
+                      lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
                     }`}
                   >
-                    <div
-                      className={`absolute inset-0 transition-opacity duration-300 motion-reduce:transition-none ${
-                        lyricsOpen ? 'max-md:pointer-events-none max-md:opacity-0' : 'opacity-100'
-                      }`}
-                    >
+                    <div className="absolute inset-0">
                       <Artwork track={current} className="h-full w-full" />
                     </div>
-                    {/* Mobile: the lyrics take over the artwork's square — borderless, so they blend
-                        straight into the sheet instead of reading as a boxed panel. */}
-                    {lyricsOpen && (
-                      <div className="absolute inset-0 md:hidden">
-                        <div className="h-full w-full animate-fade overflow-hidden">
-                          <LyricsView
-                            key={current.id}
-                            track={current}
-                            onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
-                          />
-                        </div>
-                      </div>
-                    )}
                     {/* Desktop: hovering the cover barely dims and softly blurs it, then reveals the
                         secondary audio tools — the artwork stays clearly recognisable underneath.
                         Focus within opens it too, so the tools stay reachable by keyboard. */}
@@ -248,7 +262,11 @@ export function NowPlayingModal({
                     </div>
                   </div>
 
-                  <div className={`flex min-w-0 flex-col gap-4 md:gap-5 ${lyricsOpen ? 'max-md:hidden md:flex-none' : 'flex-1'}`}>
+                  <div
+                    className={`flex min-w-0 flex-col gap-4 md:gap-5 ${
+                      lyricsPanelMounted ? 'max-md:hidden' : ''
+                    } ${lyricsOpen ? 'md:flex-none' : 'flex-1'}`}
+                  >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <h2 className="truncate text-2xl font-semibold text-fg">{current.title}</h2>
@@ -280,12 +298,31 @@ export function NowPlayingModal({
                   </div>
                 </div>
 
+                {/* Mobile: the lyrics get their own bounded full-height panel instead of resizing
+                    the cover container, so opening them never enlarges the artwork. The panel spans
+                    the sheet width via negative margins, keeping the scroller padding stable. */}
+                {lyricsPanelMounted && (
+                  <div className="relative -mx-6 min-h-0 flex-1 overflow-hidden md:hidden">
+                    <div
+                      className={`h-full w-full [will-change:transform,opacity] motion-reduce:animate-none ${
+                        lyricsClosing ? 'animate-lyrics-panel-out' : 'animate-lyrics-panel'
+                      }`}
+                    >
+                      <LyricsView
+                        key={current.id}
+                        track={current}
+                        onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* Mobile only: the 2-row tool bar stays under the playback controls, with enough
                     padding to clear the home indicator. On desktop these tools move into the cover's
                     hover overlay, so the sheet no longer overflows a standard laptop screen. */}
                 <div
                   className={
-                    lyricsOpen
+                    lyricsPanelMounted
                       ? 'hidden'
                       : 'mt-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden'
                   }
@@ -323,8 +360,11 @@ export function NowPlayingModal({
         {/* Mobile lyrics mode: a slim dock keeps title, seek, prev/play/next and exit within
             reach while leaving the lyric scroller most of the screen. Extra tools unfold in a
             smooth grid-row transition above the compact bar instead of stacking in the flow. */}
-        {lyricsOpen && (
-          <div className="shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden">
+        {lyricsPanelMounted && (
+          <div
+            inert={!lyricsOpen}
+            className="shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden"
+          >
             <div className="backdrop-glass overflow-hidden rounded-[1.5rem] border border-white/10 bg-base/85 shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
               <div
                 id="lyrics-mobile-extra-controls"

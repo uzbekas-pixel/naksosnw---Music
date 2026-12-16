@@ -7,7 +7,7 @@ import { useAdminAccess } from '@/lib/adminAccess'
 // download the Admin Panel's code.
 const AdminView = lazy(() => import('@/views/AdminView').then((m) => ({ default: m.AdminView })))
 
-/** `/admin`: the panel for allowed hosts / verified admins, otherwise straight back home. */
+/** `/admin`: the panel for server-verified admins (or local no-cloud development), otherwise home. */
 export function AdminRoute() {
   const { allowed, checking } = useAdminAccess()
   if (checking) return <LoadingState />

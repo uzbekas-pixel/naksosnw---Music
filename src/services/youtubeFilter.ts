@@ -92,6 +92,12 @@ export function parseTrackTitle(raw: string, channel?: string): { title: string;
 const DERIVATIVE =
   /\b(remix|cover|slowed|reverb|karaoke|instrumental|session|nightcore|sped[ -]?up|\b8d\b|mashup|medley|loop|hour|mixtape)\b/i
 
+/** Clean studio audio uploads are preferred so timestamps match official lyrics. */
+const CLEAN_AUDIO_TITLE = /\b(?:official\s+audio|audio\s+only|lyric\s+audio|lyrics?\s+audio|topic)\b|official\s+audio/i
+/** Music-video and live uploads often have extra intros that break lyric timing. */
+const VIDEO_UPLOAD_TITLE = /\b(?:official\s+(?:music\s+)?video|music\s+video|videoclip)\b|(?:^|[\s\-–—([\]])(?:mv|m\s*\/\s*v)(?:$|[\s\-–—)\]])|клип|видеоклип/i
+const LIVE_UPLOAD_TITLE = /\b(?:live|concert|festival|performance)\b|лайв|концерт/i
+
 /** Drop non-songs: livestreams and anything too long to be the track the user asked for. */
 function isSong(entry: YouTubeEntry): boolean {
   if (entry.liveStatus && entry.liveStatus !== 'not_live') return false
@@ -205,7 +211,7 @@ function isGenericUpload(entry: YouTubeEntry, query: string): boolean {
  * Higher is more relevant. The artist's own channel and a popular upload lift the true original to the
  * top, while generic re-upload channels, derivative edits and long compilations push a row down.
  */
-function relevance(entry: YouTubeEntry, query: string, position: number): number {
+function relevance(entry: YouTubeEntry, query: string, position: number, targetDuration = 0): number {
   const raw = entry.title ?? ''
   const channel = entry.channel ?? ''
   const title = cleanTitle(raw).toLowerCase()
@@ -217,8 +223,17 @@ function relevance(entry: YouTubeEntry, query: string, position: number): number
     else if (title.startsWith(q)) score += 45
     else if (title.includes(q)) score += 25
   }
-  if (TOPIC_CHANNEL.test(channel)) score += 50
+  if (TOPIC_CHANNEL.test(channel)) score += 80
   else if (/VEVO$/i.test(channel)) score += 35
+
+  // Clean studio audio and Topic channels are the safest lyric-sync sources.
+  if (CLEAN_AUDIO_TITLE.test(raw)) score += 65
+  else if (CLEAN_AUDIO_TITLE.test(title)) score += 55
+  // Music videos, clips and live recordings often add a long intro: keep them below audio.
+  if (VIDEO_UPLOAD_TITLE.test(raw)) score -= 65
+  else if (VIDEO_UPLOAD_TITLE.test(title)) score -= 55
+  if (LIVE_UPLOAD_TITLE.test(raw)) score -= 80
+  else if (LIVE_UPLOAD_TITLE.test(title)) score -= 70
 
   // The artist's own channel is the strongest sign of the original upload.
   if (artistChannelMatch(entry, query)) score += 120
@@ -232,6 +247,15 @@ function relevance(entry: YouTubeEntry, query: string, position: number): number
   if (isGenericUpload(entry, query)) score -= 90
 
   if (DERIVATIVE.test(raw) || DERIVATIVE.test(title)) score -= 70
+  // Prefer the upload whose length matches the known track duration: exact matches keep lyric
+  // timestamps aligned, while clearly off-length videos sink.
+  if (typeof entry.duration === 'number' && entry.duration > 0 && targetDuration > 0) {
+    const gap = Math.abs(entry.duration - targetDuration)
+    if (gap <= 1) score += 85
+    else if (gap <= 2.5) score += 50
+    else if (gap <= 5) score += 20
+    else if (gap > 20) score -= 35
+  }
   // A result noticeably longer than a single is usually a mix or compilation; nudge it down.
   if (typeof entry.duration === 'number' && entry.duration > 7 * 60) score -= 15
 
@@ -287,10 +311,15 @@ function dedupe(rows: ScoredEntry[], query: string): ScoredEntry[] {
  * Score, drop non-songs / non-music, dedupe and take the top `limit`. The single entry point both
  * the local backend and the browser provider call, so their result sets line up exactly.
  */
-export function rankEntries(entries: YouTubeEntry[], query: string, limit: number): YouTubeEntry[] {
+export function rankEntries(
+  entries: YouTubeEntry[],
+  query: string,
+  limit: number,
+  targetDuration = 0,
+): YouTubeEntry[] {
   const scored = entries
     .filter((entry) => VIDEO_ID.test(entry.videoId ?? '') && Boolean(entry.title))
-    .map((entry, position) => ({ entry, score: relevance(entry, query, position) }))
+    .map((entry, position) => ({ entry, score: relevance(entry, query, position, targetDuration) }))
     .filter(({ entry }) => isSong(entry) && isMusic(entry, query))
     .sort((a, b) => b.score - a.score)
   return dedupe(scored, query)

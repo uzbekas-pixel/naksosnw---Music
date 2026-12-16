@@ -52,16 +52,16 @@ export async function deleteArtistOverride(key: string): Promise<void> {
 }
 
 /**
- * Upload a freshly picked portrait to public storage and return its durable public URL, or `null`
- * when storage is unavailable (local-only mode / a failed upload) — in which case the caller keeps
- * the existing image rather than falling back to a device-local data URL.
+ * Upload a freshly picked portrait to public storage and return its durable public URL.
+ * Errors are passed back to the caller so a failed upload is shown and never saved as a fake
+ * success with an old image URL.
  */
-export async function uploadArtistImage(key: string, blob: Blob): Promise<string | null> {
+export async function uploadArtistImage(key: string, blob: Blob): Promise<string> {
   try {
     return await uploadArtistAvatar(key, blob)
   } catch (err) {
     console.warn('[artists] image upload failed', err)
-    return null
+    throw err
   }
 }
 

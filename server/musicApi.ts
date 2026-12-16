@@ -142,7 +142,7 @@ function isHttp(url: string): boolean {
 
 /* ---------------------------------------- yt-dlp calls ---------------------------------------- */
 
-async function searchYouTube(query: string, limit: number): Promise<ApiTrack[]> {
+async function searchYouTube(query: string, limit: number, targetDuration = 0): Promise<ApiTrack[]> {
   // Ask for extra rows: the song / length / music-classification filters and the relevance sort can
   // drop or reorder many, so a wider net keeps the returned page full.
   const ask = Math.min(limit * 3, 50)
@@ -153,7 +153,7 @@ async function searchYouTube(query: string, limit: number): Promise<ApiTrack[]> 
   )) as SearchPayload
   // The relevance / music filter is shared with the browser provider, so a search resolves to the
   // same tracks whether it ran through yt-dlp here or a public API on a static deploy.
-  return rankEntries((payload.entries ?? []).map(toEntry), query, limit)
+  return rankEntries((payload.entries ?? []).map(toEntry), query, limit, targetDuration)
     .map(toApiTrack)
     .filter((t): t is ApiTrack => t !== null)
 }
@@ -293,8 +293,10 @@ async function handleSearch(res: ServerResponse, url: URL): Promise<void> {
   }
   const requested = Number(url.searchParams.get('limit'))
   const limit = Math.min(Math.max(Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_LIMIT, 1), 30)
+  const wantedDuration = Number(url.searchParams.get('duration'))
+  const targetDuration = Number.isFinite(wantedDuration) && wantedDuration > 0 ? wantedDuration : 0
   try {
-    sendJson(res, 200, { tracks: await searchYouTube(query, limit) })
+    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration) })
   } catch (error) {
     logFailure(`search "${query}" failed`, error)
     sendJson(res, 502, { error: errorMessage(error) })

@@ -24,8 +24,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const requested = Number(url.searchParams.get('limit'))
   const limit = Math.min(Math.max(Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_LIMIT, 1), 30)
+  const wantedDuration = Number(url.searchParams.get('duration'))
+  const targetDuration = Number.isFinite(wantedDuration) && wantedDuration > 0 ? wantedDuration : 0
   try {
-    sendJson(res, 200, { tracks: await searchYouTube(query, limit) })
+    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration) })
   } catch {
     sendJson(res, 502, { error: 'Search failed' })
   }

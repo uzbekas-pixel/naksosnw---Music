@@ -13,7 +13,8 @@ import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides
 /**
  * Edit an artist's photo and display name. Writes go into the shared artist override store
  * (`artist_overrides` + public image storage), so the custom image is shown everywhere and to
- * every user. Verified admins publish to every user; otherwise the edit stays on this device.
+ * every user. Verified admins publish to every user; only a no-cloud local host can save a
+ * device-local edit.
  *
  * Only reachable from the Admin Panel (`/admin`).
  */
@@ -97,13 +98,10 @@ export function ArtistEditDialog({
     setSaving(true)
     try {
       // A picked file is uploaded to shared storage first; the override then holds a durable public
-      // URL instead of a device-local data URL. If the upload fails (offline / local-only) the
-      // existing image is kept rather than a non-portable fallback.
+      // URL instead of a device-local data URL. A failed upload stops the save so the UI never
+      // reports success while the old image stays in place.
       if (pendingImage) {
-        const uploaded = await uploadArtistImage(key, pendingImage)
-        if (uploaded) override.imageUrl = uploaded
-        else if (fields.imageUrl.trim()) override.imageUrl = fields.imageUrl.trim()
-        else throw new Error('Image upload failed')
+        override.imageUrl = await uploadArtistImage(key, pendingImage)
       } else if (fields.imageUrl.trim()) {
         override.imageUrl = fields.imageUrl.trim()
       }

@@ -6,10 +6,11 @@ import { useAuth } from '@/store/auth'
 /**
  * Who may open the Admin Panel (`/admin`) and who may publish global edits.
  *
- * - On `localhost` / `127.0.0.1` the panel always opens (local development). Edits stay on this
- *   device unless the signed-in account is a verified admin.
- * - On any other host it opens only when `VITE_ENABLE_ADMIN=true` AND the signed-in account is a
- *   verified admin. Everyone else is redirected home and never downloads the panel's code.
+ * - When Supabase is configured, `/admin` opens only for a signed-in account that the server
+ *   confirms in `public.app_admins` through `is_app_admin()`. This works on every host, including
+ *   `vercel.app`, and does not depend on a build-time flag.
+ * - Only when Supabase is not configured, a local development host may open the panel for
+ *   device-local edits.
  *
  * "Verified" means the server answered `is_app_admin()` with true (see `supabase/schema.sql`). The
  * same function backs the Row Level Security policies, so the database rejects global writes from
@@ -21,9 +22,6 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 export function isLocalHost(): boolean {
   return typeof window !== 'undefined' && LOCAL_HOSTS.has(window.location.hostname)
 }
-
-export const ADMIN_ENABLED: boolean =
-  String(import.meta.env.VITE_ENABLE_ADMIN ?? '').trim().toLowerCase() === 'true'
 
 interface VerifyState {
   /** The account the current answer belongs to. */
@@ -65,9 +63,11 @@ export interface AdminAccess {
 
 export function useAdminAccess(): AdminAccess {
   const userId = useAuth((s) => s.userId)
+  const cloud = !!supabase
   const local = isLocalHost()
-  // Only ask the server when its answer can change anything.
-  const shouldVerify = !!supabase && !!userId && (local || ADMIN_ENABLED)
+  // With cloud enabled, every host uses the same signed-in admin check. Without cloud, only a
+  // local development host may open the panel for device-local edits.
+  const shouldVerify = cloud && !!userId
   const verifiedFor = useVerify((s) => s.userId)
   const status = useVerify((s) => s.status)
   const isAdmin = useVerify((s) => s.isAdmin)
@@ -79,8 +79,8 @@ export function useAdminAccess(): AdminAccess {
   const answered = shouldVerify && verifiedFor === userId && status === 'done'
   const verified = answered && isAdmin
   return {
-    allowed: local || (ADMIN_ENABLED && verified),
-    checking: !local && shouldVerify && !answered,
+    allowed: verified || (!cloud && local),
+    checking: shouldVerify && !answered,
     canPublish: verified,
   }
 }

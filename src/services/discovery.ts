@@ -234,8 +234,16 @@ export async function resolveFullLength(track: Track, signal?: AbortSignal): Pro
     fullLengthCache.delete(track.id)
   }
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
-  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal)
-  const match = results.find((row) => !isPreviewTrack(row) && sameSong(row, { artist, title }))
+  const targetDuration = track.duration && track.duration > 0 ? track.duration : 0
+  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal, targetDuration)
+  const candidates = results.filter((row) => !isPreviewTrack(row) && sameSong(row, { artist, title }))
+  const gap = (row: Track) => {
+    if (targetDuration <= 0) return 0
+    return row.duration && row.duration > 0 ? Math.abs(row.duration - targetDuration) : Number.POSITIVE_INFINITY
+  }
+  const match = targetDuration > 0
+    ? [...candidates].sort((a, b) => gap(a) - gap(b))[0]
+    : candidates[0]
   if (!match) {
     fullLengthCache.set(track.id, { value: null, at: Date.now() })
     return null
@@ -588,9 +596,16 @@ function backendToTrack(track: BackendTrack): Track | null {
 }
 
 /** YouTube search through the local backend. `null` means the backend is unavailable. */
-async function backendSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[] | null> {
+async function backendSearch(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+  targetDuration = 0,
+): Promise<Track[] | null> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) })
+  if (targetDuration > 0) params.set('duration', String(Math.round(targetDuration)))
   const data = await getJson<{ tracks?: BackendTrack[] }>(
-    `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    `${API_BASE}/search?${params}`,
     BACKEND_TIMEOUT_MS,
     signal,
   )
@@ -942,12 +957,18 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
  * where the local yt-dlp backend is absent. Results run through the exact same relevance filter a
  * local backend search does, so "konsta" resolves to the same Uzbek artist tracks in both places.
  */
-async function youtubeSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+async function youtubeSearch(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+  targetDuration = 0,
+): Promise<Track[]> {
   const entries = await invidiousSearch(query, limit, signal)
   const ranked = rankEntries(
     entries.length > 0 ? entries : await pipedSearch(query, limit, signal),
     query,
     limit,
+    targetDuration,
   )
   return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
@@ -1010,8 +1031,13 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
  * search bar, a revisited artist page, a re-clicked discovery wave — resolves at 0 ms; a stale entry
  * still resolves immediately to the caller while this function refreshes it for next time.
  */
-export async function searchOnline(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
-  const key = searchCacheKey(query, limit)
+export async function searchOnline(
+  query: string,
+  limit = PAGE_LIMIT,
+  signal?: AbortSignal,
+  targetDuration = 0,
+): Promise<Track[]> {
+  const key = searchCacheKey(query, limit, targetDuration)
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
   // A fresh entry is served straight from cache — the 0 ms path a repeated query or a revisited
   // artist takes. A stale one is still re-fetched below, then replaces what the caller already drew.
@@ -1025,7 +1051,7 @@ export async function searchOnline(query: string, limit = PAGE_LIMIT, signal?: A
     if (shared) return shared
   }
 
-  let request = runSearch(query, limit, signal).then((tracks) => {
+  let request = runSearch(query, limit, signal, targetDuration).then((tracks) => {
     put(key, tracks)
     return tracks
   })
@@ -1042,21 +1068,27 @@ export async function searchOnline(query: string, limit = PAGE_LIMIT, signal?: A
 /** In-flight searches by cache key, so two callers asking the same thing share one request. */
 const inflightSearches = new Map<string, Promise<Track[]>>()
 
-/** The cache key for a free-text lookup; the limit is part of it so two sizes never collide. */
-function searchCacheKey(query: string, limit: number): string {
-  return `search:${limit}:${query.trim().toLowerCase()}`
+/** The cache key for a free-text lookup; size and target duration keep variants apart. */
+function searchCacheKey(query: string, limit: number, targetDuration = 0): string {
+  const durationPart = targetDuration > 0 ? `:${Math.round(targetDuration)}` : ''
+  return `search:${limit}${durationPart}:${query.trim().toLowerCase()}`
 }
 
 /**
  * The cached result for a query, or null on a miss — including a *stale* one, so a caller can paint
  * it at 0 ms and let `searchOnline` revalidate in the background.
  */
-export function peekOnlineSearch(query: string, limit = PAGE_LIMIT): Track[] | null {
-  return peek<Track[]>(searchCacheKey(query, limit), SEARCH_TTL_MS)?.value ?? null
+export function peekOnlineSearch(query: string, limit = PAGE_LIMIT, targetDuration = 0): Track[] | null {
+  return peek<Track[]>(searchCacheKey(query, limit, targetDuration), SEARCH_TTL_MS)?.value ?? null
 }
 
 /** The actual search pipeline behind the cache: provider fallbacks, oracle promotion, normalisation. */
-async function runSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+async function runSearch(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+  targetDuration = 0,
+): Promise<Track[]> {
   if (signal?.aborted) return []
   // The Deezer / iTunes catalogues run in parallel with the provider chain as the "what song did the
   // user mean" oracles, but on a short, cancellable deadline: a slow catalogue must never hold up an
@@ -1066,10 +1098,10 @@ async function runSearch(query: string, limit: number, signal?: AbortSignal): Pr
   signal?.addEventListener('abort', onAbort)
   const oracles = Promise.all([deezerTopMatch(query, catalog.signal), itunesMatches(query, catalog.signal)])
   try {
-    const fromBackend = await backendSearch(query, limit, signal)
+    const fromBackend = await backendSearch(query, limit, signal, targetDuration)
     let tracks: Track[] | null = fromBackend && fromBackend.length > 0 ? fromBackend : null
     if (!tracks) {
-      const youtube = await youtubeSearch(query, limit, signal)
+      const youtube = await youtubeSearch(query, limit, signal, targetDuration)
       if (youtube.length > 0) tracks = youtube
     }
     if (!tracks) {
