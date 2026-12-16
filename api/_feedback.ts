@@ -25,13 +25,16 @@ import {
   getFeedbackMessage,
   getOrCreateThread,
   getThreadForIdentity,
+  headerAccessToken,
   listFeedbackMessages,
   markFeedbackRead,
   patchFeedbackMessage,
   resolveUserId,
   setTelegramMessageId,
   storeConfig,
+  storeEnvIssue,
   telegramConfig,
+  telegramEnvIssue,
   type FeedbackMessageRow,
   type FeedbackThreadRow,
 } from './_feedbackStore.ts'
@@ -41,8 +44,10 @@ const MAX_PAGE = 300
 const MAX_NAME = 120
 const MAX_USAGE = 200
 const MAX_DEVICE = 128
-const MAX_BODY_BYTES = 32 * 1024
-const TELEGRAM_TIMEOUT_MS = 1000
+const MAX_BODY_BYTES = 64 * 1024
+/** Max access token size accepted inside the JSON body (large Supabase JWTs live here, not in headers). */
+const MAX_TOKEN = 40 * 1024
+const TELEGRAM_TIMEOUT_MS = 5000
 /** Quick reactions the chat offers; the API rejects anything else. */
 const REACTIONS = ['👍', '❤️', '😂', '🎉', '🙏']
 const MESSAGE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -155,7 +160,10 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 /** Forward a message to the developer's Telegram chat and return the sent message id. */
 async function sendTelegramMessage(text: string): Promise<number | null> {
   const { token, adminChatId } = telegramConfig()
-  if (!token || !adminChatId) return null
+  if (!token || !adminChatId) {
+    console.error(`[feedback] Telegram env vars are missing (${telegramEnvIssue()}); feedback was not forwarded`)
+    return null
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TELEGRAM_TIMEOUT_MS)
   try {
@@ -198,26 +206,50 @@ function queryParam(url: string | undefined, name: string): string | undefined {
 interface Identity {
   userId: string | null
   deviceId?: string
+  unauthorized?: boolean
+}
+
+/**
+ * Get the Supabase access token. The client sends it in the JSON body because large JWTs (over
+ * 16 KB) trigger HTTP 431 when put in the Authorization header. A small Authorization header is
+ * still accepted as a fallback for older clients.
+ */
+function accessTokenFrom(req: IncomingMessage, body?: Record<string, unknown>): string | undefined {
+  const fromBody = body ? field(body.accessToken, MAX_TOKEN) : undefined
+  if (fromBody) return fromBody
+  return headerAccessToken(req.headers)
 }
 
 async function resolveIdentity(
   req: IncomingMessage,
   config: ReturnType<typeof storeConfig>,
   deviceId: string | undefined,
+  accessToken: string | undefined,
 ): Promise<Identity> {
-  const userId = config ? await resolveUserId(req, config) : null
-  return { userId, deviceId: userId ? undefined : deviceId }
+  if (!config) return { userId: null, deviceId: accessToken ? undefined : deviceId }
+  const userId = await resolveUserId(req, config, accessToken)
+  if (userId) return { userId }
+  if (accessToken) {
+    console.warn('[feedback] Access token was rejected; request not treated as a guest')
+    return { userId: null, unauthorized: true }
+  }
+  return { userId: null, deviceId }
 }
 
-async function handleLoad(req: IncomingMessage): Promise<{ status: number; body: unknown }> {
-  const deviceId = queryParam(req.url, 'deviceId')
+async function handleLoad(
+  req: IncomingMessage,
+  body?: Record<string, unknown>,
+): Promise<{ status: number; body: unknown }> {
+  const deviceId = (body ? field(body.deviceId, MAX_DEVICE) : undefined) ?? queryParam(req.url, 'deviceId')
+  const accessToken = accessTokenFrom(req, body)
   const config = storeConfig()
-  const identity = await resolveIdentity(req, config, deviceId)
-  if (!identity.userId && !deviceId) {
-    return { status: 400, body: { error: 'An identity is required' } }
-  }
   if (!config) {
     return { status: 200, body: { persisted: false, thread: null, messages: [], unreadCount: 0 } }
+  }
+  const identity = await resolveIdentity(req, config, deviceId, accessToken)
+  if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
+  if (!identity.userId && !identity.deviceId) {
+    return { status: 400, body: { error: 'An identity is required' } }
   }
   try {
     const thread = await getThreadForIdentity(config, identity)
@@ -235,11 +267,13 @@ async function handleLoad(req: IncomingMessage): Promise<{ status: number; body:
 
 async function handleMarkRead(req: IncomingMessage, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const deviceId = field(body.deviceId, MAX_DEVICE)
+  const accessToken = accessTokenFrom(req, body)
   const config = storeConfig()
   if (!config) return { status: 200, body: { ok: true, persisted: false } }
   try {
-    const identity = await resolveIdentity(req, config, deviceId)
-    if (!identity.userId && !deviceId) return { status: 400, body: { error: 'An identity is required' } }
+    const identity = await resolveIdentity(req, config, deviceId, accessToken)
+    if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
+    if (!identity.userId && !identity.deviceId) return { status: 400, body: { error: 'An identity is required' } }
     const thread = await getThreadForIdentity(config, identity)
     if (thread) await markFeedbackRead(config, thread.id)
     return { status: 200, body: { ok: true, persisted: true } }
@@ -256,10 +290,12 @@ async function handleEdit(req: IncomingMessage, body: Record<string, unknown>): 
 
   const config = storeConfig()
   if (!config) return { status: 503, body: { error: 'Cloud storage is not configured' } }
+  const accessToken = accessTokenFrom(req, body)
   try {
     const deviceId = field(body.deviceId, MAX_DEVICE)
-    const identity = await resolveIdentity(req, config, deviceId)
-    if (!identity.userId && !deviceId) return { status: 400, body: { error: 'An identity is required' } }
+    const identity = await resolveIdentity(req, config, deviceId, accessToken)
+    if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
+    if (!identity.userId && !identity.deviceId) return { status: 400, body: { error: 'An identity is required' } }
     const thread = await getThreadForIdentity(config, identity)
     if (!thread) return { status: 404, body: { error: 'Conversation not found' } }
     const existing = await getFeedbackMessage(config, id)
@@ -285,10 +321,12 @@ async function handleDelete(req: IncomingMessage, body: Record<string, unknown>)
 
   const config = storeConfig()
   if (!config) return { status: 503, body: { error: 'Cloud storage is not configured' } }
+  const accessToken = accessTokenFrom(req, body)
   try {
     const deviceId = field(body.deviceId, MAX_DEVICE)
-    const identity = await resolveIdentity(req, config, deviceId)
-    if (!identity.userId && !deviceId) return { status: 400, body: { error: 'An identity is required' } }
+    const identity = await resolveIdentity(req, config, deviceId, accessToken)
+    if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
+    if (!identity.userId && !identity.deviceId) return { status: 400, body: { error: 'An identity is required' } }
     const thread = await getThreadForIdentity(config, identity)
     if (!thread) return { status: 404, body: { error: 'Conversation not found' } }
     const existing = await getFeedbackMessage(config, id)
@@ -317,10 +355,12 @@ async function handleReact(req: IncomingMessage, body: Record<string, unknown>):
 
   const config = storeConfig()
   if (!config) return { status: 503, body: { error: 'Cloud storage is not configured' } }
+  const accessToken = accessTokenFrom(req, body)
   try {
     const deviceId = field(body.deviceId, MAX_DEVICE)
-    const identity = await resolveIdentity(req, config, deviceId)
-    if (!identity.userId && !deviceId) return { status: 400, body: { error: 'An identity is required' } }
+    const identity = await resolveIdentity(req, config, deviceId, accessToken)
+    if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
+    if (!identity.userId && !identity.deviceId) return { status: 400, body: { error: 'An identity is required' } }
     const thread = await getThreadForIdentity(config, identity)
     if (!thread) return { status: 404, body: { error: 'Conversation not found' } }
     const existing = await getFeedbackMessage(config, id)
@@ -341,12 +381,15 @@ async function handleReact(req: IncomingMessage, body: Record<string, unknown>):
 async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status: number; body: unknown }> {
   const input = normalizeFeedback(raw)
   if (!input) return { status: 400, body: { error: 'A message is required' } }
+  const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  const accessToken = accessTokenFrom(req, rawObj)
 
   const config = storeConfig()
   const text = formatFeedback(input)
   console.log(text)
 
   if (!config) {
+    console.error(`[feedback] Supabase env vars are missing (${storeEnvIssue()}); message was not stored`)
     const telegramId = await sendTelegramMessage(text)
     return {
       status: 200,
@@ -354,7 +397,8 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
     }
   }
 
-  const identity = await resolveIdentity(req, config, input.deviceId)
+  const identity = await resolveIdentity(req, config, input.deviceId, accessToken)
+  if (identity.unauthorized) return { status: 401, body: { error: 'Invalid session' } }
   if (!identity.userId && !identity.deviceId) {
     return { status: 400, body: { error: 'An identity is required' } }
   }
@@ -368,6 +412,7 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
       deviceId: identity.deviceId,
       displayName: input.userName,
     })
+    if (!thread) console.error('[feedback] could not find or create the feedback thread')
     if (thread) {
       savedMessage = await appendFeedbackMessage(config, {
         threadId: thread.id,
@@ -375,23 +420,31 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
         body: input.message,
         readByUser: true,
       })
-      if (savedMessage) {
-        const threadText = formatFeedback(input, new Date(), thread.id)
-        const telegramId = await sendTelegramMessage(threadText)
-        telegramDelivered = telegramId !== null
-        if (telegramId !== null) {
-          const updated = await setTelegramMessageId(config, savedMessage.id, telegramId)
-          savedMessage = updated ?? { ...savedMessage, telegram_message_id: telegramId }
-        }
-      }
+      if (!savedMessage) console.error(`[feedback] could not store the user message in thread ${thread.id}`)
     }
   } catch (err) {
     console.error('[feedback] could not save message:', err instanceof Error ? err.message : err)
   }
 
-  // If Supabase failed before forwarding, still try Telegram so the report is not lost.
-  if (!savedMessage || (!telegramDelivered && !savedMessage.telegram_message_id)) {
-    telegramDelivered = Boolean(await sendTelegramMessage(text)) || telegramDelivered
+  // Forward once (with the thread id when saved), then store the Telegram message id so a Telegram
+  // Reply can always map back to this exact thread.
+  const telegramText = savedMessage && thread ? formatFeedback(input, new Date(), thread.id) : text
+  const telegramId = await sendTelegramMessage(telegramText)
+  telegramDelivered = telegramId !== null
+  if (savedMessage && config && telegramId !== null) {
+    try {
+      const updated = await setTelegramMessageId(config, savedMessage.id, telegramId)
+      if (!updated) {
+        console.error(`[feedback] could not store telegram_message_id=${telegramId} on message ${savedMessage.id}`)
+      }
+      savedMessage = updated ?? { ...savedMessage, telegram_message_id: telegramId }
+    } catch (err) {
+      console.error(
+        `[feedback] could not store telegram_message_id=${telegramId} on message ${savedMessage.id}:`,
+        err instanceof Error ? err.message : err,
+      )
+      savedMessage = { ...savedMessage, telegram_message_id: telegramId }
+    }
   }
 
   return {
@@ -416,11 +469,13 @@ export async function handleFeedbackRequest(req: IncomingMessage): Promise<{ sta
   if (req.method !== 'POST') return { status: 405, body: { error: 'Method not allowed' } }
 
   const raw = await readJsonBody(req)
-  const action = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).action : undefined
-  if (action === 'read') return handleMarkRead(req, raw as Record<string, unknown>)
-  if (action === 'edit') return handleEdit(req, raw as Record<string, unknown>)
-  if (action === 'delete') return handleDelete(req, raw as Record<string, unknown>)
-  if (action === 'react') return handleReact(req, raw as Record<string, unknown>)
+  const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  const action = rawObj?.action
+  if (action === 'list') return handleLoad(req, rawObj)
+  if (action === 'read') return handleMarkRead(req, rawObj as Record<string, unknown>)
+  if (action === 'edit') return handleEdit(req, rawObj as Record<string, unknown>)
+  if (action === 'delete') return handleDelete(req, rawObj as Record<string, unknown>)
+  if (action === 'react') return handleReact(req, rawObj as Record<string, unknown>)
   return handleSend(req, raw)
 }
 

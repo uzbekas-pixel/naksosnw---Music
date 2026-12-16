@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDownIcon, ListIcon, LyricsIcon, NextIcon, PrevIcon } from '@/components/icons'
+import {
+  ChevronDownIcon,
+  ListIcon,
+  LyricsIcon,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+} from '@/components/icons'
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
@@ -16,8 +24,29 @@ import { MeshAura } from './MeshAura'
 import { PlayerCoverTools, PlayerToolRow } from './PlayerTools'
 import { ProgressBar } from './ProgressBar'
 import { SourceBanner } from './SourceBanner'
-import { PlayPauseButton, TransportControls } from './TransportControls'
+import { TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
+
+function DockPlayButton() {
+  const t = useT()
+  const status = usePlayer((s) => s.status)
+  const loading = usePlayer((s) => s.loading)
+  const togglePlay = usePlayer((s) => s.togglePlay)
+  const playing = status === 'playing'
+  return (
+    <button
+      type="button"
+      onClick={togglePlay}
+      aria-label={loading ? t('player.buffering') : playing ? t('action.pause') : t('action.play')}
+      aria-busy={loading || undefined}
+      className="grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full bg-fg text-[var(--color-base)] shadow-[0_4px_14px_rgba(0,0,0,0.35)] transition-transform duration-100 hover:brightness-110 active:scale-95"
+    >
+      <span className={playing && loading ? 'animate-pulse' : ''}>
+        {playing ? <PauseIcon size={18} /> : <PlayIcon size={18} />}
+      </span>
+    </button>
+  )
+}
 
 export function NowPlayingModal({
   open,
@@ -142,7 +171,7 @@ export function NowPlayingModal({
         <div
           ref={scrollRef}
           className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6 ${
-            lyricsOpen ? 'max-md:px-1' : ''
+            lyricsOpen ? 'max-md:px-0' : ''
           }`}
         >
           {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
@@ -295,86 +324,91 @@ export function NowPlayingModal({
             reach while leaving the lyric scroller most of the screen. Extra tools unfold in a
             smooth grid-row transition above the compact bar instead of stacking in the flow. */}
         {lyricsOpen && (
-          <div className="backdrop-glass shrink-0 border-t border-line bg-base/90 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:hidden">
-            <div
-              id="lyrics-mobile-extra-controls"
-              className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
-                lyricsControlsExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
-              }`}
-            >
+          <div className="shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden">
+            <div className="backdrop-glass overflow-hidden rounded-[1.5rem] border border-white/10 bg-base/85 shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
               <div
-                className="min-h-0 overflow-hidden"
-                inert={!lyricsControlsExpanded}
-                aria-hidden={!lyricsControlsExpanded}
+                id="lyrics-mobile-extra-controls"
+                className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
+                  lyricsControlsExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                }`}
               >
-                <div className="pt-1">
-                  <PlayerToolRow
-                    onOpenEq={onOpenEq}
-                    onOpenQuality={onOpenQuality}
-                    onOpenSleep={onOpenSleep}
-                    onOpenSpeed={onOpenSpeed}
-                    lyricsOpen={lyricsOpen}
-                    onToggleLyrics={toggleLyrics}
-                  />
+                <div
+                  className="min-h-0 overflow-hidden"
+                  inert={!lyricsControlsExpanded}
+                  aria-hidden={!lyricsControlsExpanded}
+                >
+                  <div className="border-b border-white/[0.06] px-1 pb-0.5 pt-1">
+                    <PlayerToolRow
+                      onOpenEq={onOpenEq}
+                      onOpenQuality={onOpenQuality}
+                      onOpenSleep={onOpenSleep}
+                      onOpenSpeed={onOpenSpeed}
+                      lyricsOpen={lyricsOpen}
+                      onToggleLyrics={toggleLyrics}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 px-3 pt-1.5">
-              <Artwork track={current} className="h-8 w-8 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-medium text-fg">{current.title}</p>
-                <p className="truncate text-[11px] text-dim">{current.artist}</p>
+              <div className="flex items-center gap-1 px-3 pt-1.5">
+                <Artwork track={current} className="h-9 w-9 shrink-0" />
+                <div className="min-w-0 flex-1 pl-1">
+                  <p className="truncate text-xs font-semibold leading-tight text-fg">
+                    {current.title}
+                  </p>
+                  <p className="truncate text-[11px] leading-tight text-dim">{current.artist}</p>
+                </div>
+                <LikeButton trackId={current.id} size="sm" />
+                <IconButton
+                  size="sm"
+                  label={t(
+                    lyricsControlsExpanded ? 'lyrics.controls.hide' : 'lyrics.controls.show',
+                  )}
+                  aria-expanded={lyricsControlsExpanded}
+                  aria-controls="lyrics-mobile-extra-controls"
+                  active={lyricsControlsExpanded}
+                  onClick={() => setLyricsControlsExpanded((v) => !v)}
+                >
+                  <ChevronDownIcon
+                    size={18}
+                    className={`transition-transform duration-200 motion-reduce:transition-none ${
+                      lyricsControlsExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </IconButton>
+                <IconButton
+                  size="sm"
+                  label={t('lyrics.exit')}
+                  active
+                  aria-pressed={lyricsOpen}
+                  onClick={toggleLyrics}
+                >
+                  <LyricsIcon size={18} />
+                </IconButton>
               </div>
-              <LikeButton trackId={current.id} size="sm" />
-              <IconButton
-                size="sm"
-                label={t(
-                  lyricsControlsExpanded ? 'lyrics.controls.hide' : 'lyrics.controls.show',
-                )}
-                aria-expanded={lyricsControlsExpanded}
-                aria-controls="lyrics-mobile-extra-controls"
-                active={lyricsControlsExpanded}
-                onClick={() => setLyricsControlsExpanded((v) => !v)}
-              >
-                <ChevronDownIcon
-                  size={18}
-                  className={`transition-transform duration-200 motion-reduce:transition-none ${
-                    lyricsControlsExpanded ? 'rotate-180' : ''
-                  }`}
-                />
-              </IconButton>
-              <IconButton
-                size="sm"
-                label={t('lyrics.exit')}
-                active
-                aria-pressed={lyricsOpen}
-                onClick={toggleLyrics}
-              >
-                <LyricsIcon size={18} />
-              </IconButton>
-            </div>
 
-            <div className="px-3 pt-1.5">
-              <ProgressBar compact showTimes={false} />
-            </div>
-
-            <div className="flex items-center justify-center gap-2 px-3 pb-0.5 pt-0.5">
-              <IconButton
-                size="md"
-                label={t('action.previous')}
-                onClick={() => usePlayer.getState().prev()}
-              >
-                <PrevIcon size={20} />
-              </IconButton>
-              <PlayPauseButton size="md" />
-              <IconButton
-                size="md"
-                label={t('action.next')}
-                onClick={() => usePlayer.getState().next()}
-              >
-                <NextIcon size={20} />
-              </IconButton>
+              <div className="flex items-center gap-2 px-3.5 pb-2 pt-0.5">
+                <div className="min-w-0 flex-1">
+                  <ProgressBar compact showTimes={false} />
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <IconButton
+                    size="md"
+                    label={t('action.previous')}
+                    onClick={() => usePlayer.getState().prev()}
+                  >
+                    <PrevIcon size={20} />
+                  </IconButton>
+                  <DockPlayButton />
+                  <IconButton
+                    size="md"
+                    label={t('action.next')}
+                    onClick={() => usePlayer.getState().next()}
+                  >
+                    <NextIcon size={20} />
+                  </IconButton>
+                </div>
+              </div>
             </div>
           </div>
         )}

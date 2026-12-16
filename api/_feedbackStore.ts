@@ -43,11 +43,39 @@ export interface TelegramConfig {
   adminChatId: string
 }
 
+/** Names of the missing Supabase env vars, or `null` when storage is fully configured. */
+export function storeEnvIssue(): string | null {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const missing: string[] = []
+  if (!url) missing.push('SUPABASE_URL (or VITE_SUPABASE_URL)')
+  if (!key) missing.push('SUPABASE_SERVICE_ROLE_KEY')
+  return missing.length ? missing.join(', ') : null
+}
+
+/** Names of the missing Telegram env vars, or `null` when the bot is configured. */
+export function telegramEnvIssue(requireToken = true): string | null {
+  const token = (process.env.TELEGRAM_BOT_TOKEN || process.env.FEEDBACK_TELEGRAM_BOT_TOKEN || '').trim()
+  const adminChatId = (process.env.TELEGRAM_ADMIN_CHAT_ID || process.env.FEEDBACK_TELEGRAM_CHAT_ID || '').trim()
+  const missing: string[] = []
+  if (requireToken && !token) missing.push('TELEGRAM_BOT_TOKEN (or FEEDBACK_TELEGRAM_BOT_TOKEN)')
+  if (!adminChatId) missing.push('TELEGRAM_ADMIN_CHAT_ID (or FEEDBACK_TELEGRAM_CHAT_ID)')
+  return missing.length ? missing.join(', ') : null
+}
+
+let warnedStoreMissing = false
+
 /** Supabase REST config, or `null` when the server secrets are not set. */
 export function storeConfig(): StoreConfig | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/$/, '')
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!url || !key) return null
+  if (!url || !key) {
+    if (!warnedStoreMissing) {
+      warnedStoreMissing = true
+      console.error(`[feedback] Supabase env vars are missing (${storeEnvIssue()}); cloud feedback storage is disabled`)
+    }
+    return null
+  }
   return { url, key }
 }
 
@@ -67,11 +95,27 @@ function headerValue(
   return typeof value === 'string' ? value : undefined
 }
 
-/** Read the caller's Supabase user id from their access token, or `null` for a guest. */
-export async function resolveUserId(req: IncomingMessage, config: StoreConfig): Promise<string | null> {
-  const auth = headerValue(req.headers, 'authorization')
-  if (!auth?.toLowerCase().startsWith('bearer ')) return null
+/** Max size of an access token accepted in the Authorization header; larger tokens go in the body. */
+export const MAX_HEADER_TOKEN = 8192
+
+/** Read a small Bearer token from the Authorization header, or `undefined` when absent or too large. */
+export function headerAccessToken(
+  headers: IncomingMessage['headers'] | Record<string, string | string[] | undefined>,
+): string | undefined {
+  const auth = headerValue(headers, 'authorization')
+  if (!auth || auth.length > MAX_HEADER_TOKEN) return undefined
+  if (!auth.toLowerCase().startsWith('bearer ')) return undefined
   const token = auth.slice(7).trim()
+  return token || undefined
+}
+
+/** Read the caller's Supabase user id from their access token, or `null` for a guest. */
+export async function resolveUserId(
+  req: IncomingMessage,
+  config: StoreConfig,
+  tokenOverride?: string,
+): Promise<string | null> {
+  const token = tokenOverride ?? headerAccessToken(req.headers)
   if (!token) return null
   try {
     const res = await fetch(`${config.url}/auth/v1/user`, {

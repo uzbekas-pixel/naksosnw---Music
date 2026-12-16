@@ -73,8 +73,7 @@ const RESUME_MS = 4000
  * Apple-Music-style fade: the first and last visible lines dissolve into the panel edge instead of
  * being clipped. The `-webkit-` twin keeps Safari in line with the standard property.
  */
-const FADE_MASK =
-  '[-webkit-mask-image:linear-gradient(to_bottom,transparent,black_14%,black_86%,transparent)] [mask-image:linear-gradient(to_bottom,transparent,black_14%,black_86%,transparent)]'
+const FADE_MASK = 'lyrics-edge-fade'
 
 /** Seconds before the first line at which the intro dots hand over to the 3-2-1 countdown. */
 const COUNTDOWN_LEAD = 3
@@ -688,7 +687,7 @@ export function LyricsView({
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
         <div
-          className="flex flex-col gap-4 px-1 text-center sm:px-3"
+          className="flex flex-col gap-4 px-5 pr-12 text-center sm:pl-6 sm:pr-14 md:px-3"
           // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
           // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
           // the first child, in the flow above line 1, so the dots/countdown own their own slot and
@@ -711,8 +710,8 @@ export function LyricsView({
                 onClick={() => seekRow(row)}
                 className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
                   active
-                    ? 'scale-105 text-xl font-bold sm:text-2xl lg:text-3xl'
-                    : 'text-base font-medium text-dim opacity-70 hover:opacity-100 sm:text-lg lg:text-xl'
+                    ? 'scale-100 text-xl font-bold md:scale-105 sm:text-2xl lg:text-3xl'
+                    : 'text-base font-medium text-dim opacity-70 hover:opacity-100 max-md:text-fg/70 max-md:opacity-100 sm:text-lg lg:text-xl'
                 }`}
               >
                 {row.text ? (
@@ -722,7 +721,7 @@ export function LyricsView({
                     {active ? (
                       tokens.map((token, k) => (
                         <span key={`${activeIndex}-${activeOccurrence}-${k}`} className="relative inline-block whitespace-pre-wrap">
-                          <span className="lyric-glow text-fg/40">{token.text}</span>
+                          <span className="lyric-glow text-fg/55 md:text-fg/40">{token.text}</span>
                           <span
                             ref={(el) => {
                               wordRefs.current[k] = el
@@ -768,7 +767,7 @@ export function LyricsView({
         onClick={handleSurfaceClick}
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
-        <div className="flex flex-col gap-4 px-1 pb-20 pt-10 text-center sm:px-3">
+        <div className="flex flex-col gap-4 px-5 pb-20 pr-12 pt-10 text-center sm:pl-6 sm:pr-14 md:px-3">
           {playbackLyrics.plain.map((line, i) => (
             <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
               {line}
@@ -801,7 +800,7 @@ export function LyricsView({
             className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
           >
             <QuoteIcon size={14} />
-            <span className="hidden sm:inline">{t('lyrics.card')}</span>
+            <span className="hidden md:inline">{t('lyrics.card')}</span>
           </button>
         )}
 
@@ -834,7 +833,7 @@ export function LyricsView({
                 className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
               >
                 <TrashIcon size={14} />
-                <span className="hidden sm:inline">{t('lyrics.delete')}</span>
+                <span className="hidden md:inline">{t('lyrics.delete')}</span>
               </button>
             )}
           </div>

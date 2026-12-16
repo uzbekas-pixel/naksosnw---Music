@@ -21,6 +21,7 @@ import {
   type FeedbackMessage,
   type FeedbackThreadState,
 } from '@/services/feedback'
+import { useAuth } from '@/store/auth'
 import { useSettings } from '@/store/settings'
 
 const MAX_MESSAGE = 2000
@@ -407,6 +408,13 @@ function MessageBubble({
  * open, auto-scrolls to the newest message, and marks developer replies as read on interaction.
  */
 export function FeedbackChat() {
+  const userId = useAuth((s) => s.userId)
+  // Remount the chat session whenever the signed-in account changes, so no previous account's
+  // messages or local cache can stay on screen.
+  return <FeedbackChatSession key={userId ?? 'guest'} />
+}
+
+function FeedbackChatSession() {
   const t = useT()
   const language = useSettings((s) => s.language)
   const [messages, setMessages] = useState<FeedbackMessage[]>([])

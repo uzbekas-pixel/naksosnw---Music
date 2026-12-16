@@ -13,7 +13,9 @@ import {
   findThreadIdByTelegramMessage,
   readHeader,
   storeConfig,
+  storeEnvIssue,
   telegramConfig,
+  telegramEnvIssue,
 } from './_feedbackStore.ts'
 
 interface TelegramUpdate {
@@ -43,7 +45,11 @@ export async function handleTelegramWebhook(req: IncomingMessage): Promise<{ sta
   }
 
   const { adminChatId } = telegramConfig()
-  if (!adminChatId || String(message.chat.id) !== adminChatId) {
+  if (!adminChatId) {
+    console.error(`[telegram] Telegram admin chat id is missing (${telegramEnvIssue(false)}); update ignored`)
+    return { status: 200, body: { ok: true, ignored: true } }
+  }
+  if (String(message.chat.id) !== adminChatId) {
     return { status: 200, body: { ok: true, ignored: true } }
   }
 
@@ -53,13 +59,18 @@ export async function handleTelegramWebhook(req: IncomingMessage): Promise<{ sta
 
   const config = storeConfig()
   if (!config) {
-    console.warn('[telegram] feedback store is not configured; developer reply was not saved')
+    console.error(`[telegram] Supabase env vars are missing (${storeEnvIssue()}); developer reply was not saved`)
     return { status: 200, body: { ok: true, persisted: false } }
   }
 
   try {
     const threadId = await findThreadIdByTelegramMessage(config, replyTo)
-    if (!threadId) return { status: 200, body: { ok: true, ignored: true } }
+    if (!threadId) {
+      console.warn(
+        `[telegram] no feedback thread matched reply_to_message.message_id=${replyTo}; developer reply was not saved`,
+      )
+      return { status: 200, body: { ok: true, ignored: true } }
+    }
     const saved = await appendFeedbackMessage(config, {
       threadId,
       senderRole: 'developer',
@@ -67,7 +78,12 @@ export async function handleTelegramWebhook(req: IncomingMessage): Promise<{ sta
       readByUser: false,
       telegramMessageId: typeof message.message_id === 'number' ? message.message_id : undefined,
     })
-    return { status: 200, body: { ok: true, persisted: true, messageId: saved?.id ?? null } }
+    if (!saved) {
+      console.error(`[telegram] Supabase did not return the saved developer reply for thread ${threadId}`)
+      return { status: 500, body: { ok: false } }
+    }
+    console.info(`[telegram] saved developer reply ${saved.id} to thread ${threadId}`)
+    return { status: 200, body: { ok: true, persisted: true, messageId: saved.id } }
   } catch (err) {
     console.error('[telegram] could not save developer reply:', err instanceof Error ? err.message : err)
     return { status: 500, body: { ok: false } }

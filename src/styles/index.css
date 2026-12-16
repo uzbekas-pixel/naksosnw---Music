@@ -153,6 +153,31 @@
     text-shadow: 0 0 16px color-mix(in srgb, var(--color-accent) 30%, transparent);
   }
 
+  /* Edge fade for the lyrics scroller. Mobile keeps top and bottom lines legible; desktop
+     keeps the softer dissolve. */
+  .lyrics-edge-fade {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
+  }
+  @media (max-width: 767px) {
+    .lyrics-edge-fade {
+      -webkit-mask-image: linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0.35),
+        black 5%,
+        black 95%,
+        rgba(0, 0, 0, 0.35)
+      );
+      mask-image: linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0.35),
+        black 5%,
+        black 95%,
+        rgba(0, 0, 0, 0.35)
+      );
+    }
+  }
+
   /*
    * Word-by-word vocal sweep: the accent copy sits over the dim base copy and fills according to
    * the per-word progress (`--p`, written directly on the span from the rAF clock). A short

@@ -2,7 +2,7 @@ import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/store/auth'
 import { useSettings } from '@/store/settings'
 
-const TIMEOUT_MS = 8000
+const TIMEOUT_MS = 12000
 /** Same-origin endpoint; the Vite middleware / Vercel function talks to Supabase and Telegram. */
 const ENDPOINT = '/api/feedback'
 const DEVICE_KEY = 'naksosnw_feedback_device'
@@ -66,9 +66,24 @@ function readDeviceId(): string {
   }
 }
 
-function readLocal(): FeedbackMessage[] {
+/** Local cache key scoped to one identity: a signed-in user id or this device's guest id. */
+function localKeyFor(userId: string | null): string {
+  return userId ? `${LOCAL_KEY}:user:${userId}` : `${LOCAL_KEY}:guest:${readDeviceId()}`
+}
+
+function readLocal(userId: string | null): FeedbackMessage[] {
+  const key = localKeyFor(userId)
   try {
-    const raw = localStorage.getItem(LOCAL_KEY)
+    let raw = localStorage.getItem(key)
+    // One-time migration: history saved before identity scoping belongs to the guest on this device.
+    if (!raw && !userId) {
+      const legacy = localStorage.getItem(LOCAL_KEY)
+      if (legacy) {
+        localStorage.setItem(key, legacy)
+        localStorage.removeItem(LOCAL_KEY)
+        raw = legacy
+      }
+    }
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as FeedbackMessage[]) : []
@@ -77,41 +92,50 @@ function readLocal(): FeedbackMessage[] {
   }
 }
 
-function writeLocal(messages: FeedbackMessage[]): void {
+function writeLocal(userId: string | null, messages: FeedbackMessage[]): void {
+  const key = localKeyFor(userId)
   try {
-    if (messages.length === 0) localStorage.removeItem(LOCAL_KEY)
-    else localStorage.setItem(LOCAL_KEY, JSON.stringify(messages.slice(-200)))
+    if (messages.length === 0) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(messages.slice(-200)))
   } catch {
     // Storage unavailable; the in-memory list still shows this session.
   }
 }
 
-function patchLocal(id: string, patch: Partial<FeedbackMessage>): void {
-  const local = readLocal()
+function patchLocal(userId: string | null, id: string, patch: Partial<FeedbackMessage>): void {
+  const local = readLocal(userId)
   let changed = false
   const next = local.map((message) => {
     if (message.id !== id) return message
     changed = true
     return { ...message, ...patch }
   })
-  if (changed) writeLocal(next)
+  if (changed) writeLocal(userId, next)
 }
 
 function localUnread(messages: FeedbackMessage[]): number {
   return messages.filter((message) => message.sender_role === 'developer' && !message.read_by_user).length
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (!supabase) return headers
+const JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' }
+
+/**
+ * Get auth data for API calls. The access token travels in the JSON body, not in the
+ * Authorization header: large Supabase JWTs (over 16 KB) trigger HTTP 431 in Node/Vercel.
+ */
+async function authContext(): Promise<{ accessToken: string | null; userId: string | null }> {
+  if (!supabase) return { accessToken: null, userId: useAuth.getState().userId ?? null }
   try {
     const { data } = await supabase.auth.getSession()
-    const token = data.session?.access_token
-    if (token) headers.Authorization = `Bearer ${token}`
+    const session = data.session
+    return {
+      accessToken: session?.access_token ?? null,
+      userId: session?.user?.id ?? null,
+    }
   } catch {
-    // Not signed in / session unavailable: the API falls back to the device id.
+    // Session unavailable: if the store still knows the account, never fall back to the guest thread.
+    return { accessToken: null, userId: useAuth.getState().userId ?? null }
   }
-  return headers
 }
 
 async function request(path: string, init: RequestInit): Promise<Response> {
@@ -130,7 +154,8 @@ async function request(path: string, init: RequestInit): Promise<Response> {
  * cached on this device so the chat still works in local-only mode.
  */
 export async function fetchFeedbackThread(): Promise<FeedbackThreadState> {
-  const local = readLocal()
+  const { accessToken, userId } = await authContext()
+  const local = readLocal(userId)
   const fallback = (): FeedbackThreadState => ({
     persisted: false,
     thread: null,
@@ -138,16 +163,21 @@ export async function fetchFeedbackThread(): Promise<FeedbackThreadState> {
     unreadCount: localUnread(local),
   })
   try {
-    const headers = await authHeaders()
-    const res = await request(`${ENDPOINT}?deviceId=${encodeURIComponent(readDeviceId())}`, {
-      method: 'GET',
-      headers,
+    // POST `action: 'list'` keeps the token in the body so polling never hits header/URL limits.
+    const res = await request(ENDPOINT, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        action: 'list',
+        ...(accessToken ? { accessToken } : {}),
+        ...(userId ? {} : { deviceId: readDeviceId() }),
+      }),
     })
     if (!res.ok) return fallback()
     const data = (await res.json()) as Partial<FeedbackThreadState>
     if (!data.persisted) return fallback()
     const serverMessages = Array.isArray(data.messages) ? data.messages : []
-    if (serverMessages.length > 0) writeLocal([])
+    if (serverMessages.length > 0) writeLocal(userId, [])
     const messages = serverMessages.length > 0 ? serverMessages : local
     return {
       persisted: true,
@@ -185,13 +215,14 @@ export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
     const daysUsed = Math.floor((Date.now() - new Date(firstVisit).getTime()) / (1000 * 60 * 60 * 24))
     const usage = daysUsed <= 0 ? 'Bugun qo‘shilgan' : `${daysUsed} kundan beri`
 
-    const headers = await authHeaders()
+    const { accessToken, userId } = await authContext()
     const res = await request(ENDPOINT, {
       method: 'POST',
-      headers,
+      headers: JSON_HEADERS,
       body: JSON.stringify({
         message: text,
-        deviceId: readDeviceId(),
+        ...(accessToken ? { accessToken } : {}),
+        ...(userId ? {} : { deviceId: readDeviceId() }),
         userName,
         usage,
         lang: useSettings.getState().language,
@@ -205,14 +236,14 @@ export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
     if (!data?.ok) return false
 
     if (data.message) {
-      if (data.persisted) writeLocal([])
+      if (data.persisted) writeLocal(userId, [])
       else {
-        const local = readLocal().filter((message) => message.id !== data.message?.id)
-        writeLocal([...local, data.message])
+        const local = readLocal(userId).filter((message) => message.id !== data.message?.id)
+        writeLocal(userId, [...local, data.message])
       }
     } else {
-      const local = readLocal()
-      writeLocal([
+      const local = readLocal(userId)
+      writeLocal(userId, [
         ...local,
         {
           id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -230,16 +261,23 @@ export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
   }
 }
 
-async function postAction(body: Record<string, unknown>): Promise<{
+async function postAction(
+  body: Record<string, unknown>,
+  accessToken: string | null,
+  userId: string | null,
+): Promise<{
   ok: boolean
   persisted: boolean
   message: FeedbackMessage | null
 }> {
-  const headers = await authHeaders()
   const res = await request(ENDPOINT, {
     method: 'POST',
-    headers,
-    body: JSON.stringify({ ...body, deviceId: readDeviceId() }),
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      ...body,
+      ...(accessToken ? { accessToken } : {}),
+      ...(userId ? {} : { deviceId: readDeviceId() }),
+    }),
   })
   if (!res.ok) return { ok: false, persisted: false, message: null }
   const data = (await res.json().catch(() => null)) as
@@ -257,14 +295,15 @@ export async function editFeedbackMessage(id: string, message: string): Promise<
   const text = message.trim()
   if (!id || !text) return false
   const stamp = new Date().toISOString()
+  const { accessToken, userId } = await authContext()
   if (id.startsWith('local-')) {
-    patchLocal(id, { body: text, edited_at: stamp })
+    patchLocal(userId, id, { body: text, edited_at: stamp })
     return true
   }
   try {
-    const result = await postAction({ action: 'edit', messageId: id, message: text })
+    const result = await postAction({ action: 'edit', messageId: id, message: text }, accessToken, userId)
     if (!result.ok) return false
-    patchLocal(id, result.message ?? { body: text, edited_at: stamp })
+    patchLocal(userId, id, result.message ?? { body: text, edited_at: stamp })
     return true
   } catch {
     return false
@@ -276,14 +315,15 @@ export async function deleteFeedbackMessage(id: string): Promise<boolean> {
   if (!id) return false
   const stamp = new Date().toISOString()
   const cleared = { body: '', deleted_at: stamp, reactions: [] }
+  const { accessToken, userId } = await authContext()
   if (id.startsWith('local-')) {
-    patchLocal(id, cleared)
+    patchLocal(userId, id, cleared)
     return true
   }
   try {
-    const result = await postAction({ action: 'delete', messageId: id })
+    const result = await postAction({ action: 'delete', messageId: id }, accessToken, userId)
     if (!result.ok) return false
-    patchLocal(id, result.message ?? cleared)
+    patchLocal(userId, id, result.message ?? cleared)
     return true
   } catch {
     return false
@@ -297,21 +337,22 @@ export async function toggleFeedbackReaction(id: string, emoji: string): Promise
     const list = Array.isArray(current) ? current : []
     return list.includes(emoji) ? list.filter((item) => item !== emoji) : [...list, emoji]
   }
+  const { accessToken, userId } = await authContext()
   if (id.startsWith('local-')) {
-    const local = readLocal()
+    const local = readLocal(userId)
     const message = local.find((item) => item.id === id)
-    patchLocal(id, { reactions: toggle(message?.reactions) })
+    patchLocal(userId, id, { reactions: toggle(message?.reactions) })
     return true
   }
   try {
-    const result = await postAction({ action: 'react', messageId: id, emoji })
+    const result = await postAction({ action: 'react', messageId: id, emoji }, accessToken, userId)
     if (!result.ok) return false
     if (result.message) {
-      patchLocal(id, { reactions: result.message.reactions ?? [] })
+      patchLocal(userId, id, { reactions: result.message.reactions ?? [] })
     } else {
-      const local = readLocal()
+      const local = readLocal(userId)
       const message = local.find((item) => item.id === id)
-      patchLocal(id, { reactions: toggle(message?.reactions) })
+      patchLocal(userId, id, { reactions: toggle(message?.reactions) })
     }
     return true
   } catch {
@@ -321,16 +362,23 @@ export async function toggleFeedbackReaction(id: string, emoji: string): Promise
 
 /** Mark developer replies in this thread as read by the user. */
 export async function markFeedbackRead(): Promise<void> {
-  const local = readLocal()
+  const { accessToken, userId } = await authContext()
+  const local = readLocal(userId)
   if (local.some((message) => message.sender_role === 'developer' && !message.read_by_user)) {
-    writeLocal(local.map((message) => (message.sender_role === 'developer' ? { ...message, read_by_user: true } : message)))
+    writeLocal(
+      userId,
+      local.map((message) => (message.sender_role === 'developer' ? { ...message, read_by_user: true } : message)),
+    )
   }
   try {
-    const headers = await authHeaders()
     await request(ENDPOINT, {
       method: 'POST',
-      headers,
-      body: JSON.stringify({ action: 'read', deviceId: readDeviceId() }),
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        action: 'read',
+        ...(accessToken ? { accessToken } : {}),
+        ...(userId ? {} : { deviceId: readDeviceId() }),
+      }),
     })
   } catch {
     // Best effort: the local cache is already marked read.
