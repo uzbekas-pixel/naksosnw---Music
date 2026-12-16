@@ -203,6 +203,7 @@ export async function refreshGlobalOverrides(): Promise<void> {
 export function startGlobalOverrides(): void {
   if (started || !supabase) return
   started = true
+  const client = supabase
   void refreshGlobalOverrides()
   useAuth.subscribe((state, prev) => {
     if (state.userId !== prev.userId) refreshGlobalOverrides()
@@ -212,4 +213,14 @@ export function startGlobalOverrides(): void {
   }
   document.addEventListener('visibilitychange', onResume)
   window.addEventListener('focus', onResume)
+  // Live updates: when the admin publishes a new artist photo or override, every open client
+  // refreshes its shared copy immediately instead of waiting for a reload or focus change.
+  client
+    .channel('global-overrides-sync')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'artist_overrides' },
+      () => void refreshGlobalOverrides(),
+    )
+    .subscribe()
 }

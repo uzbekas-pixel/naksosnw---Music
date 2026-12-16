@@ -12,9 +12,8 @@ import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides
 
 /**
  * Edit an artist's photo and display name. Writes go into the shared artist override store
- * (`artist_overrides` + public image storage), so they win over the Wikipedia / Deezer lookups
- * everywhere the artist is shown. Verified admins publish to every user; otherwise the edit stays
- * on this device.
+ * (`artist_overrides` + public image storage), so the custom image is shown everywhere and to
+ * every user. Verified admins publish to every user; otherwise the edit stays on this device.
  *
  * Only reachable from the Admin Panel (`/admin`).
  */

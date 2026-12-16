@@ -459,12 +459,6 @@ function mapAll(list: DeezerTrack[] | undefined): Track[] {
   return out
 }
 
-/** Deezer's global chart ("Top tracks worldwide") — what a fresh install seeds itself with. */
-export async function chartTracks(limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
-  const data = await getJson<DeezerTrackList>(`${DEEZER_API}/chart/0/tracks?limit=${limit}`, TIMEOUT_MS, signal)
-  return mapAll(data?.data)
-}
-
 /** Free-text track search against Deezer's 30-second preview catalogue. */
 export async function searchTracks(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
   const data = await getJson<DeezerTrackList>(

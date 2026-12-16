@@ -5,7 +5,6 @@ import { ArrowUpRightIcon, PencilIcon, ResetIcon } from '@/components/icons-extr
 import { ArtistEditDialog } from '@/components/admin/ArtistEditDialog'
 import { TrackEditDialog } from '@/components/admin/TrackEditDialog'
 import { Artwork } from '@/components/player/Artwork'
-import { useArtistAvatar } from '@/hooks/useArtistAvatar'
 import { useAdminAccess } from '@/lib/adminAccess'
 import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
@@ -17,7 +16,6 @@ import {
   publishTrackOverride,
   refreshGlobalOverrides,
 } from '@/services/globalOverrides'
-import { readCachedArtistAvatar } from '@/services/artistImage'
 import {
   onOverridesChange,
   readOverrides,
@@ -85,7 +83,7 @@ function buildArtists(tracks: Track[], overrides: Record<string, ArtistOverride>
     entry.imageUrl = override?.imageUrl
     entry.updatedAt = override?.updatedAt
     entry.modified = Boolean(override && (override.displayName || override.imageUrl || override.bio))
-    entry.hasPhoto = Boolean(entry.imageUrl) || Boolean(readCachedArtistAvatar(entry.name))
+    entry.hasPhoto = Boolean(entry.imageUrl)
   }
   return [...map.values()]
 }
@@ -151,22 +149,19 @@ function SearchBox({ value, onChange, placeholder }: { value: string; onChange: 
   )
 }
 
-/** Artist avatar: the override photo, else the resolved API photo, else a note glyph. */
+/** Artist avatar: the shared override photo when set, otherwise a note glyph. */
 function ArtistAvatar({
-  name,
   imageUrl,
   version,
   className = 'h-9 w-9',
   iconSize = 14,
 }: {
-  name: string
   imageUrl?: string
   version?: number
   className?: string
   iconSize?: number
 }) {
-  const apiPhoto = useArtistAvatar(name)
-  const photo = withImageVersion(imageUrl, version) || apiPhoto
+  const photo = withImageVersion(imageUrl, version)
   return (
     <span className={`grid shrink-0 place-items-center overflow-hidden rounded-full bg-raised-2 text-dim ${className}`}>
       {photo ? (
@@ -423,7 +418,6 @@ function ArtistInspector({
     <div>
       <div className="flex min-w-0 items-start gap-4">
         <ArtistAvatar
-          name={entry.name}
           imageUrl={entry.imageUrl}
           version={entry.updatedAt}
           className="h-20 w-20 sm:h-24 sm:w-24"
@@ -650,7 +644,7 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
       imageUrl: override?.imageUrl,
       updatedAt: override?.updatedAt,
       modified: Boolean(override && (override.displayName || override.imageUrl || override.bio)),
-      hasPhoto: Boolean(override?.imageUrl) || Boolean(readCachedArtistAvatar(selected)),
+      hasPhoto: Boolean(override?.imageUrl),
     }
   }, [selected, artists, overrides])
 
@@ -697,7 +691,7 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
           {typedIsNew && (
             <ul>
               <ListButton selected={selected === typed} onClick={() => setSelected(typed)}>
-                <ArtistAvatar name={typed} imageUrl={overrides[artistKey(typed)]?.imageUrl} />
+                <ArtistAvatar imageUrl={overrides[artistKey(typed)]?.imageUrl} />
                 <span className="min-w-0 flex-1 truncate text-sm text-fg">
                   {t('admin.editArtist')}: {typed}
                 </span>
@@ -710,7 +704,7 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
             <ul ref={listRef} className="max-h-[60dvh] space-y-0.5 overflow-y-auto">
               {shown.map((entry) => (
                 <ListButton key={entry.key} selected={selected === entry.name} onClick={() => setSelected(entry.name)}>
-                  <ArtistAvatar name={entry.name} imageUrl={entry.imageUrl} version={entry.updatedAt} />
+                  <ArtistAvatar imageUrl={entry.imageUrl} version={entry.updatedAt} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm text-fg">{entry.displayName}</span>
                     <span className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-dim">

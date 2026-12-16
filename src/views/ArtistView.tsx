@@ -6,7 +6,6 @@ import { BackIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
-import { useArtistAvatar } from '@/hooks/useArtistAvatar'
 import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
@@ -36,15 +35,14 @@ function HeroFallback() {
 }
 
 /**
- * Hero image: the verified artist portrait when one was found, otherwise the clean dark surface.
- * No track artwork or placeholder stands in — an unverified image would misrepresent the artist.
+ * Hero image: the shared admin-provided artist portrait when one is set, otherwise the clean dark
+ * surface. No external photo lookup is made.
  */
 function HeroArt({ name }: { name: string }) {
-  // A manual override wins over the Wikipedia / Deezer photo lookup. The stored `updatedAt` is
-  // appended as `?v=` so a replaced portrait is re-fetched instead of served from the image cache.
+  // The stored `updatedAt` is appended as `?v=` so a replaced portrait is re-fetched instead of
+  // served from the image cache.
   const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)])
-  const apiPhoto = useArtistAvatar(name)
-  const photo = withImageVersion(override?.imageUrl, override?.updatedAt) || apiPhoto
+  const photo = withImageVersion(override?.imageUrl, override?.updatedAt)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {

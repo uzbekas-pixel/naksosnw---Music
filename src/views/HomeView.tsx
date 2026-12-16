@@ -20,7 +20,6 @@ import { ProgressBar } from '@/components/player/ProgressBar'
 import { SourceBanner } from '@/components/player/SourceBanner'
 import { TransportControls } from '@/components/player/TransportControls'
 import type { QueueContext, Track } from '@/data/types'
-import { useArtistAvatar } from '@/hooks/useArtistAvatar'
 import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { tCount, useT, type TKey } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
@@ -293,15 +292,14 @@ function hueFrom(name: string): number {
 }
 
 /**
- * Circular artist portrait: the verified photo when one was found, otherwise a colourful gradient
+ * Circular artist portrait: the admin-provided photo when one is set, otherwise a colourful gradient
  * disc bearing the artist's initial (or a music glyph) — so a photo-less artist still looks
- * intentional instead of a flat dark circle.
+ * intentional instead of a flat dark circle. No external photo lookup is ever made.
  */
 function ArtistAvatar({ name, imageUrl, imageVersion }: { name: string; imageUrl?: string; imageVersion?: number }) {
-  const apiPhoto = useArtistAvatar(name)
-  // A manual admin override wins over the Wikipedia / Deezer photo lookup. `imageVersion` (the
-  // override's `updatedAt`) is appended as `?v=` so a replaced portrait is re-fetched, not cached.
-  const photo = withImageVersion(imageUrl, imageVersion) || apiPhoto
+  // `imageVersion` (the override's `updatedAt`) is appended as `?v=` so a replaced portrait is
+  // re-fetched instead of served from the browser image cache.
+  const photo = withImageVersion(imageUrl, imageVersion)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {

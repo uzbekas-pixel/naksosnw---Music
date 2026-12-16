@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { defaultCover } from '@/services/defaultCovers'
-import { chartTracks } from '@/services/discovery'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
 import { usePlayer } from '@/store/player'
@@ -18,8 +17,8 @@ export interface OnlineMetadataPatch {
 /**
  * Tracks discovered from public metadata APIs (Deezer previews). They are streamed from a remote
  * URL rather than stored as a file, so they live in localStorage instead of IndexedDB, and they are
- * published into the library exactly like imported files. On first run the list is seeded with the
- * global chart, so the app is never stuck with an empty library.
+ * published into the library exactly like imported files. A fresh visitor starts with no tracks;
+ * only tracks the user saves or has in their cloud account appear here.
  */
 
 const STORAGE_KEY = 'monolith:online-tracks-v1'
@@ -110,11 +109,8 @@ function syncPlayingTrack(track: Track): void {
 
 interface OnlineTracksState {
   tracks: Track[]
-  /**
-   * Load the stored list, or seed the global chart on a first run. An optional `signal` cancels the
-   * chart fetch when the shell unmounts, so the seed request never outlives the UI that asked for it.
-   */
-  init: (signal?: AbortSignal) => Promise<void>
+  /** Load the stored list. A fresh visitor keeps an empty list until they save tracks. */
+  init: () => Promise<void>
   /** Merge tracks, skipping ids already present. Returns how many were actually new. */
   add: (tracks: Track[]) => number
   remove: (id: string) => void
@@ -125,30 +121,20 @@ interface OnlineTracksState {
 export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
   tracks: [],
 
-  init: async (signal) => {
+  init: async () => {
     if (started) return
     started = true
 
     const stored = read()
-    if (stored.length > 0) {
-      set({ tracks: stored })
-      // Persist the sanitized list so the repairs (re-pointed / dropped URLs) survive reloads.
-      write(stored)
-      publish(stored)
-      return
-    }
+    if (stored.length === 0) return
 
-    // First run: populate from the chart so there is fresh music to play right away. A failure
-    // (offline) simply leaves the library to the demo / imported tracks.
-    const chart = await chartTracks(undefined, signal)
-    if (signal?.aborted || chart.length === 0) return
-    // Merge rather than replace: a cloud sync may have restored saved tracks from the account
-    // while the chart was in flight, and those must survive (skip ids already present).
+    // Merge with tracks that cloud sync may have restored while this ran, so neither set is lost.
     const known = new Set(get().tracks.map((t) => t.id))
-    const seed = [...get().tracks, ...chart.filter((t) => !known.has(t.id))]
-    set({ tracks: seed })
-    write(seed)
-    publish(seed)
+    const merged = [...get().tracks, ...stored.filter((t) => !known.has(t.id))]
+    set({ tracks: merged })
+    // Persist the sanitized list so repairs (re-pointed / dropped URLs) survive reloads.
+    write(merged)
+    publish(merged)
   },
 
   add: (incoming) => {

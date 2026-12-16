@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { TrashIcon } from '@/components/icons'
 import { QuoteIcon } from '@/components/icons-extra'
 import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
@@ -18,7 +18,7 @@ import {
   submitLyrics,
   writeCachedLyrics,
 } from '@/services/lyrics'
-import type { LyricLine, LyricWord, Lyrics } from '@/services/lyrics'
+import type { LyricLine, LyricWord, Lyrics, WordSweepWindow } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useLocalTracks } from '@/store/localTracks'
@@ -190,6 +190,7 @@ function useLiveSync(
     offset: number
     sync: { index: number; intro: number; occurrence: number }
   }>(() => ({ rows: null, offset: 0, sync: NO_SYNC }))
+  const clockRef = useRef(clock)
   const onFrameRef = useRef(onFrame)
   useEffect(() => {
     onFrameRef.current = onFrame
@@ -217,16 +218,21 @@ function useLiveSync(
         const left = firstTime - time
         if (left > 0) intro = left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
       }
-      // Bail out of the re-render when nothing moved, so the 60 fps loop stays render-free.
-      setClock((prev) =>
-        prev.rows === rows &&
-        prev.offset === offset &&
-        prev.sync.index === index &&
-        prev.sync.intro === intro &&
-        prev.sync.occurrence === occurrence
-          ? prev
-          : { rows, offset, sync: { index, intro, occurrence } },
-      )
+      // Commit React state only on an actual highlight/countdown change. Checking the latest
+      // committed clock in a ref first means the 60 fps rAF loop and `timeupdate` ticks never call
+      // setState while the active line stays the same.
+      const prev = clockRef.current
+      if (
+        prev.rows !== rows ||
+        prev.offset !== offset ||
+        prev.sync.index !== index ||
+        prev.sync.intro !== intro ||
+        prev.sync.occurrence !== occurrence
+      ) {
+        const next = { rows, offset, sync: { index, intro, occurrence } }
+        clockRef.current = next
+        setClock(next)
+      }
       const unchangedWhilePaused =
         paused && time === lastTime && index === lastIndex && occurrence === lastOccurrence
       if (!unchangedWhilePaused) onFrameRef.current?.(time, index, occurrence, rate)
@@ -277,21 +283,6 @@ function lineBounds(rows: LyricRow[], index: number, occurrence: number): { star
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
 
-/**
- * Per-word 0..1 progress at `time` from the vocal-aware schedule in `services/lyrics`:
- * real word timestamps keep their own start/end windows; line-level rows use syllable/length
- * weight plus subtle punctuation pauses. Upcoming words stay at 0 and finished words at 1.
- */
-function wordProgress(tokens: SweepToken[], lineStart: number, lineEnd: number, time: number): number[] {
-  if (tokens.length === 0) return []
-  const windows = buildWordSweepWindows(tokens, lineStart, lineEnd)
-  return windows.map(({ start, end }) => {
-    if (time <= start) return 0
-    if (time >= end) return 1
-    return clamp01((time - start) / Math.max(0.04, end - start))
-  })
-}
-
 /** Case/whitespace-insensitive key so cosmetic differences don't split a repeated line apart. */
 function lineKey(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ')
@@ -317,6 +308,98 @@ function buildRows(lines: LyricLine[]): LyricRow[] {
   }
   return rows
 }
+
+interface LyricRowItemProps {
+  index: number
+  row: LyricRow
+  active: boolean
+  occurrence: number
+  wordRefs: RefObject<(HTMLSpanElement | null)[]>
+  registerRow: (index: number, element: HTMLButtonElement | null) => void
+  onSeekRow: (row: LyricRow) => void
+}
+
+/**
+ * One memoized lyric row. Only the previous and the next active row receive new props when the
+ * highlight moves; every other row keeps the same props and skips rendering. The visual change
+ * uses a fixed text layout with a GPU-only scale/opacity transition, so line changes never trigger
+ * text-size or wrapping reflow.
+ */
+const LyricRowItem = memo(function LyricRowItem({
+  index,
+  row,
+  active,
+  occurrence,
+  wordRefs,
+  registerRow,
+  onSeekRow,
+}: LyricRowItemProps) {
+  const setRowRef = useCallback(
+    (element: HTMLButtonElement | null) => registerRow(index, element),
+    [index, registerRow],
+  )
+  const handleClick = useCallback(() => onSeekRow(row), [onSeekRow, row])
+  const repeats = row.times.length
+  const tokens = active && row.text ? tokensForRow(row, occurrence) : []
+  return (
+    <button
+      ref={setRowRef}
+      type="button"
+      onClick={handleClick}
+      data-active={active ? 'true' : 'false'}
+      aria-current={active ? 'true' : undefined}
+      className={`lyric-row block w-full py-2 text-center font-bold md:py-2.5 ${
+        active ? 'text-fg' : 'text-dim max-md:text-fg/70'
+      }`}
+    >
+      <span className="lyric-row__inner inline-flex flex-wrap items-baseline justify-center text-center">
+        {row.text ? (
+          // A repeated line is drawn once; the `×N` badge keeps the repeat explicit while
+          // the highlight spans every occurrence (see `buildRows`).
+          <>
+            {active ? (
+              tokens.map((token, k) => (
+                <span
+                  key={`${index}-${occurrence}-${k}`}
+                  className="relative inline-block whitespace-pre-wrap"
+                >
+                  <span className="lyric-glow text-fg/55 md:text-fg/40">{token.text}</span>
+                  <span
+                    ref={(el) => {
+                      if (el) wordRefs.current[k] = el
+                    }}
+                    aria-hidden="true"
+                    className="lyric-word-fill pointer-events-none absolute inset-0 whitespace-pre-wrap"
+                  >
+                    {token.text}
+                  </span>
+                </span>
+              ))
+            ) : (
+              <span>{row.text}</span>
+            )}
+            {repeats > 1 && (
+              <span
+                className={`ml-2.5 text-[0.55em] font-bold tnum ${active ? 'text-accent/80' : 'text-dim/60'}`}
+              >
+                ×{repeats}
+              </span>
+            )}
+          </>
+        ) : (
+          // Empty line = instrumental break. Swap the blank slot for the pulsing dots,
+          // faded only while this line is the active one, so they dissolve in as the vocals
+          // stop and out again when they resume — a smooth hand-off instead of a dead line.
+          <DotsWave
+            className={`transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+              active ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+      </span>
+    </button>
+  )
+})
 
 /**
  * Synced-lyrics panel. Fetches once per track from LRCLIB (cached in localStorage), follows the
@@ -454,19 +537,32 @@ export function LyricsView({
 
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([])
   const renderedKeyRef = useRef('')
+  const sweepCacheRef = useRef<{
+    rows: LyricRow[] | null
+    key: string
+    windows: WordSweepWindow[]
+  }>({ rows: null, key: '', windows: [] })
   const applyWordSweep = useCallback(
     (time: number, index: number, occurrence: number) => {
       if (!rows || index < 0 || occurrence < 0) return
-      if (renderedKeyRef.current !== `${index}:${occurrence}`) return
+      const key = `${index}:${occurrence}`
+      if (renderedKeyRef.current !== key) return
       const row = rows[index]
       if (!row || !row.text) return
-      const tokens = tokensForRow(row, occurrence)
-      const bounds = lineBounds(rows, index, occurrence)
-      const progress = wordProgress(tokens, bounds.start, bounds.end, time)
-      for (let i = 0; i < progress.length; i++) {
+      // Building the per-word schedule is only needed when the active row/occurrence changes;
+      // cache it so the 60 fps frame loop only evaluates the current progress values.
+      const cache = sweepCacheRef.current
+      let windows = cache.windows
+      if (cache.rows !== rows || cache.key !== key) {
+        const bounds = lineBounds(rows, index, occurrence)
+        windows = buildWordSweepWindows(tokensForRow(row, occurrence), bounds.start, bounds.end)
+        sweepCacheRef.current = { rows, key, windows }
+      }
+      for (let i = 0; i < windows.length; i++) {
         const el = wordRefs.current[i]
         if (!el) continue
-        const value = progress[i]
+        const { start, end } = windows[i]
+        const value = time <= start ? 0 : time >= end ? 1 : clamp01((time - start) / Math.max(0.04, end - start))
         const state = value <= 0 ? 'idle' : value >= 1 ? 'done' : 'active'
         if (el.dataset.sweep !== state) el.dataset.sweep = state
         el.style.setProperty('--p', `${(value * 100).toFixed(2)}%`)
@@ -508,12 +604,15 @@ export function LyricsView({
   }, [rows, activeIndex])
 
   /** Seek to the next still-upcoming occurrence of a repeated row, else restart it from the top. */
-  const seekRow = (row: LyricRow) => {
-    // Row times are full-song time; a preview plays from `previewOffset`, so seek in clip time.
-    const now = livePlaybackTime() + previewOffset
-    const target = row.times.find((time) => time > now + 0.05) ?? row.time
-    seek(Math.max(0, target - previewOffset))
-  }
+  const seekRow = useCallback(
+    (row: LyricRow) => {
+      // Row times are full-song time; a preview plays from `previewOffset`, so seek in clip time.
+      const now = livePlaybackTime() + previewOffset
+      const target = row.times.find((time) => time > now + 0.05) ?? row.time
+      seek(Math.max(0, target - previewOffset))
+    },
+    [previewOffset, seek],
+  )
 
   // Add-lyrics handlers: paste → live preview → share, then save under the normalised track key.
   const startPreview = (text: string, generated: Lyrics) => {
@@ -589,6 +688,17 @@ export function LyricsView({
   const activeRef = useRef(-1)
   const autoScroll = useRef(true)
   const resumeTimer = useRef<number>(0)
+  const scrollFrame = useRef(0)
+
+  const registerRow = useCallback((index: number, element: HTMLButtonElement | null) => {
+    rowRefs.current[index] = element
+  }, [])
+  const cancelScrollAnimation = useCallback(() => {
+    if (scrollFrame.current) {
+      cancelAnimationFrame(scrollFrame.current)
+      scrollFrame.current = 0
+    }
+  }, [])
 
   // Measured height of the scroller. It scales the top/bottom pad below (see `ACTIVE_RATIO`), so the
   // first and last lines can still reach their resting position and the karaoke block never drifts
@@ -598,7 +708,10 @@ export function LyricsView({
     const el = containerRef.current
     // The scroller only exists once synced rows are rendered, so measure after that point.
     if (!el || !rows) return
-    const measure = () => setPanelHeight(el.clientHeight)
+    const measure = () => {
+      const next = el.clientHeight
+      setPanelHeight((prev) => (prev === next ? prev : next))
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -606,19 +719,60 @@ export function LyricsView({
   }, [rows])
 
   // Scroll the container itself (never the sheet behind it) so the active line rests at `ACTIVE_RATIO`.
-  const center = (index: number) => {
-    const el = containerRef.current
-    const row = rowRefs.current[index]
-    if (!el || !row) return
-    el.scrollTo({ top: row.offsetTop + row.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO, behavior: 'smooth' })
-  }
+  // A single rAF interpolation owns the scroll position; a new target cancels the old animation so
+  // overlapping smooth scrolls never fight each other. No CSS smooth-scroll is used.
+  const center = useCallback(
+    (index: number, immediate = false) => {
+      const el = containerRef.current
+      const row = rowRefs.current[index]
+      if (!el || !row) return
+      cancelScrollAnimation()
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      const target = Math.max(
+        0,
+        Math.min(maxScroll, row.offsetTop + row.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO),
+      )
+      const start = el.scrollTop
+      const delta = target - start
+      if (immediate || Math.abs(delta) < 0.5) {
+        el.scrollTop = target
+        return
+      }
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        el.scrollTop = target
+        return
+      }
+      const duration = Math.min(520, Math.max(280, 240 + Math.abs(delta) * 0.35))
+      const startedAt = performance.now()
+      const step = (now: number) => {
+        const progress = Math.min(1, Math.max(0, (now - startedAt) / duration))
+        const eased = 1 - Math.pow(1 - progress, 3)
+        el.scrollTop = start + delta * eased
+        if (progress < 1) {
+          scrollFrame.current = requestAnimationFrame(step)
+        } else {
+          scrollFrame.current = 0
+        }
+      }
+      scrollFrame.current = requestAnimationFrame(step)
+    },
+    [cancelScrollAnimation],
+  )
 
-  // A manual scroll pauses auto-scroll, then it quietly snaps back to the active line.
+  // A manual touch/wheel scroll cancels the running interpolation and pauses auto-scroll; after a
+  // short idle delay it resumes cleanly by easing back to the active line. Touching a lyric row
+  // itself is left alone so tap-to-seek still recentres immediately.
   useEffect(() => {
     const el = containerRef.current
-    if (!el) return
-    const pause = () => {
+    if (!el || !rows) return
+    autoScroll.current = true
+    const pause = (event: Event) => {
+      if (event.type === 'pointerdown') {
+        const target = event.target
+        if (target instanceof Element && target.closest('.lyric-row')) return
+      }
       autoScroll.current = false
+      cancelScrollAnimation()
       window.clearTimeout(resumeTimer.current)
       resumeTimer.current = window.setTimeout(() => {
         autoScroll.current = true
@@ -633,16 +787,15 @@ export function LyricsView({
       el.removeEventListener('touchmove', pause)
       el.removeEventListener('pointerdown', pause)
       window.clearTimeout(resumeTimer.current)
+      cancelScrollAnimation()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [rows, center, cancelScrollAnimation])
 
   useEffect(() => {
     activeRef.current = activeIndex
     // Re-centre when the active line changes and also once the panel's height is measured/resized.
     if (activeIndex >= 0 && autoScroll.current) center(activeIndex)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIndex, panelHeight])
+  }, [activeIndex, panelHeight, rows, center])
 
   let body: ReactNode
   if (status === 'loading' && phase === 'idle') {
@@ -687,7 +840,7 @@ export function LyricsView({
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
         <div
-          className="flex flex-col gap-4 px-5 pr-12 text-center sm:pl-6 sm:pr-14 md:px-3"
+          className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 px-14 text-center sm:gap-3 sm:px-16 md:gap-3 md:px-16 lg:px-20 xl:px-24"
           // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
           // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
           // the first child, in the flow above line 1, so the dots/countdown own their own slot and
@@ -695,68 +848,18 @@ export function LyricsView({
           style={{ paddingTop: panelHeight * ACTIVE_RATIO, paddingBottom: panelHeight * (1 - ACTIVE_RATIO) }}
         >
           {introStage >= 0 && <IntroIndicator stage={introStage} />}
-          {rows.map((row, i) => {
-            const active = i === activeIndex
-            const repeats = row.times.length
-            const occurrence = active && activeOccurrence >= 0 ? activeOccurrence : 0
-            const tokens = active && row.text ? tokensForRow(row, occurrence) : []
-            return (
-              <button
-                key={`${row.time}-${i}`}
-                ref={(el) => {
-                  rowRefs.current[i] = el
-                }}
-                type="button"
-                onClick={() => seekRow(row)}
-                className={`block w-full leading-snug transition-all duration-300 motion-reduce:transition-none ${
-                  active
-                    ? 'scale-100 text-xl font-bold md:scale-105 sm:text-2xl lg:text-3xl'
-                    : 'text-base font-medium text-dim opacity-70 hover:opacity-100 max-md:text-fg/70 max-md:opacity-100 sm:text-lg lg:text-xl'
-                }`}
-              >
-                {row.text ? (
-                  // A repeated line is drawn once; the `×N` badge keeps the repeat explicit while
-                  // the highlight spans every occurrence (see `buildRows`).
-                  <span className="inline-flex flex-wrap items-baseline justify-center">
-                    {active ? (
-                      tokens.map((token, k) => (
-                        <span key={`${activeIndex}-${activeOccurrence}-${k}`} className="relative inline-block whitespace-pre-wrap">
-                          <span className="lyric-glow text-fg/55 md:text-fg/40">{token.text}</span>
-                          <span
-                            ref={(el) => {
-                              wordRefs.current[k] = el
-                            }}
-                            aria-hidden="true"
-                            className="lyric-word-fill pointer-events-none absolute inset-0 whitespace-pre-wrap"
-                          >
-                            {token.text}
-                          </span>
-                        </span>
-                      ))
-                    ) : (
-                      <span>{row.text}</span>
-                    )}
-                    {repeats > 1 && (
-                      <span
-                        className={`ml-2 text-xs font-semibold tnum ${active ? 'text-accent/80' : 'text-dim/60'}`}
-                      >
-                        ×{repeats}
-                      </span>
-                    )}
-                  </span>
-                ) : (
-                  // Empty line = instrumental break. Swap the blank slot for the pulsing dots,
-                  // faded only while this line is the active one, so they dissolve in as the vocals
-                  // stop and out again when they resume — a smooth hand-off instead of a dead line.
-                  <DotsWave
-                    className={`transition-opacity duration-500 ease-out motion-reduce:transition-none ${
-                      active ? 'opacity-100' : 'opacity-0'
-                    }`}
-                  />
-                )}
-              </button>
-            )
-          })}
+          {rows.map((row, i) => (
+            <LyricRowItem
+              key={`${row.time}-${i}`}
+              index={i}
+              row={row}
+              active={i === activeIndex}
+              occurrence={i === activeIndex && activeOccurrence >= 0 ? activeOccurrence : 0}
+              wordRefs={wordRefs}
+              registerRow={registerRow}
+              onSeekRow={seekRow}
+            />
+          ))}
         </div>
       </div>
     )
@@ -767,9 +870,12 @@ export function LyricsView({
         onClick={handleSurfaceClick}
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
-        <div className="flex flex-col gap-4 px-5 pb-20 pr-12 pt-10 text-center sm:pl-6 sm:pr-14 md:px-3">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-14 pb-20 pt-10 text-center sm:px-16 md:px-16 lg:px-20 xl:px-24">
           {playbackLyrics.plain.map((line, i) => (
-            <p key={i} className="text-lg font-medium leading-snug text-fg opacity-80 md:text-xl lg:text-2xl">
+            <p
+              key={i}
+              className="text-xl font-bold leading-[1.4] text-fg opacity-85 md:text-[clamp(1.35rem,2.1vw,2.25rem)]"
+            >
               {line}
             </p>
           ))}

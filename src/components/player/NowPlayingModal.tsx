@@ -186,7 +186,7 @@ export function NowPlayingModal({
             <div
               className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:items-center md:py-10 ${
                 lyricsOpen
-                  ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-3 max-md:py-0 md:max-w-6xl md:justify-center md:gap-12'
+                  ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-3 max-md:py-0 md:max-w-7xl md:justify-center md:gap-10 xl:gap-12'
                   : 'md:max-w-4xl md:gap-14'
               }`}
             >
@@ -197,7 +197,7 @@ export function NowPlayingModal({
               <div
                 className={`flex min-w-0 flex-col ${
                   lyricsOpen
-                    ? 'max-md:min-h-0 max-md:flex-1 md:w-[min(24rem,40vw)] md:shrink-0 md:justify-center'
+                    ? 'max-md:min-h-0 max-md:flex-1 md:w-[min(23rem,38vw)] md:shrink-0 md:justify-center'
                     : 'md:flex-1'
                 }`}
               >
@@ -307,11 +307,11 @@ export function NowPlayingModal({
                   as part of the sheet. */}
               <div
                 className={`hidden overflow-hidden transition-[max-width,opacity] duration-300 ease-out motion-reduce:transition-none md:flex md:min-w-0 md:flex-1 md:flex-col md:justify-center ${
-                  lyricsOpen ? 'md:max-w-[46rem] md:opacity-100' : 'md:max-w-0 md:opacity-0'
+                  lyricsOpen ? 'md:max-w-3xl md:opacity-100' : 'md:max-w-0 md:opacity-0'
                 }`}
               >
                 {lyricsOpen && (
-                  <div className="flex h-[min(36rem,78vh)] w-full flex-col overflow-hidden">
+                  <div className="flex h-[min(42rem,80vh)] w-full flex-col overflow-hidden">
                     <LyricsView key={current.id} track={current} />
                   </div>
                 )}

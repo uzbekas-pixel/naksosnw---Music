@@ -200,6 +200,21 @@ create policy "catalog-images — admin delete"
   to authenticated
   using (bucket_id = 'catalog-images' and public.is_app_admin());
 
+-- Live artist override updates for open clients (safe to run more than once).
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+    and not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'artist_overrides'
+    ) then
+    alter publication supabase_realtime add table public.artist_overrides;
+  end if;
+end $$;
+
 -- ===========================================================================
 -- Feedback Developer Chat — two-way support threads
 --

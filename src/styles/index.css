@@ -153,6 +153,71 @@
     text-shadow: 0 0 16px color-mix(in srgb, var(--color-accent) 30%, transparent);
   }
 
+  /*
+   * Synced lyric rows: all rows share the active text size in layout, then inactive rows scale down
+   * with `transform` and fade with `opacity`. Transitions touch only compositor properties (no
+   * font-size, line-height, spacing, or blur changes), so moving the highlight never triggers text
+   * wrapping or layout reflow. `contain` isolates each row's layout/style work. Typography grows
+   * from a clean mobile size to large bold desktop lines.
+   */
+  .lyric-row {
+    contain: layout style;
+    font-family: var(--font-sans);
+    font-size: clamp(1.125rem, 4.5vw, 1.35rem);
+    line-height: 1.42;
+    letter-spacing: -0.012em;
+  }
+  .lyric-row__inner {
+    --lyric-active-scale: 1.05;
+    --lyric-rest-scale: 0.85;
+    opacity: 0.68;
+    transform: translate3d(0, 2px, 0) scale(var(--lyric-rest-scale));
+    transform-origin: 50% 50%;
+    transition:
+      transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+  }
+  .lyric-row[data-active='true'] .lyric-row__inner {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(var(--lyric-active-scale));
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .lyric-row[data-active='false']:hover .lyric-row__inner {
+      opacity: 0.9;
+    }
+  }
+  @media (min-width: 768px) {
+    .lyric-row {
+      font-size: clamp(1.35rem, 2.1vw, 2.25rem);
+      line-height: 1.38;
+    }
+    .lyric-row__inner {
+      --lyric-active-scale: 1.06;
+      --lyric-rest-scale: 0.87;
+    }
+  }
+  @media (min-width: 1024px) {
+    .lyric-row {
+      font-size: clamp(1.45rem, 2.15vw, 2.3rem);
+    }
+    .lyric-row__inner {
+      --lyric-active-scale: 1.07;
+      --lyric-rest-scale: 0.87;
+    }
+  }
+  @media (min-width: 1280px) {
+    .lyric-row {
+      font-size: clamp(1.55rem, 2.15vw, 2.35rem);
+      line-height: 1.36;
+    }
+    .lyric-row__inner {
+      --lyric-active-scale: 1.07;
+      --lyric-rest-scale: 0.86;
+    }
+  }
+
   /* Edge fade for the lyrics scroller. Mobile keeps top and bottom lines legible; desktop
      keeps the softer dissolve. */
   .lyrics-edge-fade {
@@ -339,4 +404,5 @@
   .auth-orb, .auth-wave, .auth-note { animation: none; }
   /* Without motion the notes would stay invisible, so show a faint static row instead. */
   .auth-note { opacity: 0.35; }
+  .lyric-row__inner { transition: none; }
 }

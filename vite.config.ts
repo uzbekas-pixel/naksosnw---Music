@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => {
       rolldownOptions: {
         output: {
           manualChunks(id) {
+            // Keep the large three-language dictionary in its own cacheable chunk.
+            if (id.includes('/src/lib/i18n')) return 'i18n'
             if (!id.includes('node_modules')) return
             if (id.includes('@supabase')) return 'supabase'
             if (id.includes('react-router')) return 'router'

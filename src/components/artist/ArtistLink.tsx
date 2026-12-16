@@ -2,18 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { UserIcon } from '@/components/icons-extra'
-import { useArtistAvatar } from '@/hooks/useArtistAvatar'
-import { artistHref, parseArtists } from '@/lib/artists'
+import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { useT } from '@/lib/i18n'
+import { useArtistOverrides } from '@/store/artistOverrides'
 import { useUi } from '@/store/ui'
 
 const PANEL_WIDTH = 240
 const ITEM =
   'flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg transition-colors hover:bg-raised-2 focus-visible:bg-raised-2 md:py-2'
 
-/** Picker row thumbnail: the fetched artist photo, falling back to the artist's initial. */
+/** Picker row thumbnail: the shared admin-provided photo, falling back to the artist's initial. */
 function ArtistThumb({ name }: { name: string }) {
-  const photo = useArtistAvatar(name)
+  const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)])
+  const photo = withImageVersion(override?.imageUrl, override?.updatedAt)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
