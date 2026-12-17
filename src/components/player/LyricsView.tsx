@@ -22,8 +22,7 @@ import {
   writeCachedLyrics,
 } from '@/services/lyrics'
 import type { LyricLine, LyricWord, Lyrics, WordSweepWindow } from '@/services/lyrics'
-import { hasAnalyser } from '@/audio/graph'
-import { scanEnergy, scanIntroEnergy } from '@/audio/scan'
+import { scanEnergy } from '@/audio/scan'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useLocalTracks } from '@/store/localTracks'
 import {
@@ -181,19 +180,39 @@ const NO_SYNC = { index: -1, intro: -1, occurrence: -1 }
  * full-length track, leaving their sync untouched. `rows` and `offset` are both track-scoped, so a
  * track switch (a fresh mount) always starts the clock clean.
  */
+function computeSync(rows: LyricRow[], offset: number): { index: number; intro: number; occurrence: number } {
+  const time = Math.max(0, livePlaybackTime() + offset)
+  const index = activeRowIndex(rows, time)
+  const occurrence = index >= 0 ? activeOccurrenceIndex(rows[index].times, time) : -1
+  // Intro stage: 0 = dots (still > lead seconds out), 3/2/1 = countdown, -1 = first line reached.
+  let intro = -1
+  const firstTime = rows[0]?.time
+  if (firstTime !== undefined) {
+    const left = firstTime - time
+    if (left > 0) intro = left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
+  }
+  return { index, intro, occurrence }
+}
+
 function useLiveSync(
   rows: LyricRow[] | null,
   offset: number,
   onFrame?: (time: number, index: number, occurrence: number, rate: number) => void,
 ): { index: number; intro: number; occurrence: number } {
-  // The stored highlight is tagged with the exact rows/offset it was computed for. During render a
-  // mismatch (a new track or preview offset) derives NO_SYNC immediately, so the previous song's
-  // active line can never bleed through for even one frame before the first rAF tick.
+  // The stored highlight is tagged with the exact rows/offset it was computed for. The initial state
+  // already resolves the current line from the live playhead, so opening lyrics jumps straight to
+  // the active line on the very first paint instead of starting at NO_SYNC and snapping one frame
+  // later. A mismatch (a new track or preview offset) still derives NO_SYNC immediately, so the
+  // previous song's active line can never bleed through.
   const [clock, setClock] = useState<{
     rows: LyricRow[] | null
     offset: number
     sync: { index: number; intro: number; occurrence: number }
-  }>(() => ({ rows: null, offset: 0, sync: NO_SYNC }))
+  }>(() => ({
+    rows,
+    offset,
+    sync: rows && rows.length > 0 ? computeSync(rows, offset) : NO_SYNC,
+  }))
   const clockRef = useRef(clock)
   const onFrameRef = useRef(onFrame)
   useEffect(() => {
@@ -201,7 +220,6 @@ function useLiveSync(
   }, [onFrame])
   useEffect(() => {
     if (!rows || rows.length === 0) return
-    const firstTime = rows[0]?.time
     let frame = 0
     let lastTime = Number.NaN
     let lastIndex = -2
@@ -214,14 +232,7 @@ function useLiveSync(
       // once after a seek while paused so the sweep lands on the new position cleanly.
       const rate = paused ? 0 : rawRate
       const time = Math.max(0, livePlaybackTime() + offset)
-      const index = activeRowIndex(rows, time)
-      const occurrence = index >= 0 ? activeOccurrenceIndex(rows[index].times, time) : -1
-      // Intro stage: 0 = dots (still > lead seconds out), 3/2/1 = countdown, -1 = first line reached.
-      let intro = -1
-      if (firstTime !== undefined) {
-        const left = firstTime - time
-        if (left > 0) intro = left <= COUNTDOWN_LEAD ? Math.ceil(left) : 0
-      }
+      const { index, intro, occurrence } = computeSync(rows, offset)
       // Commit React state only on an actual highlight/countdown change. Checking the latest
       // committed clock in a ref first means the 60 fps rAF loop and `timeupdate` ticks never call
       // setState while the active line stays the same.
@@ -460,8 +471,6 @@ export function LyricsView({
   })
   const [reloadKey, setReloadKey] = useState(0)
 
-  // Automatic intro-delay offset cached per track, so listeners never adjust timing by hand.
-  const [autoSyncOffset, setAutoSyncOffset] = useState(() => readAutoSyncOffset(track.id) ?? 0)
 
   // Add-lyrics flow state: the paste panel, the generated draft, and the text kept for re-editing.
   const [phase, setPhase] = useState<Phase>('idle')
@@ -491,7 +500,6 @@ export function LyricsView({
           ? { lyrics: submitted.lyrics, status: 'ready' }
           : { lyrics: null, status: 'loading' },
     )
-    setAutoSyncOffset(readAutoSyncOffset(track.id) ?? 0)
     setPhase('idle')
     setDraft(null)
     setDraftText('')
@@ -559,6 +567,17 @@ export function LyricsView({
       track.isShortPreview && playbackLyrics ? previewOffsetSeconds(playbackLyrics.synced, durationForTiming) : 0,
     [track.isShortPreview, playbackLyrics, durationForTiming],
   )
+
+  // Automatic intro-delay offset, cached per track. Derived during render from the same inputs so
+  // the first painted lyrics frame is already aligned, and the stored value never depends on a
+  // later state update. It is computed without touching playback: no pause, seek, or energy scan.
+  const autoSyncOffset = useMemo(() => {
+    const cached = readAutoSyncOffset(track.id)
+    if (cached !== undefined) return cached
+    if (track.isShortPreview || !playbackLyrics || playbackLyrics.synced.length === 0) return 0
+    if (!durationReady || !(liveDuration > 0)) return 0
+    return computeAutoSyncOffset(playbackLyrics, liveDuration)
+  }, [track.id, track.isShortPreview, playbackLyrics, durationReady, liveDuration])
 
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([])
   const renderedKeyRef = useRef('')
@@ -680,32 +699,14 @@ export function LyricsView({
     useLocalTracks.getState().notify('ok', t('lyrics.deleted'))
   }
 
-  // Automatic intro alignment: once the real audio duration is known, compute and cache the
-  // per-track offset in the background. A matched LRC duration gap in the intro margin is enough;
-  // when a Web Audio analyser is available, a short opening energy scan refines the delay. A
-  // YouTube-iframe source or device without an analyser simply uses the safe duration check.
+  // Persist the automatic offset once the real audio duration is known. This only writes the
+  // localStorage cache — it never touches the audio element, so playback stays continuous.
   useEffect(() => {
     if (phase !== 'idle' || track.isShortPreview) return
     if (!playbackLyrics || playbackLyrics.synced.length === 0) return
     if (readAutoSyncOffset(track.id) !== undefined) return
-    // Wait for the real audio duration; a metadata hint can differ from the playing upload.
     if (!durationReady || !(liveDuration > 0)) return
-    let cancelled = false
-    void (async () => {
-      let scan = null
-      if (hasAnalyser() && !isYouTubeFallbackActive()) {
-        scan = await withPlaybackPreserved(() => scanIntroEnergy(liveDuration))
-      }
-      if (cancelled) return
-      const offset = writeAutoSyncOffset(
-        track.id,
-        computeAutoSyncOffset(playbackLyrics, liveDuration, scan),
-      )
-      setAutoSyncOffset(offset)
-    })()
-    return () => {
-      cancelled = true
-    }
+    writeAutoSyncOffset(track.id, computeAutoSyncOffset(playbackLyrics, liveDuration))
   }, [phase, track.id, track.isShortPreview, playbackLyrics, liveDuration, durationReady])
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -714,6 +715,7 @@ export function LyricsView({
   const autoScroll = useRef(true)
   const resumeTimer = useRef<number>(0)
   const scrollFrame = useRef(0)
+  const centeredOnce = useRef(false)
 
   const registerRow = useCallback((index: number, element: HTMLButtonElement | null) => {
     rowRefs.current[index] = element
@@ -818,8 +820,14 @@ export function LyricsView({
 
   useEffect(() => {
     activeRef.current = activeIndex
-    // Re-centre when the active line changes and also once the panel's height is measured/resized.
-    if (activeIndex >= 0 && autoScroll.current) center(activeIndex)
+    if (activeIndex < 0 || !autoScroll.current) return
+    // The first placement jumps straight to the active line (no animated travel from the top);
+    // later line changes and height updates ease as usual. Wait for the measured panel height so
+    // the initial jump cannot land at a wrong offset and snap afterwards.
+    const immediate = !centeredOnce.current
+    if (immediate && panelHeight <= 0) return
+    center(activeIndex, immediate)
+    centeredOnce.current = true
   }, [activeIndex, panelHeight, rows, center])
 
   let body: ReactNode

@@ -270,13 +270,33 @@ function pipedItemToEntry(item: PipedSearchItem): YouTubeEntry | null {
   }
 }
 
-/** One Invidious instance's search rows, or null when it is down / empty. */
+/**
+ * One Invidious instance's search rows, or null when it is down / empty. Invidious pages are ~20
+ * rows, so a widened pool fetches up to three pages in parallel and merges them without duplicate
+ * video ids, keeping provider order.
+ */
 async function invidiousSearchHost(host: string, query: string, ask: number): Promise<YouTubeEntry[] | null> {
-  const path = `/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance`
-  const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`)
-  if (!Array.isArray(data)) return null
-  const entries = data.slice(0, ask).map(invidiousItemToEntry)
-  return entries.length > 0 ? entries : null
+  const pages = Math.min(Math.max(Math.ceil(ask / 20), 1), 3)
+  const data = await Promise.all(
+    Array.from({ length: pages }, (_, index) =>
+      getJson<InvidiousSearchItem[]>(
+        `${host}/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance&page=${index + 1}`,
+      ),
+    ),
+  )
+  if (!Array.isArray(data[0])) return null
+  const seen = new Set<string>()
+  const entries: YouTubeEntry[] = []
+  for (const page of data) {
+    if (!Array.isArray(page)) continue
+    for (const item of page) {
+      const entry = invidiousItemToEntry(item)
+      if (!entry.videoId || seen.has(entry.videoId)) continue
+      seen.add(entry.videoId)
+      entries.push(entry)
+    }
+  }
+  return entries.length > 0 ? entries.slice(0, ask) : null
 }
 
 /** The Piped equivalent of `invidiousSearchHost`. */
@@ -297,7 +317,7 @@ async function pipedSearchHost(host: string, query: string, ask: number): Promis
  * is filtered through the shared `rankEntries`, so the result set matches a local backend search.
  */
 export async function searchYouTube(query: string, limit: number, targetDuration = 0): Promise<ApiTrack[]> {
-  const ask = Math.min(limit * 3, 50)
+  const ask = Math.min(limit * 3, 100)
   const entries = await firstResult<YouTubeEntry[]>([
     ...INVIDIOUS_INSTANCES.map((host) => invidiousSearchHost(host, query, ask)),
     ...PIPED_INSTANCES.map((host) => pipedSearchHost(host, query, ask)),

@@ -93,10 +93,15 @@ const DERIVATIVE =
   /\b(remix|cover|slowed|reverb|karaoke|instrumental|session|nightcore|sped[ -]?up|\b8d\b|mashup|medley|loop|hour|mixtape)\b/i
 
 /** Clean studio audio uploads are preferred so timestamps match official lyrics. */
-const CLEAN_AUDIO_TITLE = /\b(?:official\s+audio|audio\s+only|lyric\s+audio|lyrics?\s+audio|topic)\b|official\s+audio/i
+const CLEAN_AUDIO_TITLE =
+  /\b(?:official\s+audio|audio\s+only|audio\s+version|lyric\s+audio|lyrics?\s+audio|topic)\b|\baudio\b/i
 /** Music-video and live uploads often have extra intros that break lyric timing. */
 const VIDEO_UPLOAD_TITLE = /\b(?:official\s+(?:music\s+)?video|music\s+video|videoclip)\b|(?:^|[\s\-–—([\]])(?:mv|m\s*\/\s*v)(?:$|[\s\-–—)\]])|клип|видеоклип/i
 const LIVE_UPLOAD_TITLE = /\b(?:live|concert|festival|performance)\b|лайв|концерт/i
+/** Lyric videos are still clips with an intro / outro, not the clean studio master. */
+const LYRICS_VIDEO_TITLE = /\b(?:lyrics?\s+video|lyric\s+video|video\s+with\s+lyrics?|visuali[sz]er)\b/i
+/** Extended / intro-padded uploads drift from the studio length and lyric timing. */
+const EXTENDED_INTRO_TITLE = /\b(?:extended\s+(?:intro|version|mix|edit)|long\s+intro|intro\s+clip|with\s+intro)\b/i
 
 /** Drop non-songs: livestreams and anything too long to be the track the user asked for. */
 function isSong(entry: YouTubeEntry): boolean {
@@ -223,17 +228,22 @@ function relevance(entry: YouTubeEntry, query: string, position: number, targetD
     else if (title.startsWith(q)) score += 45
     else if (title.includes(q)) score += 25
   }
-  if (TOPIC_CHANNEL.test(channel)) score += 80
-  else if (/VEVO$/i.test(channel)) score += 35
+  if (TOPIC_CHANNEL.test(channel)) score += 130
+  else if (/VEVO$/i.test(channel)) score += 25
 
-  // Clean studio audio and Topic channels are the safest lyric-sync sources.
-  if (CLEAN_AUDIO_TITLE.test(raw)) score += 65
-  else if (CLEAN_AUDIO_TITLE.test(title)) score += 55
-  // Music videos, clips and live recordings often add a long intro: keep them below audio.
-  if (VIDEO_UPLOAD_TITLE.test(raw)) score -= 65
-  else if (VIDEO_UPLOAD_TITLE.test(title)) score -= 55
-  if (LIVE_UPLOAD_TITLE.test(raw)) score -= 80
-  else if (LIVE_UPLOAD_TITLE.test(title)) score -= 70
+  // Clean studio audio and Topic channels are the safest lyric-sync sources. The boost is large
+  // enough that a studio upload still wins over a popular music video / clip from the artist.
+  if (CLEAN_AUDIO_TITLE.test(raw)) score += 200
+  else if (CLEAN_AUDIO_TITLE.test(title)) score += 180
+  // Music videos, clips and live recordings often add a long intro: keep them well below audio.
+  if (VIDEO_UPLOAD_TITLE.test(raw)) score -= 160
+  else if (VIDEO_UPLOAD_TITLE.test(title)) score -= 145
+  if (LYRICS_VIDEO_TITLE.test(raw)) score -= 130
+  else if (LYRICS_VIDEO_TITLE.test(title)) score -= 120
+  if (LIVE_UPLOAD_TITLE.test(raw)) score -= 180
+  else if (LIVE_UPLOAD_TITLE.test(title)) score -= 165
+  if (EXTENDED_INTRO_TITLE.test(raw)) score -= 110
+  else if (EXTENDED_INTRO_TITLE.test(title)) score -= 100
 
   // The artist's own channel is the strongest sign of the original upload.
   if (artistChannelMatch(entry, query)) score += 120
@@ -307,9 +317,45 @@ function dedupe(rows: ScoredEntry[], query: string): ScoredEntry[] {
   return kept
 }
 
+/** Whether an upload is a music video / lyric clip / live / extended-intro version. */
+function isClipUpload(entry: YouTubeEntry): boolean {
+  const raw = entry.title ?? ''
+  const title = cleanTitle(raw)
+  return (
+    VIDEO_UPLOAD_TITLE.test(raw) ||
+    VIDEO_UPLOAD_TITLE.test(title) ||
+    LYRICS_VIDEO_TITLE.test(raw) ||
+    LYRICS_VIDEO_TITLE.test(title) ||
+    LIVE_UPLOAD_TITLE.test(raw) ||
+    LIVE_UPLOAD_TITLE.test(title) ||
+    EXTENDED_INTRO_TITLE.test(raw) ||
+    EXTENDED_INTRO_TITLE.test(title)
+  )
+}
+
+/** Whether an upload is clean studio audio (official audio / Topic / unmarked album audio). */
+function isCleanStudioUpload(entry: YouTubeEntry): boolean {
+  if (isClipUpload(entry)) return false
+  const raw = entry.title ?? ''
+  const title = cleanTitle(raw)
+  const channel = entry.channel ?? ''
+  return CLEAN_AUDIO_TITLE.test(raw) || CLEAN_AUDIO_TITLE.test(title) || TOPIC_CHANNEL.test(channel)
+}
+
+/** Canonical artist::core-title key, or '' when the title cannot be identified. */
+function identityKey(entry: YouTubeEntry, keepDerivative: boolean): string {
+  const { title, artist } = parseTrackTitle(entry.title ?? '', entry.channel)
+  const core = normalizeCoreTitle(title, keepDerivative)
+  return core ? `${normalizeArtist(artist)}::${core}` : ''
+}
+
 /**
  * Score, drop non-songs / non-music, dedupe and take the top `limit`. The single entry point both
  * the local backend and the browser provider call, so their result sets line up exactly.
+ *
+ * After scoring, a video / lyric clip / live version is dropped whenever a clean studio upload of
+ * the same song exists in the result set — even when their durations differ beyond the duplicate
+ * window. The clip is only kept when no clean studio source was found for that song.
  */
 export function rankEntries(
   entries: YouTubeEntry[],
@@ -322,7 +368,20 @@ export function rankEntries(
     .map((entry, position) => ({ entry, score: relevance(entry, query, position, targetDuration) }))
     .filter(({ entry }) => isSong(entry) && isMusic(entry, query))
     .sort((a, b) => b.score - a.score)
-  return dedupe(scored, query)
+  const deduped = dedupe(scored, query)
+  const keepDerivative = hasDerivativeEdit(query)
+  const cleanKeys = new Set<string>()
+  for (const { entry } of deduped) {
+    if (!isCleanStudioUpload(entry)) continue
+    const key = identityKey(entry, keepDerivative)
+    if (key) cleanKeys.add(key)
+  }
+  return deduped
+    .filter(({ entry }) => {
+      if (!isClipUpload(entry)) return true
+      const key = identityKey(entry, keepDerivative)
+      return !key || !cleanKeys.has(key)
+    })
     .slice(0, limit)
     .map(({ entry }) => entry)
 }

@@ -10,7 +10,7 @@ import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
-import { peekOnlineSearch, searchOnline } from '@/services/discovery'
+import { peekArtistOnline, searchArtistOnline } from '@/services/discovery'
 import { isSameTrack } from '@/services/trackMetadata'
 import { useDurations, useTrackDuration } from '@/store/durations'
 import { useLibrary } from '@/store/library'
@@ -63,10 +63,27 @@ function HeroArt({ name }: { name: string }) {
 /** Stable empty list, so the merge memo keeps a stable dependency while a lookup is in flight. */
 const NO_TRACKS: Track[] = []
 
-/** Whether an online result is credited to the opened artist by an exact parsed name match. */
+/** Uploader / channel filler words that do not change which artist a name refers to. */
+const CHANNEL_FILLER = /\b(?:official|music|topic|vevo|records|recordings|channel|tv)\b/g
+
+/** Strip channel filler from a normalised artist key, so "Artist Official" still matches "Artist". */
+function bareArtistKey(value: string): string {
+  return artistKey(value).replace(CHANNEL_FILLER, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/** Whether a credit (or uploader name) resolves to the opened artist after channel filler is removed. */
+function matchesArtist(name: string, key: string): boolean {
+  if (!key) return false
+  if (artistKey(name) === key) return true
+  const bare = bareArtistKey(name)
+  return Boolean(bare) && bare === bareArtistKey(key)
+}
+
+/** Whether an online result is credited to the opened artist by a parsed name match. */
 function creditsArtist(track: Track, key: string): boolean {
   if (!key) return false
-  return parseArtists(track.artist).some((name) => artistKey(name) === key)
+  if (parseArtists(track.artist).some((name) => matchesArtist(name, key))) return true
+  return matchesArtist(track.artist, key)
 }
 
 /**
@@ -248,7 +265,7 @@ export function ArtistView() {
   // tracks at 0 ms while the search below still runs and revalidates them. Reading the cache here
   // (rather than via a synchronous `setState` in the effect) keeps the first render already complete.
   const cachedOnline = useMemo(() => {
-    const hit = peekOnlineSearch(artistName)
+    const hit = peekArtistOnline(artistName)
     return hit ? hit.filter((track) => creditsArtist(track, key)) : null
   }, [artistName, key])
 
@@ -256,7 +273,7 @@ export function ArtistView() {
     // Switching artist aborts the previous lookup, so the abandoned network request stops instead of
     // resolving into a page the user has already left.
     const controller = new AbortController()
-    void searchOnline(artistName, undefined, controller.signal)
+    void searchArtistOnline(artistName, controller.signal)
       .then((results) => {
         if (controller.signal.aborted) return
         // The search is deliberately broad, so keep only results actually credited to this artist.

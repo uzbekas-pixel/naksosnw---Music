@@ -145,7 +145,7 @@ function isHttp(url: string): boolean {
 async function searchYouTube(query: string, limit: number, targetDuration = 0): Promise<ApiTrack[]> {
   // Ask for extra rows: the song / length / music-classification filters and the relevance sort can
   // drop or reorder many, so a wider net keeps the returned page full.
-  const ask = Math.min(limit * 3, 50)
+  const ask = Math.min(limit * 3, 100)
   const payload = (await youtubeDl(
     `ytsearch${ask}:${query}`,
     { dumpSingleJson: true, flatPlaylist: true, skipDownload: true, noWarnings: true, noPlaylist: true },
@@ -292,7 +292,7 @@ async function handleSearch(res: ServerResponse, url: URL): Promise<void> {
     return
   }
   const requested = Number(url.searchParams.get('limit'))
-  const limit = Math.min(Math.max(Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_LIMIT, 1), 30)
+  const limit = Math.min(Math.max(Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_LIMIT, 1), 60)
   const wantedDuration = Number(url.searchParams.get('duration'))
   const targetDuration = Number.isFinite(wantedDuration) && wantedDuration > 0 ? wantedDuration : 0
   try {

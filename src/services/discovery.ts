@@ -75,6 +75,10 @@ const BACKEND_TIMEOUT_MS = 20_000
 export const API_BASE = '/api/music'
 /** How many tracks a chart or search pull returns by default. */
 const PAGE_LIMIT = 25
+/** Rows requested from each artist-focused query when widening a profile lookup. */
+const ARTIST_QUERY_LIMIT = 30
+/** Deduplicated songs an artist profile returns at most (three widened queries). */
+const ARTIST_PAGE_LIMIT = 80
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
 /** Online search/artist/discovery results are cached this long before a background revalidation. */
@@ -241,9 +245,12 @@ export async function resolveFullLength(track: Track, signal?: AbortSignal): Pro
     if (targetDuration <= 0) return 0
     return row.duration && row.duration > 0 ? Math.abs(row.duration - targetDuration) : Number.POSITIVE_INFINITY
   }
-  const match = targetDuration > 0
-    ? [...candidates].sort((a, b) => gap(a) - gap(b))[0]
-    : candidates[0]
+  // Results are ranked studio-audio first. Keep that order whenever a candidate's length is close to
+  // the known track, so a slightly closer music video / clip cannot jump over a clean studio source.
+  const match =
+    targetDuration > 0
+      ? (candidates.find((row) => gap(row) <= 5) ?? candidates[0])
+      : candidates[0]
   if (!match) {
     fullLengthCache.set(track.id, { value: null, at: Date.now() })
     return null
@@ -882,17 +889,40 @@ function invidiousItemToEntry(item: InvidiousSearchItem): YouTubeEntry {
   }
 }
 
-/** Relevance-ranked video search, raced across the Invidious instances for the shared filter. */
+/**
+ * Relevance-ranked video search, raced across the Invidious instances for the shared filter.
+ * Invidious returns roughly 20 rows per page, so more than one page is fetched in parallel when the
+ * requested pool needs continuation (widened artist / mix searches). Pages are merged without
+ * duplicate video ids and keep provider order.
+ */
 async function invidiousSearch(query: string, limit: number, signal?: AbortSignal): Promise<YouTubeEntry[]> {
-  const ask = Math.min(limit * 3, 50)
-  const path = `/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance`
+  const ask = Math.min(limit * 3, 100)
+  const pages = Math.min(Math.max(Math.ceil(ask / 20), 1), 3)
   const winner = await firstSuccess(
     prefer(INVIDIOUS_INSTANCES, invidiousPreferred),
     async (host, attempt) => {
-      const data = await getJson<InvidiousSearchItem[]>(`${host}${path}`, MIRROR_TIMEOUT_MS, attempt)
-      if (!Array.isArray(data)) return null
-      const entries = data.slice(0, ask).map(invidiousItemToEntry)
-      return entries.length > 0 ? entries : null
+      const data = await Promise.all(
+        Array.from({ length: pages }, (_, index) =>
+          getJson<InvidiousSearchItem[]>(
+            `${host}/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance&page=${index + 1}`,
+            MIRROR_TIMEOUT_MS,
+            attempt,
+          ),
+        ),
+      )
+      if (!Array.isArray(data[0])) return null
+      const seen = new Set<string>()
+      const entries: YouTubeEntry[] = []
+      for (const page of data) {
+        if (!Array.isArray(page)) continue
+        for (const item of page) {
+          const entry = invidiousItemToEntry(item)
+          if (!entry.videoId || seen.has(entry.videoId)) continue
+          seen.add(entry.videoId)
+          entries.push(entry)
+        }
+      }
+      return entries.length > 0 ? entries.slice(0, ask) : null
     },
     signal,
   )
@@ -916,7 +946,7 @@ function pipedItemToEntry(item: PipedSearchItem): YouTubeEntry | null {
 
 /** The Piped equivalent of `invidiousSearch`; its items carry `/watch?v=<id>` links. */
 async function pipedSearch(query: string, limit: number, signal?: AbortSignal): Promise<YouTubeEntry[]> {
-  const ask = Math.min(limit * 3, 50)
+  const ask = Math.min(limit * 3, 100)
   const path = `/search?q=${encodeURIComponent(query)}&filter=videos`
   const winner = await firstSuccess(
     prefer(PIPED_INSTANCES, pipedPreferred),
@@ -1082,6 +1112,100 @@ export function peekOnlineSearch(query: string, limit = PAGE_LIMIT, targetDurati
   return peek<Track[]>(searchCacheKey(query, limit, targetDuration), SEARCH_TTL_MS)?.value ?? null
 }
 
+/** The widened queries an artist profile runs: the name itself plus clean-audio and catalogue terms. */
+function artistQueries(name: string): string[] {
+  // Clean-audio results come first so their studio uploads win the cross-query duplicate merge.
+  return [`${name} official audio`, name, `${name} songs`]
+}
+
+/** Cache key for a widened artist-profile lookup. */
+function artistCacheKey(name: string, limit: number): string {
+  return `artist:${limit}:${name.trim().toLowerCase()}`
+}
+
+/**
+ * Widened artist catalogue lookup. A single YouTube search for an artist name only returns its top
+ * relevance page, so a profile with many albums/singles loses most of its songs. This runs the
+ * artist name plus clean-audio / song-catalogue queries in parallel through the shared provider
+ * chain, merges them in order, and removes duplicates by id and canonical song identity. Results
+ * are cached like `searchOnline`, and a revisited profile paints from the cache at 0 ms.
+ */
+export async function searchArtistOnline(artistName: string, signal?: AbortSignal): Promise<Track[]> {
+  const name = artistName.trim()
+  if (!name) return []
+  const limit = ARTIST_PAGE_LIMIT
+  const key = artistCacheKey(name, limit)
+  const hit = peek<Track[]>(key, SEARCH_TTL_MS)
+  if (hit && !hit.stale) return hit.value
+  if (!signal) {
+    const shared = inflightSearches.get(key)
+    if (shared) return shared
+  }
+
+  const merged = Promise.all(
+    artistQueries(name).map((query) => providerTracks(query, ARTIST_QUERY_LIMIT, signal)),
+  ).then((groups) => {
+    const out: Track[] = []
+    const seenIds = new Set<string>()
+    for (const group of groups) {
+      for (const track of group) {
+        if (seenIds.has(track.id)) continue
+        if (out.some((kept) => isSameTrack(kept, track))) continue
+        seenIds.add(track.id)
+        out.push(track)
+        if (out.length >= limit) break
+      }
+      if (out.length >= limit) break
+    }
+    return normalizeResults(out, limit, name)
+  })
+
+  let request = merged.then((tracks) => {
+    put(key, tracks)
+    return tracks
+  })
+  if (!signal) {
+    request = request.finally(() => {
+      inflightSearches.delete(key)
+    })
+    inflightSearches.set(key, request)
+  }
+  return request.catch(() => hit?.value ?? [])
+}
+
+/** The cached widened artist lookup, or null on a miss (including a stale entry). */
+export function peekArtistOnline(artistName: string): Track[] | null {
+  const name = artistName.trim()
+  if (!name) return null
+  return peek<Track[]>(artistCacheKey(name, ARTIST_PAGE_LIMIT), SEARCH_TTL_MS)?.value ?? null
+}
+
+/**
+ * The provider chain behind any search: local backend first, then public YouTube, Audius, and the
+ * preview catalogues. Returns the raw provider rows before oracle promotion / normalisation, so an
+ * artist lookup can run several queries through the same chain without paying for oracles per query.
+ */
+async function providerTracks(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+  targetDuration = 0,
+): Promise<Track[]> {
+  const fromBackend = await backendSearch(query, limit, signal, targetDuration)
+  if (fromBackend && fromBackend.length > 0) return fromBackend
+  const youtube = await youtubeSearch(query, limit, signal, targetDuration)
+  if (youtube.length > 0) return youtube
+  const audius = await audiusSearch(query, limit, signal)
+  if (audius.length > 0) return audius
+  // The two free preview catalogues, cast against the widest regional net: iTunes surfaces many
+  // Uzbek / Russian releases Deezer's search misses, and `normalizeResults` folds any overlap.
+  const [deezer, itunes] = await Promise.all([
+    searchTracks(query, limit, signal),
+    itunesSearch(query, limit, signal),
+  ])
+  return [...deezer, ...itunes]
+}
+
 /** The actual search pipeline behind the cache: provider fallbacks, oracle promotion, normalisation. */
 async function runSearch(
   query: string,
@@ -1098,26 +1222,7 @@ async function runSearch(
   signal?.addEventListener('abort', onAbort)
   const oracles = Promise.all([deezerTopMatch(query, catalog.signal), itunesMatches(query, catalog.signal)])
   try {
-    const fromBackend = await backendSearch(query, limit, signal, targetDuration)
-    let tracks: Track[] | null = fromBackend && fromBackend.length > 0 ? fromBackend : null
-    if (!tracks) {
-      const youtube = await youtubeSearch(query, limit, signal, targetDuration)
-      if (youtube.length > 0) tracks = youtube
-    }
-    if (!tracks) {
-      const audius = await audiusSearch(query, limit, signal)
-      if (audius.length > 0) tracks = audius
-      else {
-        // The two free preview catalogues, cast against the widest regional net: iTunes surfaces many
-        // Uzbek / Russian releases Deezer's search misses, and `normalizeResults` folds any overlap.
-        const [deezer, itunes] = await Promise.all([
-          searchTracks(query, limit, signal),
-          itunesSearch(query, limit, signal),
-        ])
-        tracks = [...deezer, ...itunes]
-      }
-    }
-
+    const tracks = await providerTracks(query, limit, signal, targetDuration)
     const [deezer, itunes] = await withDeadline(
       oracles,
       CATALOG_TIMEOUT_MS,
