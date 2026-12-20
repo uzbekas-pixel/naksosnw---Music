@@ -7,6 +7,7 @@ import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { IconButton } from '@/components/ui/IconButton'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { useT } from '@/lib/i18n'
+import { USERNAME_PATTERN } from '@/services/profiles'
 import { useAuth } from '@/store/auth'
 import { useHistory } from '@/store/history'
 import { useLikes } from '@/store/likes'
@@ -91,8 +92,10 @@ export function ProfileSheet() {
   const userId = useAuth((s) => s.userId)
   const email = useAuth((s) => s.email)
   const name = useAuth((s) => s.name)
+  const username = useAuth((s) => s.username)
   const avatarUrl = useAuth((s) => s.avatarUrl)
   const bio = useAuth((s) => s.bio)
+  const isRoleAdmin = useAuth((s) => s.roleReady && s.role === 'admin')
   const busy = useAuth((s) => s.busy)
   const error = useAuth((s) => s.error)
 
@@ -108,13 +111,23 @@ export function ProfileSheet() {
 
   const [view, setView] = useState<View>('main')
   const [draftName, setDraftName] = useState('')
+  const [draftUsername, setDraftUsername] = useState('')
   const [draftBio, setDraftBio] = useState('')
   const [draftAvatar, setDraftAvatar] = useState('')
+  const [localError, setLocalError] = useState('')
   const [confirmSignOut, setConfirmSignOut] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const displayName = name || email?.split('@')[0] || ''
   const isCurrent = featured != null && current?.id === featured.id
+  // Translate the auth store's username error strings into the active language.
+  const shownError =
+    localError ||
+    (error === 'That username is already taken.'
+      ? t('auth.usernameTaken')
+      : error === 'Username must be 3-24 characters: letters, numbers or underscore.'
+        ? t('auth.usernameInvalid')
+        : error)
 
   // Closing also drops any in-progress sub-view, so reopening always starts on the profile.
   const handleClose = useCallback(() => {
@@ -157,8 +170,10 @@ export function ProfileSheet() {
 
   const startEdit = () => {
     setDraftName(name ?? '')
+    setDraftUsername(username ?? '')
     setDraftBio(bio ?? '')
     setDraftAvatar(avatarUrl ?? '')
+    setLocalError('')
     useAuth.getState().clearFeedback()
     setView('edit')
   }
@@ -180,7 +195,19 @@ export function ProfileSheet() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    await useAuth.getState().updateProfile({ name: draftName, bio: draftBio, avatarUrl: draftAvatar })
+    const nextUsername = draftUsername.trim()
+    // A username is required once the account has one; otherwise it may stay empty until claimed.
+    if ((username || nextUsername) && !USERNAME_PATTERN.test(nextUsername)) {
+      setLocalError(t('auth.usernameInvalid'))
+      return
+    }
+    setLocalError('')
+    await useAuth.getState().updateProfile({
+      name: draftName,
+      bio: draftBio,
+      avatarUrl: draftAvatar,
+      ...(nextUsername ? { username: nextUsername } : {}),
+    })
     // Keep the form open when Supabase rejects the change so the error stays visible.
     if (!useAuth.getState().error) setView('main')
   }
@@ -291,6 +318,7 @@ export function ProfileSheet() {
                 <div className="px-5 pb-6 pt-14">
                   <div className="text-center">
                     <p className="truncate text-lg font-semibold text-fg">{displayName || t('auth.account')}</p>
+                    {username && <p className="mt-0.5 truncate font-mono text-xs text-dim">@{username}</p>}
                   </div>
 
                   <div className="mt-6 grid grid-cols-3 gap-2 sm:gap-3">
@@ -325,6 +353,9 @@ export function ProfileSheet() {
                       <MenuRow icon={<PencilIcon size={15} />} label={t('profile.edit')} onClick={startEdit} />
                       <MenuRow icon={<ListIcon size={15} />} label={t('profile.history')} onClick={openHistory} />
                       <MenuRow icon={<EqualizerIcon size={15} />} label={t('profile.settings')} onClick={() => go('/settings')} />
+                      {isRoleAdmin && (
+                        <MenuRow icon={<ListIcon size={15} />} label={t('admin.title')} onClick={() => go('/admin')} />
+                      )}
                     </MenuGroup>
                   </div>
 
@@ -398,6 +429,21 @@ export function ProfileSheet() {
                   </div>
 
                   <label className="block">
+                    <span className={LABEL}>{t('auth.username')}</span>
+                    <input
+                      value={draftUsername}
+                      maxLength={24}
+                      placeholder={t('auth.usernamePlaceholder')}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      onChange={(e) => setDraftUsername(e.target.value.replace(/\s+/g, ''))}
+                      className={FIELD}
+                    />
+                    <span className="mt-1.5 block text-[11px] leading-relaxed text-dim">{t('auth.usernameHint')}</span>
+                  </label>
+
+                  <label className="block">
                     <span className={LABEL}>{t('auth.displayName')}</span>
                     <input
                       value={draftName}
@@ -419,7 +465,7 @@ export function ProfileSheet() {
                     />
                   </label>
 
-                  {error && <p className="text-xs leading-relaxed text-red-500">{error}</p>}
+                  {shownError && <p className="text-xs leading-relaxed text-red-500">{shownError}</p>}
 
                   <div className="flex gap-2">
                     <button

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { onScopeChange } from '@/lib/accountScope'
 import { peekOnlineSearch, resolveYouTube, searchOnline, youtubeVideoId } from '@/services/discovery'
 import {
   findLyricSnippet,
@@ -27,7 +28,7 @@ import type { Track } from '@/data/types'
  */
 
 /** Wait for the user to stop typing before hitting the network. */
-const DEBOUNCE_MS = 250
+const DEBOUNCE_MS = 150
 
 /** A lyric phrase is usually several words; one or two is nearly always a title/artist search. */
 const MIN_LYRIC_WORDS = 3
@@ -85,7 +86,7 @@ function localLyricMatches(query: string): LyricMatch[] {
 }
 
 /** Resolve a lyric hit to a playable track: an existing library match first, else an online lookup. */
-async function resolveLyricHit(hit: LyricHit): Promise<Track | null> {
+async function resolveLyricHit(hit: LyricHit, signal?: AbortSignal): Promise<Track | null> {
   // Look the song up by its clean title / artist, so LRCLIB's noisy variants still match the
   // library and the online search.
   const { title: cleanTitle, artist: cleanArtist } = cleanTrackMetadata(hit.trackName, hit.artistName)
@@ -95,16 +96,19 @@ async function resolveLyricHit(hit: LyricHit): Promise<Track | null> {
     .getState()
     .tracks.find((track) => normalize(track.title) === title && normalize(track.artist) === artist)
   if (local) return local
-  const [best] = await searchOnline(`${cleanArtist} ${cleanTitle}`, 3)
+  if (signal?.aborted) return null
+  const [best] = await searchOnline(`${cleanArtist} ${cleanTitle}`, 3, signal)
   return best ?? null
 }
 
 /** Lyric tracks for a phrase: local cache/submissions first, then resolved online LRCLIB hits. */
-async function collectLyricTracks(query: string): Promise<LyricMatch[]> {
+async function collectLyricTracks(query: string, signal?: AbortSignal): Promise<LyricMatch[]> {
   const matches = localLyricMatches(query)
   const seen = new Set(matches.map((match) => match.track.id))
-  const hits = (await searchLyricsOnline(query)).slice(0, LYRIC_RESOLVE_LIMIT)
-  const resolved = await Promise.all(hits.map(resolveLyricHit))
+  const hits = (await searchLyricsOnline(query, undefined, signal)).slice(0, LYRIC_RESOLVE_LIMIT)
+  if (signal?.aborted) return []
+  const resolved = await Promise.all(hits.map((hit) => resolveLyricHit(hit, signal)))
+  if (signal?.aborted) return []
   hits.forEach((hit, index) => {
     const track = resolved[index]
     if (!track) return
@@ -126,17 +130,27 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
     const isLink = Boolean(youtubeVideoId(query))
     // Lyrics are searched only for phrase-like text, never for a pasted link.
     const wantsLyrics = !isLink && hasEnoughWords(query)
+    // Start the lyric lookup alongside the direct search, but never wait for it before showing the
+    // direct results: the base pool is painted as soon as it lands and lyric matches blend in after.
+    const lyricPromise: Promise<LyricMatch[]> = wantsLyrics
+      ? collectLyricTracks(query, signal).catch(() => [])
+      : Promise.resolve([])
 
-    const [base, lyricMatches] = await Promise.all([
-      isLink
-        ? resolveYouTube(query).then((resolved) => resolved?.tracks ?? [])
-        : searchOnline(query, undefined, signal),
-      wantsLyrics ? collectLyricTracks(query) : Promise.resolve<LyricMatch[]>([]),
-    ])
-    if (id !== requestId) return // superseded while the request was in flight
+    const base = await (isLink
+      ? resolveYouTube(query).then((resolved) => resolved?.tracks ?? [])
+      : searchOnline(query, undefined, signal))
+    if (id !== requestId || signal.aborted) return // superseded or cancelled while in flight
+
+    const snippets: Record<string, string> = {}
+    set({ status: 'ready', results: [...base], snippets })
+    // Remember what was searched (never a pasted link) so the empty state can offer it again.
+    if (!isLink) useRecentSearches.getState().add(query)
+    if (!wantsLyrics) return
+
+    const lyricMatches = await lyricPromise
+    if (id !== requestId || signal.aborted || lyricMatches.length === 0) return
 
     const results = [...base]
-    const snippets: Record<string, string> = {}
     for (const { track, snippet } of lyricMatches) {
       snippets[track.id] = snippet // annotate even a duplicate, so a direct hit still shows its line
       // Blend a lyric hit in only when the same song isn't already listed — matched by the canonical
@@ -145,8 +159,6 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       results.push(track)
     }
     set({ status: 'ready', results, snippets })
-    // Remember what was searched (never a pasted link) so the empty state can offer it again.
-    if (!isLink) useRecentSearches.getState().add(query)
   }
 
   return {
@@ -181,4 +193,10 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       set({ status: 'idle', results: [], snippets: {} })
     },
   }
+})
+
+// Account switch: cancel any lookup and drop in-memory search results that may include the previous
+// account's library matches.
+onScopeChange(() => {
+  useOnlineSearch.getState().clear()
 })

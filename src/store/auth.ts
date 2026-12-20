@@ -1,5 +1,14 @@
 import { create } from 'zustand'
+import { setAccountScope } from '@/lib/accountScope'
 import { isCloudEnabled, supabase } from '@/lib/supabase'
+import { logActivity } from '@/services/auditLog'
+import {
+  ensureProfileRow,
+  isUsernameTaken,
+  isUsernameTakenError,
+  saveProfile,
+  USERNAME_PATTERN,
+} from '@/services/profiles'
 
 /** LocalStorage key holding the name the user chose, keyed by their account id. */
 const nameKey = (userId: string) => `custom_name_${userId}`
@@ -92,6 +101,8 @@ function clearOAuthHash(signedIn: boolean) {
 interface ProfileFields {
   /** Display name: `custom_display_name` → localStorage → Google `full_name` / `name`, else null. */
   name: string | null
+  /** Unique nickname synced from `public.profiles` (unique on `lower(username)`). */
+  username: string | null
   /** Avatar: `custom_avatar_url` → localStorage → Google `avatar_url` / `picture`, else null. */
   avatarUrl: string | null
   /** Short status line stored in the account metadata. */
@@ -100,11 +111,18 @@ interface ProfileFields {
   needsName: boolean
 }
 
+/** Role from the public `profiles` row: only `admin` may open or use the Admin Panel. */
+interface RoleFields {
+  role: string | null
+  /** True once the signed-in account's profile (and so its role) has been loaded. */
+  roleReady: boolean
+}
+
 /**
  * Account state backed by `supabase.auth`. When the Supabase env vars are missing the store is
  * inert (`available` = false) and the account UI stays hidden, so the app runs local-only.
  */
-interface AuthState extends ProfileFields {
+interface AuthState extends ProfileFields, RoleFields {
   /** False when Supabase is not configured: the account UI hides itself. */
   available: boolean
   /** True once the initial session lookup has resolved (or immediately when cloud is off). */
@@ -125,12 +143,49 @@ interface AuthState extends ProfileFields {
   signUp: (email: string, password: string) => Promise<void>
   signInWithGoogle: () => Promise<void>
   signOut: () => Promise<void>
-  /** Persist edited display name / bio / avatar URL to the account metadata (Supabase `updateUser`). */
-  updateProfile: (fields: { name?: string; bio?: string; avatarUrl?: string }) => Promise<void>
+  /** Persist edited username / display name / bio / avatar URL to `profiles` and account metadata. */
+  updateProfile: (fields: { name?: string; username?: string; bio?: string; avatarUrl?: string }) => Promise<void>
   clearFeedback: () => void
 }
 
 let started = false
+/** True while a sign-out was requested by the user, so only that clears the signed-in state. */
+let explicitSignOut = false
+/** Guards against overlapping session-recovery attempts. */
+let recovering = false
+
+interface PersistedAuthUser {
+  id: string
+  email?: string | null
+  user_metadata?: Record<string, unknown>
+}
+
+/** Read the user id from a locally persisted Supabase session, used when a network call fails. */
+function readPersistedAuthUser(): PersistedAuthUser | null {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key || !/-auth-token(?:\.\d+)?$/.test(key)) continue
+      const raw = localStorage.getItem(key)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as { user?: PersistedAuthUser } | null
+      if (parsed?.user?.id) return parsed.user
+    }
+  } catch {
+    // Storage blocked or malformed: no persisted user is available.
+  }
+  return null
+}
+
+/** Network / server / offline failures must never sign the user out; only a rejected session does. */
+function isTransientAuthError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  if (!err) return false
+  const e = err as { name?: string; status?: number }
+  if (e.name === 'AuthRetryableFetchError' || e.name === 'TypeError' || e.name === 'AbortError') return true
+  if (typeof e.status === 'number' && (e.status >= 500 || e.status === 429)) return true
+  return false
+}
 
 /** Read the profile fields we surface, plus whether the first-run name prompt is still needed. */
 function readProfile(userId: string | null, metadata: Record<string, unknown> | undefined): ProfileFields {
@@ -147,6 +202,7 @@ function readProfile(userId: string | null, metadata: Record<string, unknown> | 
   const custom = str(m.custom_display_name) ?? readLocalName(userId)
   return {
     name: custom ?? str(m.full_name) ?? str(m.name) ?? null,
+    username: str(m.username) ?? null,
     avatarUrl: str(rawAvatar),
     bio: str(m.bio) ?? null,
     needsName: !!userId && !custom,
@@ -160,9 +216,12 @@ export const useAuth = create<AuthState>((set, get) => ({
   email: null,
   guest: readGuest(),
   name: null,
+  username: null,
   avatarUrl: null,
   bio: null,
   needsName: false,
+  role: null,
+  roleReady: false,
   busy: false,
   error: null,
   message: null,
@@ -184,40 +243,134 @@ export const useAuth = create<AuthState>((set, get) => ({
       event: string,
       user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null,
     ) => {
+      // Supabase emits an initial null session from storage before it parses the OAuth redirect;
+      // ignore it so the hash is not consumed and the user is not flashed to the gate.
+      if (!user && event === 'INITIAL_SESSION') return
+      if (user) explicitSignOut = false
       if (user) writeGuest(false)
       clearOAuthHash(user !== null)
+      const nextId = user?.id ?? null
+      const previous = get()
+      const sameUser = nextId !== null && previous.userId === nextId
+      // Switch local data scopes BEFORE updating the auth store, so every store is already
+      // reloaded for the new account when cloud-sync listeners react to the user change.
+      setAccountScope(nextId)
       set({
-        userId: user?.id ?? null,
+        userId: nextId,
         email: user?.email ?? null,
-        ...readProfile(user?.id ?? null, user?.user_metadata),
+        ...readProfile(nextId, user?.user_metadata),
+        role: sameUser ? previous.role : null,
+        roleReady: sameUser ? previous.roleReady : false,
         guest: user ? false : get().guest,
         ready: true,
       })
       // Transition breadcrumb: lets us verify `ready` / `userId` / `session` in production.
-      console.info('[auth]', event, { ready: true, userId: user?.id ?? null, hasSession: user !== null })
+      console.info('[auth]', event, { ready: true, userId: nextId, hasSession: user !== null })
+      // Load (or create) the public profile row so the unique nickname is available everywhere.
+      if (user) {
+        const { name: fallbackName, avatarUrl: fallbackAvatar } = readProfile(nextId, user.user_metadata)
+        void ensureProfileRow({
+          userId: user.id,
+          fallbackName,
+          email: user.email ?? null,
+          avatarUrl: fallbackAvatar,
+        }).then((profile) => {
+          if (get().userId !== user.id) return
+          // The profiles row is the shared source of truth (an admin Restore updates it), so
+          // non-empty profile fields are applied here on every sign-in/reload.
+          set((state) => ({
+            ...(profile?.username ? { username: profile.username } : {}),
+            ...(profile?.displayName ? { name: profile.displayName } : {}),
+            ...(profile?.bio ? { bio: profile.bio } : {}),
+            ...(profile?.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+            role: profile?.role ?? 'user',
+            roleReady: true,
+            name: profile?.displayName || state.name,
+          }))
+        })
+      }
+    }
+
+    /**
+     * Recover from an unexpected sign-out (expired token after inactivity, refresh that failed
+     * while offline). Tries to refresh the session; a transient network error keeps the user
+     * signed in, and only a truly rejected session with no persisted user clears it.
+     */
+    const recoverSession = async (reason: string): Promise<void> => {
+      if (recovering) return
+      recovering = true
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+        const { data, error } = await client.auth.refreshSession()
+        if (data.session?.user) {
+          applySession(`recovered:${reason}`, data.session.user)
+          return
+        }
+        if (error && isTransientAuthError(error)) {
+          console.warn('[auth] session refresh failed transiently; keeping the signed-in user')
+          return
+        }
+        const persisted = readPersistedAuthUser()
+        if (persisted) {
+          applySession(`recovered:storage:${reason}`, persisted)
+          return
+        }
+        if (!get().userId) return
+        // The refresh was rejected and no session remains in storage: the session is really gone.
+        applySession('signed-out:expired', null)
+      } catch (err) {
+        if (!isTransientAuthError(err)) console.warn('[auth] session recovery failed', err)
+      } finally {
+        recovering = false
+      }
     }
     console.info('[auth]', 'init — awaiting initial session')
     // `getSession` resolves the persisted session and awaits the URL-hash parse, so `ready` only
     // flips once the OAuth redirect is fully handled. The catch keeps a transient failure from
-    // leaving the splash stuck on screen forever.
+    // leaving the splash stuck on screen forever or from signing an offline user out.
     void supabase.auth
       .getSession()
       .then(({ data }) => applySession('getSession', data.session?.user ?? null))
       .catch((err) => {
         console.warn('[auth]', 'getSession failed', err)
-        applySession('getSession:error', null)
+        const persisted = readPersistedAuthUser()
+        if (persisted) applySession('getSession:recovered', persisted)
+        else set({ ready: true })
       })
-    supabase.auth.onAuthStateChange((event, session) => applySession(event, session?.user ?? null))
-    // Re-validate the session whenever the app returns to the foreground. A tab that was
-    // backgrounded past the access-token lifetime would otherwise hold a stale token; `getSession`
-    // refreshes it (and emits `TOKEN_REFRESHED`) so the user stays signed in instead of being
-    // bounced to the gate. A cheap local read when the token is still valid.
+    supabase.auth.onAuthStateChange((event, session) => {
+      const user = session?.user ?? null
+      // An unexpected SIGNED_OUT is verified after the callback returns (calling Supabase auth
+      // methods inside the callback can deadlock). The user is not dropped immediately.
+      if (event === 'SIGNED_OUT' && !user && !explicitSignOut) {
+        window.setTimeout(() => void recoverSession('SIGNED_OUT'), 0)
+        return
+      }
+      if (event === 'SIGNED_OUT' && !user) explicitSignOut = false
+      applySession(event, user)
+    })
+    // Re-validate / refresh the session whenever the app returns to the foreground or the network
+    // comes back. A tab backgrounded past the access-token lifetime would otherwise hold a stale
+    // token; `getSession` refreshes it (and emits `TOKEN_REFRESHED`) so the user stays signed in
+    // instead of being bounced to the gate.
     const onResume = () => {
       if (document.visibilityState === 'hidden') return
-      void client.auth.getSession().catch((err) => console.warn('[auth]', 'resume session refresh failed', err))
+      void (async () => {
+        try {
+          const { data, error } = await client.auth.getSession()
+          if (data.session?.user) {
+            if (data.session.user.id !== get().userId) applySession('resume', data.session.user)
+            return
+          }
+          if (error && isTransientAuthError(error)) return
+          if (get().userId) await recoverSession('resume')
+        } catch (err) {
+          console.warn('[auth] resume session refresh failed', err)
+        }
+      })()
     }
     document.addEventListener('visibilitychange', onResume)
     window.addEventListener('focus', onResume)
+    window.addEventListener('online', onResume)
   },
 
   /** Continue without an account: remember the choice so the gate never reappears on reload. */
@@ -259,15 +412,93 @@ export const useAuth = create<AuthState>((set, get) => ({
 
   signOut: async () => {
     if (!supabase) return
+    explicitSignOut = true
     set({ busy: true })
-    await supabase.auth.signOut()
-    set({ busy: false, error: null, message: null })
+    try {
+      const { error } = await supabase.auth.signOut()
+      if (error) {
+        // The network sign-out failed: clear the local session so the user is still signed out.
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined)
+      }
+    } catch (err) {
+      console.warn('[auth] sign-out request failed; clearing the local session', err)
+      try {
+        await supabase.auth.signOut({ scope: 'local' })
+      } catch {
+        // Nothing else to clear locally.
+      }
+    }
+    // Clear the account state and drop back to the guest data scope right away.
+    setAccountScope(null)
+    set({
+      busy: false,
+      error: null,
+      message: null,
+      userId: null,
+      email: null,
+      name: null,
+      username: null,
+      avatarUrl: null,
+      bio: null,
+      needsName: false,
+      role: null,
+      roleReady: false,
+      guest: false,
+    })
   },
 
-  updateProfile: async ({ name, bio, avatarUrl }) => {
+  updateProfile: async ({ name, username, bio, avatarUrl }) => {
     if (!supabase) return
     const { userId } = get()
     const trimmedName = name !== undefined ? name.trim() : undefined
+    const trimmedUsername = username !== undefined ? username.trim() : undefined
+    if (trimmedUsername !== undefined) {
+      if (!USERNAME_PATTERN.test(trimmedUsername)) {
+        set({ error: 'Username must be 3-24 characters: letters, numbers or underscore.' })
+        return
+      }
+      if (userId) {
+        try {
+          if (await isUsernameTaken(trimmedUsername, userId)) {
+            set({ error: 'That username is already taken.' })
+            return
+          }
+        } catch (err) {
+          // The database unique index still rejects a taken name on save below.
+          console.warn('[auth] username availability check failed', err)
+        }
+      }
+    }
+    const prev = get()
+    // Save the `profiles` row first: the case-insensitive unique index rejects a taken nickname
+    // before any account metadata changes.
+    if (userId) {
+      const profilePatch: {
+        username?: string
+        displayName?: string | null
+        bio?: string | null
+        avatarUrl?: string | null
+      } = {}
+      if (trimmedUsername !== undefined) profilePatch.username = trimmedUsername
+      if (trimmedName !== undefined) profilePatch.displayName = trimmedName || null
+      if (bio !== undefined) profilePatch.bio = bio.trim() || null
+      if (avatarUrl !== undefined) profilePatch.avatarUrl = avatarUrl.trim() || null
+      if (Object.keys(profilePatch).length > 0) {
+        try {
+          await saveProfile(userId, profilePatch)
+        } catch (err) {
+          const taken = isUsernameTakenError(err)
+          set({
+            error: taken
+              ? 'That username is already taken.'
+              : err instanceof Error
+                ? err.message
+                : String(err),
+          })
+          return
+        }
+      }
+    }
     const data: Record<string, string> = {}
     // The display name is stored as `custom_display_name` so a later Google login (which rewrites
     // `full_name`) can never overwrite the name the user picked. The avatar is stored as
@@ -275,7 +506,7 @@ export const useAuth = create<AuthState>((set, get) => ({
     if (trimmedName !== undefined) data.custom_display_name = trimmedName
     if (bio !== undefined) data.bio = bio.trim()
     if (avatarUrl !== undefined) data.custom_avatar_url = avatarUrl.trim()
-    const prev = get()
+    if (trimmedUsername !== undefined) data.username = trimmedUsername
     // Mirror the name and avatar locally too, so they survive even if the metadata write is later
     // rewritten by a future Google login.
     if (trimmedName !== undefined && userId) writeLocalName(userId, trimmedName)
@@ -287,6 +518,7 @@ export const useAuth = create<AuthState>((set, get) => ({
       error: null,
       message: null,
       name: trimmedName !== undefined ? trimmedName || null : prev.name,
+      username: trimmedUsername !== undefined ? trimmedUsername || null : prev.username,
       bio: bio !== undefined ? bio.trim() || null : prev.bio,
       avatarUrl: avatarUrl !== undefined ? avatarUrl.trim() || null : prev.avatarUrl,
       needsName: trimmedName !== undefined ? !trimmedName : prev.needsName,
@@ -298,6 +530,7 @@ export const useAuth = create<AuthState>((set, get) => ({
         busy: false,
         error: error.message,
         name: prev.name,
+        username: prev.username,
         bio: prev.bio,
         avatarUrl: prev.avatarUrl,
         needsName: prev.needsName,
@@ -310,10 +543,38 @@ export const useAuth = create<AuthState>((set, get) => ({
     set((s) => ({
       busy: false,
       name: trimmedName !== undefined ? s.name : server.name,
+      username: trimmedUsername !== undefined ? s.username : server.username,
       bio: bio !== undefined ? s.bio : server.bio,
       avatarUrl: avatarUrl !== undefined ? s.avatarUrl : server.avatarUrl,
       needsName: trimmedName !== undefined ? s.needsName : server.needsName,
     }))
+    const saved = get()
+    if (
+      userId &&
+      (saved.name !== prev.name ||
+        saved.username !== prev.username ||
+        saved.bio !== prev.bio ||
+        saved.avatarUrl !== prev.avatarUrl)
+    ) {
+      await logActivity({
+        userId,
+        action: 'profile.update',
+        entityType: 'profile',
+        entityId: userId,
+        previousData: {
+          username: prev.username,
+          display_name: prev.name,
+          bio: prev.bio,
+          avatar_url: prev.avatarUrl,
+        },
+        newData: {
+          username: saved.username,
+          display_name: saved.name,
+          bio: saved.bio,
+          avatar_url: saved.avatarUrl,
+        },
+      })
+    }
   },
 
   clearFeedback: () => set({ error: null, message: null }),

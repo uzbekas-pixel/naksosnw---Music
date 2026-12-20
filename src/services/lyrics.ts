@@ -3,7 +3,7 @@
  * result is cached in localStorage, so repeat plays and offline sessions render instantly.
  */
 
-import { cleanTrackMetadata, isKnownAmpersandGroupName } from '@/services/trackMetadata'
+import { cleanTrackMetadata, cleanTrackTitle, isKnownAmpersandGroupName } from '@/services/trackMetadata'
 
 export interface LyricWord {
   /** Absolute start time of the word in seconds. */
@@ -567,7 +567,10 @@ export function normalizeLyricsTiming(
   }
 
   if (duration > 0 && !timingFitsDuration(valid, duration, strictPreview)) {
-    const source = lyrics.plain.length > 0 ? lyrics.plain : valid.map((line) => line.text).filter((text) => text.trim().length > 0)
+    // Rebuild from the synced line texts (keeping the original line/break structure) rather than
+    // the separate plain-lyrics block, which can have a different line count and order.
+    const syncedText = valid.map((line) => line.text ?? '')
+    const source = syncedText.some((text) => text.trim().length > 0) ? syncedText : lyrics.plain
     const timed = autoTimeLines(source, duration)
     return { synced: timed, plain: lyrics.plain.length > 0 ? lyrics.plain : source }
   }
@@ -956,16 +959,23 @@ export function primaryArtist(raw: string): string {
 // --- network ------------------------------------------------------------------------------------
 
 /** GET returning `null` for "no such entry" (400/404) and throwing on real failures. */
-async function request<T>(url: string): Promise<T | null> {
+async function request<T>(url: string, signal?: AbortSignal): Promise<T | null> {
+  if (signal?.aborted) return null
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
     if (res.status === 400 || res.status === 404) return null
     if (!res.ok) throw new Error(`LRCLIB responded ${res.status}`)
     return (await res.json()) as T
+  } catch (err) {
+    if (signal?.aborted) return null
+    throw err
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
   }
 }
 
@@ -980,23 +990,102 @@ function recordGap(record: LrclibRecord, duration: number): number {
   return Math.abs(record.duration - duration)
 }
 
-/** Pick the synced candidate closest to the real track duration; plain-only is the last resort. */
-function pickBestRecord(records: Array<LrclibRecord | null | undefined>, duration: number): LrclibRecord | null {
-  const usable = records.filter((record): record is LrclibRecord => hasLyrics(record ?? null))
-  if (usable.length === 0) return null
-  const synced = usable.filter((record) => Boolean(record.syncedLyrics?.trim()))
-  const pool = synced.length > 0 ? synced : usable
-  if (duration > 0) {
-    return [...pool].sort((a, b) => recordGap(a, duration) - recordGap(b, duration))[0] ?? null
-  }
-  return pool[0] ?? null
+/** Tolerance for a synced record's duration against the track's own duration, in seconds. */
+const SYNCED_DURATION_MIN_TOLERANCE = 3
+const SYNCED_DURATION_MAX_TOLERANCE = 8
+const SYNCED_DURATION_RATIO = 0.04
+
+/** Case/punctuation/diacritic-insensitive key for strict title and artist comparison. */
+function lyricCompareKey(value: string): string {
+  return normalizeLyricsKey(cleanTrackTitle(cleanForLyricsQuery(value)))
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
-async function search(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
+/** Primary artist key, so "A feat. B" and "A" compare equal. */
+function lyricArtistKey(value: string): string {
+  return lyricCompareKey(primaryArtist(value))
+}
+
+/** True only when the record names the same normalized title and artist as the track. */
+function recordMatchesTrack(record: LrclibRecord, trackName: string, artistName: string): boolean {
+  const recordTitle = lyricCompareKey(record.trackName ?? '')
+  const wantTitle = lyricCompareKey(trackName)
+  if (!recordTitle || !wantTitle || recordTitle !== wantTitle) return false
+  const recordArtist = lyricArtistKey(record.artistName ?? '')
+  const wantArtist = lyricArtistKey(artistName)
+  if (!recordArtist || !wantArtist) return false
+  return (
+    recordArtist === wantArtist ||
+    recordArtist.includes(wantArtist) ||
+    wantArtist.includes(recordArtist)
+  )
+}
+
+/** Whether a synced record's duration fits the track within a sensible tolerance. */
+function syncedDurationFits(recordDuration: number | undefined, trackDuration: number): boolean {
+  if (!Number.isFinite(trackDuration) || trackDuration <= 0) return true
+  if (typeof recordDuration !== 'number' || !Number.isFinite(recordDuration) || recordDuration <= 0) return false
+  const tolerance = Math.min(
+    SYNCED_DURATION_MAX_TOLERANCE,
+    Math.max(SYNCED_DURATION_MIN_TOLERANCE, trackDuration * SYNCED_DURATION_RATIO),
+  )
+  return Math.abs(recordDuration - trackDuration) <= tolerance
+}
+
+/** LRC timestamps stripped away, leaving the plain lyric lines as a safe fallback. */
+function plainFromLrc(lrc: string): string {
+  return parseLrc(lrc)
+    .map((line) => line.text.trim())
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * Pick the record for a track, strictly: normalized title and artist must match, and a synced
+ * record's duration must fit the track's duration within tolerance. When only a mismatched-duration
+ * synced record exists, its timestamps are dropped and its plain lines are returned instead, so an
+ * out-of-sync LRC is never displayed.
+ */
+function pickBestRecord(
+  records: Array<LrclibRecord | null | undefined>,
+  trackName: string,
+  artistName: string,
+  duration: number,
+): LrclibRecord | null {
+  const matched = records
+    .filter((record): record is LrclibRecord => hasLyrics(record ?? null))
+    .filter((record) => recordMatchesTrack(record, trackName, artistName))
+  if (matched.length === 0) return null
+  const byGap = (a: LrclibRecord, b: LrclibRecord) => recordGap(a, duration) - recordGap(b, duration)
+  const synced = matched
+    .filter((record) => Boolean(record.syncedLyrics?.trim()) && syncedDurationFits(record.duration, duration))
+    .sort(byGap)
+  if (synced.length > 0) return synced[0]
+  const plain = matched.filter((record) => Boolean(record.plainLyrics?.trim())).sort(byGap)
+  if (plain.length > 0) return { ...plain[0], syncedLyrics: null }
+  const mismatched = matched.filter((record) => Boolean(record.syncedLyrics?.trim())).sort(byGap)[0]
+  if (mismatched?.syncedLyrics) {
+    const text = plainFromLrc(mismatched.syncedLyrics)
+    if (text) {
+      return {
+        trackName: mismatched.trackName,
+        artistName: mismatched.artistName,
+        duration: mismatched.duration,
+        plainLyrics: text,
+        syncedLyrics: null,
+      }
+    }
+  }
+  return null
+}
+
+/** Raw free-text search hits for a track; the caller applies the strict match. */
+async function searchRecords(trackName: string, artistName: string): Promise<LrclibRecord[]> {
   const params = new URLSearchParams({ q: artistName ? `${artistName} ${trackName}` : trackName })
   const list = await request<LrclibRecord[]>(`${API}/search?${params}`)
-  if (!Array.isArray(list) || list.length === 0) return null
-  return pickBestRecord(list, duration)
+  return Array.isArray(list) ? list : []
 }
 
 /** True when a record carries any usable lyric text; narrows away `null`. */
@@ -1018,24 +1107,32 @@ function toLyrics(record: LrclibRecord): Lyrics | null {
   return lyrics
 }
 
-/** Exact `/get` plus free-text `/search`; pick the synced candidate closest to the track duration. */
+/** Exact `/get` and free-text `/search` run in parallel, then the strict matcher picks a record. */
 async function lookup(trackName: string, artistName: string, duration: number): Promise<LrclibRecord | null> {
-  const exact = artistName ? await request<LrclibRecord>(exactUrl(trackName, artistName, duration)) : null
-  const found = await search(trackName, artistName, duration)
-  return pickBestRecord([exact, found], duration)
+  const [exact, list] = await Promise.all([
+    artistName ? request<LrclibRecord>(exactUrl(trackName, artistName, duration)) : Promise.resolve(null),
+    searchRecords(trackName, artistName),
+  ])
+  return pickBestRecord([exact, ...list], trackName, artistName, duration)
 }
 
-/** Look a track up on LRCLIB; `null` means the database has nothing for it. */
-export async function fetchLyrics(query: LyricsQuery): Promise<Lyrics | null> {
+export interface LyricsLookupAttempt {
+  title: string
+  artist: string
+}
+
+/**
+ * The exact title / artist spellings tried by `fetchLyrics`, in order:
+ * cleaned title with cleaned full artist → cleaned title with primary artist → the original raw
+ * values. Identical pairs collapse and empty titles are dropped. The Admin Panel shows these
+ * spellings so an admin can share the exact working query with a user.
+ */
+export function buildLyricsAttempts(trackName: string, artistName: string): LyricsLookupAttempt[] {
   // Run the display metadata through the shared sanitiser first, so the lookup matches on the clean
   // song title / artist rather than a provider's "(Official Video) [4K]"-noisy string.
-  const clean = cleanTrackMetadata(query.trackName, query.artistName)
+  const clean = cleanTrackMetadata(trackName, artistName)
   const cleanedTitle = cleanForLyricsQuery(clean.title)
-  if (!cleanedTitle) return null
-
-  // Progressively looser queries, so a heavily-tagged or multi-artist track still resolves:
-  // cleaned full artist → primary (first) artist → the original raw values. Identical combos collapse.
-  const attempts: { title: string; artist: string }[] = []
+  const attempts: LyricsLookupAttempt[] = []
   const addAttempt = (title: string, artist: string) => {
     if (!title) return
     if (attempts.some((a) => a.title === title && a.artist === artist)) return
@@ -1043,14 +1140,28 @@ export async function fetchLyrics(query: LyricsQuery): Promise<Lyrics | null> {
   }
   addAttempt(cleanedTitle, cleanForLyricsQuery(clean.artist))
   addAttempt(cleanedTitle, primaryArtist(clean.artist))
-  addAttempt(query.trackName.trim(), query.artistName.trim())
+  addAttempt(trackName.trim(), artistName.trim())
+  return attempts
+}
 
+/** Look a track up on LRCLIB; `null` means the database has nothing for it. */
+export async function fetchLyrics(query: LyricsQuery): Promise<Lyrics | null> {
+  const attempts = buildLyricsAttempts(query.trackName, query.artistName)
+  if (attempts.length === 0) return null
+
+  // Keep a plain-only fallback while the remaining attempts look for a duration-verified synced
+  // record; a synced match returns at once.
+  let fallback: Lyrics | null = null
   for (const { title, artist } of attempts) {
     const record = await lookup(title, artist, query.duration)
     const lyrics = record ? toLyrics(record) : null
-    if (lyrics) return normalizeLyricsTiming(lyrics, query.duration, { isShortPreview: query.isShortPreview })
+    if (!lyrics) continue
+    // Return the provider timestamps as parsed. The renderer normalises against the actual audio
+    // duration, so a cached copy is never baked with a wrong metadata hint.
+    if (lyrics.synced.length > 0) return lyrics
+    if (!fallback) fallback = lyrics
   }
-  return null
+  return fallback
 }
 
 // --- search by lyrics snippet -------------------------------------------------------------------
@@ -1085,13 +1196,13 @@ export function findLyricSnippet(lyrics: Lyrics, query: string): string | null {
  * search can never break the search bar. Only records that genuinely carry the phrase are returned,
  * which filters out hits that merely matched the title or artist.
  */
-export async function searchLyricsOnline(query: string, limit = 8): Promise<LyricHit[]> {
+export async function searchLyricsOnline(query: string, limit = 8, signal?: AbortSignal): Promise<LyricHit[]> {
   const trimmed = query.trim()
   if (!trimmed) return []
   const params = new URLSearchParams({ q: trimmed })
   let list: LrclibRecord[] | null
   try {
-    list = await request<LrclibRecord[]>(`${API}/search?${params}`)
+    list = await request<LrclibRecord[]>(`${API}/search?${params}`, signal)
   } catch {
     return []
   }

@@ -12,6 +12,7 @@ import {
   UserIcon,
   ZapIcon,
 } from '@/components/icons-extra'
+import { onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
 import { Artwork } from '@/components/player/Artwork'
@@ -24,6 +25,7 @@ import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/art
 import { tCount, useT, type TKey } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
 import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
+import { isCuratedTrack, curateTracks } from '@/services/curation'
 import { resolveArtwork } from '@/services/defaultCovers'
 import { searchOnline, searchPreviews } from '@/services/discovery'
 import { normalizeArtist } from '@/services/trackMetadata'
@@ -591,29 +593,58 @@ const MIX_MIN_ONLINE = 10
 const DISCOVERY_LOCAL_TAIL = 3
 
 /**
- * Popularity band the pool is shuffled within. The online pool arrives relevance-ranked (most popular
- * first); shuffling only *inside* short bands keeps the front hit-heavy while still varying the exact
- * list on every open.
+ * Query suffixes rotated per wave open. The same cached query returned the same fixed pool for the
+ * whole cache TTL, so repeated opens looked static; stepping to a neighbouring query pulls a fresh
+ * pool while keeping the same category intent.
  */
-const MIX_SHUFFLE_BAND = 6
+// One clean query per wave: "mix" / "playlist" suffixes pulled in compilations instead of hits.
+const WAVE_QUERY_SUFFIXES = [''] as const
+const WAVE_ROTATION_KEY = 'monolith:wave-rotation'
+
+let waveRotation: Record<string, number> = {}
+
+function loadWaveRotation(): void {
+  try {
+    const raw = readScopedRaw(WAVE_ROTATION_KEY, () => sessionStorage)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : null
+    waveRotation = parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    waveRotation = {}
+  }
+}
+
+loadWaveRotation()
+// Wave rotation is per account: reload it from the new account's own scope on a switch.
+onScopeChange(() => loadWaveRotation())
+
+function persistWaveRotation(): void {
+  try {
+    writeScopedRaw(WAVE_ROTATION_KEY, JSON.stringify(waveRotation), () => sessionStorage)
+  } catch {
+    /* disabled storage: the in-memory rotation still varies within the session */
+  }
+}
+
+/** Current query variant for a wave; `advance` moves to the next variant after reading it. */
+function waveQuery(wave: DiscoveryWave, advance = false): string {
+  const step = Math.abs(Math.trunc(waveRotation[wave.id] ?? 0)) % WAVE_QUERY_SUFFIXES.length
+  if (advance) {
+    waveRotation[wave.id] = (step + 1) % WAVE_QUERY_SUFFIXES.length
+    persistWaveRotation()
+  }
+  return `${wave.query}${WAVE_QUERY_SUFFIXES[step]}`
+}
 
 /**
- * Re-order a popularity-ranked pool into a fresh wave. Tracks heard earlier this session are moved to
- * the back (so a re-opened mix does not replay them first), and the rest is shuffled within its
- * popularity bands — the pool's own relevance order, in chunks — so the most popular hits stay near
- * the front while no two opens show the identical static list.
+ * Re-order a pool into a wave without losing its popularity order: tracks heard earlier this
+ * session move to the back, and the provider's own ranked order is kept everywhere else so the
+ * section always leads with its most relevant / popular hits instead of a random shuffle.
  */
 function rotateMix(pool: Track[]): Track[] {
   const recent = new Set(useHistory.getState().entries.map(trackKey))
   const fresh: Track[] = []
   const heard: Track[] = []
   for (const track of pool) (recent.has(trackKey(track)) ? heard : fresh).push(track)
-  for (let i = 0; i < fresh.length; i += MIX_SHUFFLE_BAND) {
-    for (let j = Math.min(i + MIX_SHUFFLE_BAND, fresh.length) - 1; j > i; j--) {
-      const k = i + Math.floor(Math.random() * (j - i + 1))
-      ;[fresh[j], fresh[k]] = [fresh[k], fresh[j]]
-    }
-  }
   return [...fresh, ...heard]
 }
 
@@ -632,9 +663,10 @@ async function collectMixedTracks(
   filter: LanguageFilter,
   signal?: AbortSignal,
 ): Promise<Track[]> {
-  const online = (
-    await searchOnline(withLanguageHint(query, filter), MIX_POOL_LIMIT, signal)
-  ).filter((t) => matchesLanguage(t, filter))
+  const raw = await searchOnline(withLanguageHint(query, filter), MIX_POOL_LIMIT, signal, 0, {
+    skipOracles: true,
+  })
+  const online = curateTracks(raw, { lang: filter, query })
   const fresh = rotateMix(filter === 'all' ? blendByLanguage(online) : online)
 
   // Enough fresh hits already: serve online music rather than trailing the user's own library.
@@ -643,7 +675,12 @@ async function collectMixedTracks(
   const plays = useStats.getState().tracks
   const local = useLibrary
     .getState()
-    .tracks.filter((t) => trackMatchesKeywords(t, keywords) && matchesLanguage(t, filter))
+    .tracks.filter(
+      (t) =>
+        trackMatchesKeywords(t, keywords) &&
+        matchesLanguage(t, filter) &&
+        isCuratedTrack(t, { lang: filter, query }),
+    )
     .sort((a, b) => (plays[b.id]?.plays ?? 0) - (plays[a.id]?.plays ?? 0))
     .slice(0, DISCOVERY_LOCAL_TAIL)
 
@@ -687,9 +724,25 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
     if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current)
     prefetchTimer.current = window.setTimeout(() => {
       prefetchTimer.current = undefined
-      void searchOnline(withLanguageHint(wave.query, wave.lang), MIX_POOL_LIMIT).catch(() => undefined)
+      void searchOnline(withLanguageHint(waveQuery(wave), wave.lang), MIX_POOL_LIMIT, undefined, 0, {
+        skipOracles: true,
+      }).catch(() => undefined)
     }, 140)
   }, [])
+
+  // Warm the visible category's pools shortly after it appears, so a tap on a touch device (where
+  // there is no hover) starts from cache instead of waiting for a cold search.
+  useEffect(() => {
+    const timers = DISCOVER_WAVES[category].map((wave, index) =>
+      window.setTimeout(() => {
+        const query = withLanguageHint(waveQuery(wave), wave.lang)
+        void searchOnline(query, MIX_POOL_LIMIT, undefined, 0, { skipOracles: true }).catch(() => undefined)
+      }, 250 + index * 350),
+    )
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer)
+    }
+  }, [category])
 
   useEffect(
     () => () => {
@@ -713,7 +766,9 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
       waveController.current = controller
       setLoadingId(wave.id)
       try {
-        const tracks = await collectMixedTracks(wave.query, wave.keywords, wave.lang, controller.signal)
+        // Rotate the query variant per open (the prefetch above warmed this exact variant) so two
+        // consecutive opens of the same wave are not locked to one cached static list.
+        const tracks = await collectMixedTracks(waveQuery(wave, true), wave.keywords, wave.lang, controller.signal)
         if (controller.signal.aborted) return
         if (tracks.length === 0) {
           onMessage(t('mood.noResults', { mood: t(wave.labelKey) }))
@@ -723,7 +778,14 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
           type: 'search',
           query: withLanguageHint(wave.query, wave.lang),
           mixId: wave.id,
+          lang: wave.lang,
+          keywords: wave.keywords.length > 0 ? wave.keywords : undefined,
         })
+        // Warm the next rotation while this mix plays, so re-opening it later starts instantly.
+        const nextQuery = withLanguageHint(waveQuery(wave), wave.lang)
+        window.setTimeout(() => {
+          void searchOnline(nextQuery, MIX_POOL_LIMIT, undefined, 0, { skipOracles: true }).catch(() => undefined)
+        }, 1500)
       } finally {
         if (waveController.current === controller) setLoadingId(null)
       }
@@ -832,7 +894,11 @@ const SHORT_HITS_MIX_ID = 'mix.short'
  * global. Keeping them separate (rather than one blended query) is what lets the mix interleave by
  * *language* rather than by whatever the detector happens to guess for a given title.
  */
-const PREVIEW_POOLS = ['uzbek pop hits', 'russian pop hits', 'top world hits']
+const PREVIEW_POOLS: readonly { query: string; lang: LanguageFilter }[] = [
+  { query: 'uzbek pop hits', lang: 'uz' },
+  { query: 'russian pop hits', lang: 'ru' },
+  { query: 'top world hits', lang: 'all' },
+]
 
 /** How many previews each language pool contributes, so no one language crowds out the others. */
 const PREVIEW_PER_POOL = 12
@@ -855,7 +921,11 @@ const UNKNOWN_ARTIST_KEY = 'unknown artist'
 async function collectPreviewTracks(signal?: AbortSignal): Promise<Track[]> {
   const pools = (
     await Promise.all(
-      PREVIEW_POOLS.map((query) => searchPreviews(query, PREVIEW_PER_POOL, signal).catch(() => [] as Track[])),
+      PREVIEW_POOLS.map(({ query, lang }) =>
+        searchPreviews(query, PREVIEW_PER_POOL, signal)
+          .then((list) => curateTracks(list, { lang, query }))
+          .catch(() => [] as Track[]),
+      ),
     )
   ).map((pool) => rotateMix(pool))
 

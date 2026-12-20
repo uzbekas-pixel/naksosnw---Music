@@ -1,27 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { NoteIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
 import { ArrowUpRightIcon, PencilIcon, ResetIcon } from '@/components/icons-extra'
 import { ArtistEditDialog } from '@/components/admin/ArtistEditDialog'
 import { TrackEditDialog } from '@/components/admin/TrackEditDialog'
+import { LyricsPanel } from '@/components/admin/LyricsPanel'
+import { UsersPanel } from '@/components/admin/UsersPanel'
 import { Artwork } from '@/components/player/Artwork'
 import { useAdminAccess } from '@/lib/adminAccess'
 import { artistHref, artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
-import { fetchLyrics, readCachedLyrics, readSubmittedLyrics } from '@/services/lyrics'
 import { deleteArtistOverride } from '@/services/artistOverrides'
-import {
-  formatOverrideError,
-  publishTrackOverride,
-  refreshGlobalOverrides,
-} from '@/services/globalOverrides'
-import {
-  onOverridesChange,
-  readOverrides,
-  replaceOverride,
-  setGlobalTrackOverride,
-} from '@/services/trackOverrides'
+import { formatOverrideError, refreshGlobalOverrides } from '@/services/globalOverrides'
+import { readOverrides } from '@/services/trackOverrides'
 import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides'
 import { useOverrideStatus } from '@/store/overrideStatus'
 import { useDurations } from '@/store/durations'
@@ -47,10 +39,9 @@ const GHOST_BUTTON =
 const RESET_BUTTON =
   'hairline inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium text-accent transition-colors hover:bg-accent/10 disabled:opacity-50'
 
-type Tab = 'artists' | 'tracks'
+type Tab = 'artists' | 'lyrics' | 'users'
 type Filter = 'all' | 'modified' | 'missing'
 type ArtistSort = 'az' | 'count' | 'recent'
-type TrackSort = 'az' | 'duration' | 'recent'
 
 interface ArtistEntry {
   name: string
@@ -91,46 +82,6 @@ function buildArtists(tracks: Track[], overrides: Record<string, ArtistOverride>
 function trackHasArtwork(track: Track, albumsById: Record<string, { artwork?: string }>): boolean {
   const albumArt = track.albumId ? albumsById[track.albumId]?.artwork : undefined
   return Boolean(track.artwork ?? albumArt)
-}
-
-function trackOverrideTime(id: string): number {
-  const { global, local } = readOverrides(id)
-  return Math.max(global?.updatedAt ?? 0, local?.updatedAt ?? 0)
-}
-
-function useLyricsAvailability(track: Track | undefined): 'checking' | 'available' | 'missing' {
-  const [resolved, setResolved] = useState<{ id: string; status: 'checking' | 'available' | 'missing' }>({
-    id: '',
-    status: 'checking',
-  })
-
-  const cached = track
-    ? Boolean(readCachedLyrics(track.id) || readSubmittedLyrics(track.title, track.artist))
-    : false
-
-  useEffect(() => {
-    if (!track || cached) return
-    let cancelled = false
-    void fetchLyrics({
-      trackName: track.title,
-      artistName: track.artist,
-      duration: track.duration ?? 0,
-      isShortPreview: track.isShortPreview,
-    })
-      .then((result) => {
-        if (!cancelled) setResolved({ id: track.id, status: result ? 'available' : 'missing' })
-      })
-      .catch(() => {
-        if (!cancelled) setResolved({ id: track.id, status: 'missing' })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [track, cached])
-
-  if (!track) return 'missing'
-  if (cached) return 'available'
-  return resolved.id === track.id ? resolved.status : 'checking'
 }
 
 function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
@@ -492,104 +443,6 @@ function ArtistInspector({
   )
 }
 
-function TrackInspector({
-  track,
-  publish,
-  onEdit,
-}: {
-  track: Track
-  publish: boolean
-  onEdit: (track: Track) => void
-}) {
-  const t = useT()
-  const duration = useDurations((s) => s.bySrc[track.src]) ?? track.duration
-  const isCurrent = usePlayer((s) => s.current?.id === track.id)
-  const isPlaying = usePlayer((s) => s.current?.id === track.id && s.status === 'playing')
-  const lyrics = useLyricsAvailability(track)
-  const { global, local } = readOverrides(track.id)
-  const modified = Boolean(global || local)
-  const [resetting, setResetting] = useState(false)
-  const [error, setError] = useState('')
-
-  const source = track.local ? t('admin.source.local') : track.online ? t('admin.source.online') : t('admin.source.library')
-  const lyricsLabel =
-    lyrics === 'available'
-      ? t('admin.lyrics.available')
-      : lyrics === 'missing'
-        ? t('admin.lyrics.missing')
-        : t('admin.lyrics.checking')
-
-  const togglePlay = () => {
-    const player = usePlayer.getState()
-    if (isCurrent) player.togglePlay()
-    else player.playQueue([track], 0, { type: 'library' })
-  }
-
-  const resetOverride = async () => {
-    setResetting(true)
-    setError('')
-    try {
-      if (publish) {
-        await publishTrackOverride(track.id, null)
-        setGlobalTrackOverride(track.id, null)
-      } else {
-        replaceOverride(track.id, null)
-      }
-    } catch (err) {
-      console.warn('[admin] could not reset track', err)
-      setError(`${t('admin.saveFailed')} ${formatOverrideError(err)}`)
-    } finally {
-      setResetting(false)
-    }
-  }
-
-  return (
-    <div>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-        <Artwork track={track} className="h-28 w-28 shrink-0 sm:h-32 sm:w-32" />
-        <div className="min-w-0 flex-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{t('admin.tab.tracks')}</p>
-          <h2 className="mt-1 break-words text-lg font-semibold text-fg">{track.title}</h2>
-          <Link to={artistHref(track.artist)} className="mt-1 inline-block max-w-full truncate text-xs text-accent hover:underline">
-            {track.artist}
-          </Link>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Badge tone={modified ? 'accent' : 'neutral'}>
-              {modified ? t('admin.badge.modified') : t('admin.badge.default')}
-            </Badge>
-            <Badge>{source}</Badge>
-            <Badge tone={lyrics === 'available' ? 'neutral' : 'muted'}>{lyricsLabel}</Badge>
-          </div>
-        </div>
-      </div>
-
-      <dl className="hairline mt-4 grid grid-cols-2 gap-3 rounded-md bg-base/30 p-3 sm:grid-cols-3">
-        <StatItem label={t('admin.field.duration')} value={duration ? formatTime(duration) : '–:––'} />
-        <StatItem label={t('admin.field.source')} value={source} />
-        <StatItem label={t('admin.field.lyrics')} value={lyricsLabel} />
-      </dl>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={togglePlay} className={PRIMARY_BUTTON}>
-          {isPlaying ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-          {isPlaying ? t('action.pause') : t('admin.preview')}
-        </button>
-        <button type="button" onClick={() => onEdit(track)} className={GHOST_BUTTON}>
-          <PencilIcon size={14} />
-          {t('admin.editTrack')}
-        </button>
-        {modified && (
-          <button type="button" onClick={() => void resetOverride()} disabled={resetting} className={RESET_BUTTON}>
-            <ResetIcon size={14} />
-            {resetting ? t('admin.resetting') : t('admin.resetOverride')}
-          </button>
-        )}
-      </div>
-      {error && <p className="mt-2 text-xs text-accent">{error}</p>}
-    </div>
-  )
-}
-
 function ArtistsPanel({ publish }: { publish: boolean }) {
   const t = useT()
   const tracks = useLibrary((s) => s.tracks)
@@ -748,150 +601,10 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
   )
 }
 
-function TracksPanel({ publish }: { publish: boolean }) {
-  const t = useT()
-  const tracks = useLibrary((s) => s.tracks)
-  const index = useLibrary((s) => s.searchIndex)
-  const albumsById = useLibrary((s) => s.albumsById)
-  const durations = useDurations((s) => s.bySrc)
-  const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<Filter>('all')
-  const [sort, setSort] = useState<TrackSort>('az')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  // Overrides live outside React; bump a counter so the list follows every save.
-  const [revision, setRevision] = useState(0)
-  const listRef = useRef<HTMLUListElement>(null)
-  useEffect(() => onOverridesChange(() => setRevision((n) => n + 1)), [])
-
-  // Only catalogue (library.json) tracks are managed: imported and saved-from-search tracks are
-  // each listener's own copies, edited from their track menu.
-  const manageable = useMemo(() => tracks.filter((track) => !track.local && !track.online), [tracks])
-
-  // Recomputed on every render (`revision` bumps after each override save) so the
-  // non-reactive override reads stay fresh.
-  const visible = (() => {
-    const words = query.split(/\s+/).map(normalize).filter(Boolean)
-    let list = words.length
-      ? manageable.filter((track) => words.every((w) => (index[track.id] ?? '').includes(w)))
-      : manageable
-    if (filter === 'modified') {
-      list = list.filter((track) => {
-        const { global, local } = readOverrides(track.id)
-        return Boolean(global || local)
-      })
-    }
-    if (filter === 'missing') list = list.filter((track) => !trackHasArtwork(track, albumsById))
-    list = [...list].sort((a, b) => {
-      if (sort === 'duration') {
-        const da = durations[a.src] ?? a.duration ?? 0
-        const db = durations[b.src] ?? b.duration ?? 0
-        return db - da || a.title.localeCompare(b.title)
-      }
-      if (sort === 'recent') {
-        return trackOverrideTime(b.id) - trackOverrideTime(a.id) || a.title.localeCompare(b.title)
-      }
-      return a.title.localeCompare(b.title)
-    })
-    return list.slice(0, LIST_LIMIT)
-  })()
-
-  const selected = selectedId ? manageable.find((track) => track.id === selectedId) : undefined
-  const editing = editingId ? manageable.find((track) => track.id === editingId) : undefined
-  const filterEmpty = visible.length === 0
-
-  useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [selectedId])
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    if (e.altKey || e.ctrlKey || e.metaKey) return
-    const target = e.target as HTMLElement
-    if (target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') return
-    if (visible.length === 0) return
-    e.preventDefault()
-    const ids = visible.map((track) => track.id)
-    const idx = selectedId ? ids.indexOf(selectedId) : -1
-    const next = idx < 0 ? (e.key === 'ArrowDown' ? 0 : ids.length - 1) : idx + (e.key === 'ArrowDown' ? 1 : -1)
-    if (next < 0 || next >= ids.length) return
-    setSelectedId(ids[next])
-  }
-
-  return (
-    <div className="space-y-4" onKeyDown={handleKeyDown}>
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-        <div className="min-w-0 space-y-3">
-          <SearchBox value={query} onChange={setQuery} placeholder={t('admin.searchTracks')} />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <FilterPills value={filter} onChange={setFilter} />
-            <SortSelect
-              value={sort}
-              onChange={(value) => setSort(value as TrackSort)}
-              label={t('admin.sort.label')}
-              options={[
-                { value: 'az', label: t('admin.sort.az') },
-                { value: 'duration', label: t('admin.sort.duration') },
-                { value: 'recent', label: t('admin.sort.recent') },
-              ]}
-            />
-          </div>
-          <p className="hidden text-[11px] text-dim sm:block">{t('admin.keyboardHint')}</p>
-
-          {filterEmpty ? (
-            <p className="py-6 text-sm text-dim">{t('admin.noResults')}</p>
-          ) : (
-            <ul ref={listRef} className="max-h-[60dvh] space-y-0.5 overflow-y-auto" data-revision={revision}>
-              {visible.map((track) => {
-                const { global, local } = readOverrides(track.id)
-                const modified = Boolean(global || local)
-                const duration = durations[track.src] ?? track.duration
-                const hasArt = trackHasArtwork(track, albumsById)
-                return (
-                  <ListButton
-                    key={track.id}
-                    selected={selectedId === track.id}
-                    onClick={() => setSelectedId(track.id)}
-                  >
-                    <Artwork track={track} className="h-9 w-9 shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm text-fg">{track.title}</span>
-                      <span className="mt-0.5 flex min-w-0 items-center gap-2 font-mono text-[11px] text-dim">
-                        <span className="truncate">{track.artist}</span>
-                        {duration ? <span className="tnum shrink-0">{formatTime(duration)}</span> : null}
-                        {!hasArt && <span className="shrink-0 text-accent/90">{t('admin.badge.noArtwork')}</span>}
-                      </span>
-                    </span>
-                    {modified && <EditedBadge />}
-                  </ListButton>
-                )
-              })}
-            </ul>
-          )}
-        </div>
-
-        <aside className="hairline min-w-0 rounded-md bg-raised/40 p-4 sm:p-5 lg:sticky lg:top-4 lg:self-start">
-          {filterEmpty ? (
-            <EmptyInspector title={t('admin.empty.filterTitle')} body={t('admin.empty.filterBody')} />
-          ) : selected ? (
-            <TrackInspector key={selected.id} track={selected} publish={publish} onEdit={(track) => setEditingId(track.id)} />
-          ) : (
-            <EmptyInspector title={t('admin.selectTrack')} body={t('admin.empty.selectTrackBody')} />
-          )}
-        </aside>
-      </div>
-
-      {editing && (
-        <TrackEditDialog key={`${editing.id}|${publish}`} track={editing} onClose={() => setEditingId(null)} />
-      )}
-    </div>
-  )
-}
-
 /** The Admin Panel at `/admin`. Reached only through `AdminRoute`, which enforces access. */
 export function AdminView() {
   const t = useT()
-  const { canPublish } = useAdminAccess()
+  const { allowed, canPublish } = useAdminAccess()
   const [tab, setTab] = useState<Tab>('artists')
   const tracks = useLibrary((s) => s.tracks)
   const albumsById = useLibrary((s) => s.albumsById)
@@ -921,7 +634,8 @@ export function AdminView() {
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'artists', label: t('admin.tab.artists') },
-    { id: 'tracks', label: t('admin.tab.tracks') },
+    { id: 'lyrics', label: t('admin.tab.lyrics') },
+    { id: 'users', label: t('admin.tab.users') },
   ]
 
   const metrics: { label: string; value: number; alert?: boolean }[] = [
@@ -930,6 +644,9 @@ export function AdminView() {
     { label: t('admin.stat.overrides'), value: summary.overrides, alert: summary.overrides > 0 },
     { label: t('admin.stat.missingArt'), value: summary.missing, alert: summary.missing > 0 },
   ]
+
+  // Defense in depth: only a verified admin with role === 'admin' may render the panel.
+  if (!allowed) return <Navigate to="/" replace />
 
   return (
     <section className="space-y-5 pb-10 pt-5">
@@ -1009,7 +726,13 @@ export function AdminView() {
         ))}
       </div>
 
-      {tab === 'artists' ? <ArtistsPanel publish={canPublish} /> : <TracksPanel publish={canPublish} />}
+      {tab === 'artists' ? (
+        <ArtistsPanel publish={canPublish} />
+      ) : tab === 'lyrics' ? (
+        <LyricsPanel publish={canPublish} />
+      ) : (
+        <UsersPanel publish={canPublish} />
+      )}
     </section>
   )
 }

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains, setReverbMix } from '@/audio/graph'
 import { engine } from '@/audio/engine'
 import type { TKey } from '@/lib/i18n'
@@ -145,6 +146,25 @@ const DEFAULT_LANGUAGE: Language = 'en'
 const DEFAULT_FONT: FontKey = 'default'
 const DEFAULT_BACKDROP_KIND: BackdropKind = 'none'
 const STORAGE_KEY = 'monolith:settings'
+
+/** Factory-fresh preference values, used when the active account has no saved settings yet. */
+const DEFAULT_SETTINGS = {
+  theme: DEFAULT_THEME,
+  accent: DEFAULT_ACCENT,
+  quality: 'high' as AudioQuality,
+  crossfade: 0,
+  language: DEFAULT_LANGUAGE,
+  eqPreset: DEFAULT_EQ_PRESET,
+  eqGains: [...DEFAULT_EQ_GAINS],
+  playbackRate: DEFAULT_PLAYBACK_RATE,
+  preservesPitch: DEFAULT_PRESERVES_PITCH,
+  reverbMix: DEFAULT_REVERB_MIX,
+  vibePreset: DEFAULT_VIBE,
+  fontFamily: DEFAULT_FONT,
+  backdropKind: DEFAULT_BACKDROP_KIND,
+  backdropImage: null as string | null,
+  backdropVideo: null as string | null,
+}
 
 interface SettingsState {
   theme: ThemeKey
@@ -391,6 +411,7 @@ export const useSettings = create<SettingsState>()(
     }),
     {
       name: STORAGE_KEY,
+      storage: createScopedStorage(() => localStorage),
       version: 1,
       onRehydrateStorage: () => (state) => {
         // A restored custom backdrop makes the surfaces translucent again from the very first paint.
@@ -409,3 +430,9 @@ export const useSettings = create<SettingsState>()(
     },
   ),
 )
+
+// Preferences are per account: reset to defaults and load the new account's own settings on a switch.
+onScopeChange(() => {
+  useSettings.setState({ ...DEFAULT_SETTINGS, eqGains: [...DEFAULT_EQ_GAINS] })
+  void useSettings.persist.rehydrate()
+})

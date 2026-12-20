@@ -505,6 +505,17 @@ export function LyricsView({
     setDraftText('')
   }
 
+  const liveDuration = useProgress((s) => s.duration)
+  const durationReady = useProgress((s) => s.durationReady)
+  // The actual audio duration is authoritative once metadata is ready. A stale metadata hint makes
+  // auto-timed lyrics finish early (scrolling ahead of the audio) and shifts the active line. Short
+  // previews keep the full-song duration so the chorus offset is computed against the full timeline.
+  const hintDuration = track.duration && track.duration > 0 ? track.duration : 0
+  const realDuration = durationReady && liveDuration > 0 ? liveDuration : 0
+  const durationForTiming = track.isShortPreview
+    ? hintDuration || realDuration || liveDuration
+    : realDuration || hintDuration || liveDuration
+
   useEffect(() => {
     // The cache (or a submitted set) already resolved this track — nothing to fetch.
     if (readCachedLyrics(track.id)) return
@@ -513,7 +524,7 @@ export function LyricsView({
     void fetchLyrics({
       trackName: track.title,
       artistName: track.artist,
-      duration: track.duration ?? 0,
+      duration: track.isShortPreview ? hintDuration : realDuration || hintDuration,
       isShortPreview: track.isShortPreview,
     })
       .then((result) => {
@@ -531,13 +542,9 @@ export function LyricsView({
     return () => {
       cancelled = true
     }
-  }, [track.id, track.title, track.artist, track.duration, track.isShortPreview, reloadKey])
+  }, [track.id, track.title, track.artist, hintDuration, realDuration, track.isShortPreview, reloadKey])
 
   const { lyrics, status } = state
-  // Prefer the track's own duration; fall back to the live progress duration until it is known.
-  const liveDuration = useProgress((s) => s.duration)
-  const durationReady = useProgress((s) => s.durationReady)
-  const durationForTiming = track.duration && track.duration > 0 ? track.duration : liveDuration
 
   // While previewing/submitting, the panel renders the generated draft; otherwise the fetched lyrics.
   const activeLyrics = phase === 'preview' || phase === 'thanks' ? draft : lyrics

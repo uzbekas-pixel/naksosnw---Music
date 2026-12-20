@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import type { Track } from '@/data/types'
 
 export interface TrackStat {
@@ -131,6 +132,12 @@ export const useStats = create<StatsState>()(
 
       reset: () => set({ seconds: 0, plays: 0, tracks: {}, artists: {}, months: {} }),
     }),
-    { name: 'monolith:stats', version: 1 },
+    { name: 'monolith:stats', storage: createScopedStorage(() => localStorage), version: 1 },
   ),
 )
+
+// Listening metrics belong to one account: reset and load the new account's stats on a switch.
+onScopeChange(() => {
+  useStats.getState().reset()
+  void useStats.persist.rehydrate()
+})

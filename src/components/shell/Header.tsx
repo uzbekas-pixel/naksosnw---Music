@@ -1,4 +1,4 @@
-import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useLibrary } from '@/store/library'
 import { CONTAINER } from './layout'
 import { SearchIcon } from '@/components/icons'
@@ -21,8 +21,6 @@ export function Header() {
   const t = useT()
   const total = useLibrary((s) => s.tracks.length)
   const location = useLocation()
-  const navigate = useNavigate()
-  const onSettings = location.pathname === '/settings'
   // The Home/Albums tabs are a top-level affordance: shown on those two routes only, so detail
   // views (artist, album, playlist, settings…) keep a quiet header with just the brand and profile.
   const showTabs = location.pathname === '/' || location.pathname === '/albums'
@@ -45,18 +43,14 @@ export function Header() {
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
       <div className={CONTAINER}>
         <div className="flex h-12 items-center justify-between">
-          <button
-            type="button"
-            onClick={() => navigate(onSettings ? '/' : '/settings')}
-            aria-label={onSettings ? t('settings.close') : t('settings.open')}
-            aria-current={onSettings ? 'page' : undefined}
-            className={`flex items-center gap-2 rounded-sm font-mono text-xs font-medium uppercase tracking-[0.22em] transition-opacity duration-200 hover:opacity-70 ${
-              onSettings ? 'text-accent' : 'text-fg'
-            }`}
+          <Link
+            to="/"
+            aria-label={t('nav.home')}
+            className="flex items-center gap-2 rounded-sm font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg transition-opacity duration-200 hover:opacity-70 focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
           >
             <span aria-hidden="true" className="h-2 w-2 bg-accent" />
             naksosnw
-          </button>
+          </Link>
           <div className="flex items-center gap-3">
             {/* Search: a single compact icon on every screen size. Tapping it opens the search
                 overlay, so the header never spends a full row on an input. Fixed 32px box with a

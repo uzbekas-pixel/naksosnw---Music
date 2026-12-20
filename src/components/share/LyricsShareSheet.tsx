@@ -6,7 +6,9 @@ import { useT } from '@/lib/i18n'
 import { fetchLyrics, readCachedLyrics, readSubmittedLyrics, writeCachedLyrics } from '@/services/lyrics'
 import type { Lyrics } from '@/services/lyrics'
 import { cleanTrackMetadata } from '@/services/trackMetadata'
-import { resolveArtwork } from '@/services/defaultCovers'
+import { isGeneratedCover, resolveArtwork } from '@/services/defaultCovers'
+import { artistKey, parseArtists, withImageVersion } from '@/lib/artists'
+import { useArtistOverrides } from '@/store/artistOverrides'
 import { useLibrary } from '@/store/library'
 import { useSettings } from '@/store/settings'
 import type { Track } from '@/data/types'
@@ -73,16 +75,31 @@ export function LyricsShareSheet({
   )
   const [selected, setSelected] = useState<number[]>([])
   const [theme, setTheme] = useState<CardThemeId>('cover')
-  const [artworkImg, setArtworkImg] = useState<HTMLImageElement | null>(null)
+  // Tag the decoded image with the URL it came from: when the URL changes the derived `artworkImg`
+  // is null at once, so a failed new load falls back to the monogram without a stale previous cover.
+  const [decodedArtwork, setDecodedArtwork] = useState<{
+    url: string | undefined
+    img: HTMLImageElement | null
+  }>({ url: undefined, img: null })
   const [busy, setBusy] = useState<'share' | 'download' | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const preselected = useRef(false)
 
-  const artworkUrl = useMemo(
-    () => resolveArtwork(track.artwork ?? album?.artwork, accent),
-    [track.artwork, album?.artwork, accent],
-  )
+  const artistOverrides = useArtistOverrides((s) => s.artistOverrides)
+  // Prefer the custom / shared artist photo, then the track's real cover art (or its album cover).
+  // A built-in generated cover is not real artwork, so it falls through to the monogram fallback.
+  const artworkUrl = useMemo(() => {
+    for (const name of parseArtists(cardArtist)) {
+      const override = artistOverrides[artistKey(name)]
+      const photo = withImageVersion(override?.imageUrl, override?.updatedAt)
+      if (photo) return photo
+    }
+    const cover = track.artwork ?? album?.artwork
+    if (!cover || isGeneratedCover(cover)) return undefined
+    return resolveArtwork(cover, accent)
+  }, [artistOverrides, cardArtist, track.artwork, album?.artwork, accent])
+  const artworkImg = decodedArtwork.url === artworkUrl ? decodedArtwork.img : null
 
   const shareText = t('card.shareText', { title: cardTitle, artist: cardArtist })
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
@@ -127,11 +144,12 @@ export function LyricsShareSheet({
     setSelected(window)
   }, [lines, activeIndex])
 
-  // Decode the cover once (same-origin / data / blob load directly; a remote cover may drop out).
+  // Decode the cover once (same-origin / data / blob load directly; a remote cover uses
+  // crossOrigin="anonymous", with a blob fallback inside loadArtwork, so the canvas stays clean).
   useEffect(() => {
     let cancelled = false
     void loadArtwork(artworkUrl).then((img) => {
-      if (!cancelled) setArtworkImg(img)
+      if (!cancelled) setDecodedArtwork({ url: artworkUrl, img })
     })
     return () => {
       cancelled = true
@@ -153,8 +171,21 @@ export function LyricsShareSheet({
       artwork: artworkImg,
       scale: 0.5,
     })
-    // Guarded so a tainted canvas can never throw during render.
-    return canvasToDataUrl(canvas)
+    // Guarded so a tainted canvas can never throw during render. If artwork somehow tainted the
+    // canvas, redraw the preview without it so the monogram fallback still renders.
+    const preview = canvasToDataUrl(canvas)
+    if (preview || !artworkImg) return preview
+    return canvasToDataUrl(
+      renderLyricCard({
+        title: cardTitle,
+        artist: cardArtist,
+        lines: chosen,
+        theme,
+        accent,
+        artwork: null,
+        scale: 0.5,
+      }),
+    )
   }, [lines, selected, theme, accent, artworkImg, cardTitle, cardArtist])
 
   // Toast / copied confirmations fade after a beat.
@@ -203,7 +234,19 @@ export function LyricsShareSheet({
       artwork: artworkImg,
       scale: 1,
     })
-    return canvasToPngBlob(canvas)
+    const blob = await canvasToPngBlob(canvas)
+    if (blob || !artworkImg) return blob
+    // Safety net: never let a blocked/CORS artwork break export — redraw with the monogram tile.
+    const fallback = renderLyricCard({
+      title: cardTitle,
+      artist: cardArtist,
+      lines: chosen,
+      theme,
+      accent,
+      artwork: null,
+      scale: 1,
+    })
+    return canvasToPngBlob(fallback)
   }
 
   const download = async () => {

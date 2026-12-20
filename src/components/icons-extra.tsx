@@ -48,6 +48,12 @@ export const GamepadIcon = (p: IconProps) => (
   </Svg>
 )
 export const CheckIcon = (p: IconProps) => (<Svg {...p}><path d="M20 6 9 17l-5-5" /></Svg>)
+export const CopyIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </Svg>
+)
 export const BackIcon = (p: IconProps) => (<Svg {...p}><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></Svg>)
 export const ListPlusIcon = (p: IconProps) => (
   <Svg {...p}>
@@ -225,6 +231,14 @@ export const KeyboardIcon = (p: IconProps) => (
   </Svg>
 )
 /** Framed picture: used for the custom backdrop setting. */
+export const UploadIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 16V4" />
+    <path d="m7 9 5-5 5 5" />
+    <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </Svg>
+)
+
 export const ImageIcon = (p: IconProps) => (
   <Svg {...p}>
     <rect x="3" y="4.5" width="18" height="15" rx="2.5" />

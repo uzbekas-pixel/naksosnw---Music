@@ -1,3 +1,5 @@
+import { currentScope, isGuestScope } from '@/lib/accountScope'
+
 export interface LocalTrackRecord {
   id: string
   title: string
@@ -15,16 +17,40 @@ const DB_NAME = 'monolith-local'
 const DB_VERSION = 1
 const STORE = 'tracks'
 
+/**
+ * Each account gets its own IndexedDB database, so imported audio files never show up in another
+ * account's library on the same device. Guest keeps the original database name for compatibility.
+ */
+function dbName(): string {
+  return isGuestScope() ? DB_NAME : `${DB_NAME}:${currentScope()}`
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null
+let openName = ''
+
+/** Close the cached connection so the next call opens the database of the active account scope. */
+export function resetLocalDbConnection(): void {
+  const pending = dbPromise
+  dbPromise = null
+  openName = ''
+  if (pending) {
+    void pending
+      .then((db) => db.close())
+      .catch(() => undefined)
+  }
+}
 
 export function isLocalDbSupported(): boolean {
   return typeof indexedDB !== 'undefined'
 }
 
 function openDb(): Promise<IDBDatabase> {
+  const name = dbName()
+  if (dbPromise && openName !== name) resetLocalDbConnection()
   if (dbPromise) return dbPromise
+  openName = name
   dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    const req = indexedDB.open(name, DB_VERSION)
     req.onupgradeneeded = () => {
       const db = req.result
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' })
@@ -69,6 +95,107 @@ export async function putLocalTrack(record: LocalTrackRecord): Promise<void> {
 
 export function getAllLocalTracks(): Promise<LocalTrackRecord[]> {
   return request<LocalTrackRecord[]>('readonly', (store) => store.getAll())
+}
+
+/** Remembers which signed-in account claimed the pre-scope imported tracks. */
+const LEGACY_CLAIM_KEY = 'monolith-scope:legacy-db-claimed'
+
+async function legacyDbExists(): Promise<boolean> {
+  const api = indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }
+  if (typeof api.databases !== 'function') return true
+  try {
+    const list = await api.databases()
+    return list.some((entry) => entry.name === DB_NAME)
+  } catch {
+    return true
+  }
+}
+
+/** Read every record from the pre-scope (legacy) database without changing it. */
+function readLegacyRecords(): Promise<LocalTrackRecord[]> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve([])
+      return
+    }
+    let req: IDBOpenDBRequest
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION)
+    } catch {
+      resolve([])
+      return
+    }
+    req.onupgradeneeded = () => {
+      // The legacy database does not exist; abort so an empty one is not created.
+      try {
+        req.transaction?.abort()
+      } catch {
+        // Ignore: the open error handler resolves with an empty list.
+      }
+    }
+    req.onerror = () => resolve([])
+    req.onblocked = () => resolve([])
+    req.onsuccess = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(STORE)) {
+        db.close()
+        resolve([])
+        return
+      }
+      try {
+        const tx = db.transaction(STORE, 'readonly')
+        const get = tx.objectStore(STORE).getAll()
+        get.onsuccess = () => {
+          db.close()
+          resolve((get.result ?? []) as LocalTrackRecord[])
+        }
+        get.onerror = () => {
+          db.close()
+          resolve([])
+        }
+      } catch {
+        db.close()
+        resolve([])
+      }
+    }
+  })
+}
+
+/**
+ * Copy pre-scope imported tracks (and their embedded covers) into `userId`'s own database.
+ * Runs only when the account database is empty, only for the account that claimed the legacy data,
+ * and never edits the legacy database, so existing users keep their songs and new accounts stay
+ * isolated.
+ */
+export async function recoverLegacyLocalTracks(userId: string): Promise<LocalTrackRecord[]> {
+  try {
+    if (!isLocalDbSupported() || isGuestScope() || currentScope() !== userId) return []
+    let claimedBy: string | null = null
+    try {
+      claimedBy = localStorage.getItem(LEGACY_CLAIM_KEY)
+    } catch {
+      return []
+    }
+    if (claimedBy !== null && claimedBy !== userId) return []
+    if (!(await legacyDbExists())) return []
+    const legacy = await readLegacyRecords()
+    if (legacy.length === 0 || currentScope() !== userId) return []
+    for (const rec of legacy) {
+      if (currentScope() !== userId) return []
+      await putLocalTrack(rec)
+    }
+    if (claimedBy === null) {
+      try {
+        localStorage.setItem(LEGACY_CLAIM_KEY, userId)
+      } catch {
+        // A missing marker only means recovery could run again; records are written by id, so safe.
+      }
+    }
+    return legacy
+  } catch (err) {
+    console.warn('[local] could not recover legacy tracks', err)
+    return []
+  }
 }
 
 export async function deleteLocalTrack(id: string): Promise<void> {

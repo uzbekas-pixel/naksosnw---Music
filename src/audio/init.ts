@@ -235,15 +235,13 @@ export function initAudio() {
     if (state.errorSeq === seenErrorSeq) return
     seenErrorSeq = state.errorSeq
     const reason = state.error
-    // A network / unsupported-source failure on an online or imported track is nearly always the
-    // browser blocking an insecure (http) or CORS-denied stream, so name that cause explicitly
-    // instead of showing only the generic "couldn't play" skip line.
-    const blocked = reason === 'player.error.network' || reason === 'player.error.source'
+    // The player has already retried and tried fallback sources before reaching this point. Show a
+    // clear final message only for a stopped queue, and a light "skipping" note for one bad track.
     const message = state.fatal
-      ? t('player.playbackStopped')
-      : blocked && state.current?.online
+      ? state.current?.online
         ? t('player.streamUnavailable')
-        : t('player.playbackFailed', { title: state.current?.title ?? '' })
-    useLocalTracks.getState().notify('error', message, reason ? [t(reason)] : [])
+        : t('player.playbackStopped')
+      : t('player.playbackFailed', { title: state.current?.title ?? '' })
+    useLocalTracks.getState().notify('error', message, state.fatal && reason ? [t(reason)] : [])
   })
 }

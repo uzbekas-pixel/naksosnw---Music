@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange, scopedKey } from '@/lib/accountScope'
 import type { Playlist } from '@/data/types'
 
 export interface UserPlaylist extends Playlist {
@@ -16,6 +17,13 @@ interface UserPlaylistsState {
    * never resurrect the playlist. Cleared once the cloud delete has gone through.
    */
   deletedIds: Record<string, number>
+  /**
+   * Tombstones by canonical playlist name (name → deletion epoch ms). A deleted playlist can still
+   * have another cloud row with the same name (a duplicate from another device or an earlier sync),
+   * so deleting only by id would let that same-name row come back empty after a pull. Name tombstones
+   * stop that resurrection; a newer re-creation of the same name has a newer `updatedAt` and passes.
+   */
+  deletedNames: Record<string, number>
   create: (name: string, trackIds?: string[]) => string
   rename: (id: string, name: string) => void
   remove: (id: string) => void
@@ -30,7 +38,7 @@ interface UserPlaylistsState {
    * cloud rows so the caller can delete them from the account too.
    */
   mergeFromCloud: (incoming: UserPlaylist[]) => string[]
-  /** Forget tombstones once their cloud deletes have been confirmed. */
+  /** Prune tombstones for the given ids (kept as long as they can still block a stale cloud row). */
   clearDeleted: (ids: string[]) => void
 }
 
@@ -70,16 +78,25 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
     (set) => ({
       playlists: [],
       deletedIds: {},
+      deletedNames: {},
 
       create: (name, trackIds = []) => {
         const id = newId()
         const now = Date.now()
-        set((s) => ({
-          playlists: [
-            ...s.playlists,
-            { id, name: cleanName(name), trackIds: Array.from(new Set(trackIds)), createdAt: now, updatedAt: now },
-          ],
-        }))
+        set((s) => {
+          const cleaned = cleanName(name)
+          // A fresh creation supersedes an earlier tombstone for the same name (the newer `updatedAt`
+          // already lets this playlist through), so drop that name tombstone to keep the map tidy.
+          const deletedNames = { ...(s.deletedNames ?? {}) }
+          delete deletedNames[canonicalName(cleaned)]
+          return {
+            playlists: [
+              ...s.playlists,
+              { id, name: cleaned, trackIds: Array.from(new Set(trackIds)), createdAt: now, updatedAt: now },
+            ],
+            deletedNames,
+          }
+        })
         return id
       },
 
@@ -89,12 +106,20 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
         })),
 
       remove: (id) =>
-        set((s) => ({
-          playlists: s.playlists.filter((p) => p.id !== id),
-          // Remember the deletion so a cloud pull arriving before the row is actually deleted can
-          // never bring the playlist back (see `deletedIds`).
-          deletedIds: capTombstones({ ...s.deletedIds, [id]: Date.now() }),
-        })),
+        set((s) => {
+          const target = s.playlists.find((p) => p.id === id)
+          const now = Date.now()
+          return {
+            playlists: s.playlists.filter((p) => p.id !== id),
+            // Remember the deletion so a cloud pull arriving before the row is actually deleted can
+            // never bring the playlist back (see `deletedIds`).
+            deletedIds: capTombstones({ ...(s.deletedIds ?? {}), [id]: now }),
+            // Also remember the name, so another cloud row with the same name cannot resurrect it.
+            deletedNames: target
+              ? capTombstones({ ...(s.deletedNames ?? {}), [canonicalName(target.name)]: now })
+              : (s.deletedNames ?? {}),
+          }
+        }),
 
       addTrack: (id, trackId) =>
         set((s) => ({
@@ -120,6 +145,8 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
       mergeFromCloud: (incoming) => {
         const absorbed: string[] = []
         set((s) => {
+          const deletedIds = s.deletedIds ?? {}
+          const deletedNames = s.deletedNames ?? {}
           const byId = new Map(s.playlists.map((p) => [p.id, p]))
           const byName = new Map<string, string>()
           for (const p of s.playlists) {
@@ -130,8 +157,13 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
           for (const p of incoming) {
             // A playlist deleted on this device is never pulled back in: its tombstone is at least
             // as new as the cloud row, so the pull is ignored until the row is really deleted.
-            const tombstone = s.deletedIds[p.id]
-            if (tombstone !== undefined && tombstone >= p.updatedAt) continue
+            const tombstone = deletedIds[p.id]
+            if (tombstone !== undefined && tombstone >= p.updatedAt) {
+              // Still in the cloud even though it was deleted here: report the stale row so the
+              // caller deletes it remotely too, and never restore it locally.
+              absorbed.push(p.id)
+              continue
+            }
 
             const existing = byId.get(p.id)
             if (existing) {
@@ -142,10 +174,20 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
               continue
             }
 
+            // A cloud copy sharing a deleted playlist's name is the same logical playlist (e.g. a
+            // duplicate row from another device or an older sync). Skip it and report it so the
+            // stale cloud row is removed too, instead of bringing an empty copy back.
+            const canonical = canonicalName(p.name)
+            const nameTombstone = deletedNames[canonical]
+            if (nameTombstone !== undefined && nameTombstone >= p.updatedAt) {
+              absorbed.push(p.id)
+              continue
+            }
+
             // A cloud copy whose canonical name already exists here is the same logical playlist
             // from another device: fold it in (union the tracks, keep the newest metadata) instead
             // of appending a duplicate, then report it so the redundant cloud row is removed too.
-            const sibling = byName.get(canonicalName(p.name))
+            const sibling = byName.get(canonical)
             if (sibling) {
               const target = byId.get(sibling)!
               byId.set(sibling, {
@@ -172,18 +214,25 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
       clearDeleted: (ids) =>
         set((s) => {
           if (ids.length === 0) return s
-          const next = { ...s.deletedIds }
+          const next = { ...(s.deletedIds ?? {}) }
           for (const id of ids) delete next[id]
           return { deletedIds: next }
         }),
     }),
-    { name: STORAGE_KEY, version: 1 },
+    { name: STORAGE_KEY, storage: createScopedStorage(() => localStorage), version: 1 },
   ),
 )
+
+// Account changes clear every playlist and tombstone in memory, then load only that account's own
+// playlists and tombstones from its namespaced storage.
+onScopeChange(() => {
+  useUserPlaylists.setState({ playlists: [], deletedIds: {}, deletedNames: {} })
+  void useUserPlaylists.persist.rehydrate()
+})
 
 // Keep other tabs / the installed PWA in sync.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === STORAGE_KEY) void useUserPlaylists.persist.rehydrate()
+    if (e.key === scopedKey(STORAGE_KEY)) void useUserPlaylists.persist.rehydrate()
   })
 }

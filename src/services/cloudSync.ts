@@ -1,4 +1,6 @@
+import { currentScope, onScopeChange } from '@/lib/accountScope'
 import { supabase } from '@/lib/supabase'
+import { logActivity } from '@/services/auditLog'
 import type { Track } from '@/data/types'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
@@ -55,7 +57,13 @@ const FLUSH_DELAY_MS = 700
 let started = false
 let attached = false
 let userId: string | null = null
+/** The account scope the attached listeners belong to; diffs for any other scope are ignored. */
+let activeScope: string | null = null
+/** Bumped whenever a sync session ends, so an in-flight pull or flush cannot outlive its account. */
+let sessionSeq = 0
 let flushTimer: number | null = null
+/** True while a cloud pull is merging rows, so pulled data is never logged as a user change. */
+let suppressAudit = false
 let authUnsub: (() => void) | null = null
 const storeUnsubs: Array<() => void> = []
 
@@ -68,9 +76,7 @@ const playlistDeletes = new Set<string>()
 // Row builders (read the current store state, so the latest values always win)
 // ---------------------------------------------------------------------------
 
-function buildTrackRow(id: string): TrackRow | null {
-  const uid = userId
-  if (!uid) return null
+function buildTrackRow(id: string, uid: string): TrackRow | null {
   const onlineTrack = useOnlineTracks.getState().tracks.find((t) => t.id === id)
   const track = onlineTrack ?? useLibrary.getState().tracksById[id]
   const likedAt = useLikes.getState().likedAt[id] ?? null
@@ -92,9 +98,7 @@ function buildTrackRow(id: string): TrackRow | null {
   }
 }
 
-function buildPlaylistRow(id: string): PlaylistRow | null {
-  const uid = userId
-  if (!uid) return null
+function buildPlaylistRow(id: string, uid: string): PlaylistRow | null {
   const p = useUserPlaylists.getState().playlists.find((x) => x.id === id)
   if (!p) return null
   return {
@@ -121,10 +125,27 @@ function schedule(): void {
   }, FLUSH_DELAY_MS)
 }
 
+/** Run the queued sync right now instead of waiting out the debounce. */
+function flushNow(): void {
+  if (flushTimer !== null) {
+    window.clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  void flush()
+}
+
+/** True only while the attached listeners still belong to the active signed-in account. */
+function syncActive(): boolean {
+  return attached && userId !== null && activeScope !== null && activeScope === currentScope()
+}
+
 async function flush(): Promise<void> {
   const client = supabase
   const uid = userId
-  if (!client || !uid) return
+  const session = sessionSeq
+  if (!client || !uid || !syncActive()) return
+  // The account changed before this flush started: drop the old account's queued work.
+  if (userId !== uid || session !== sessionSeq || activeScope !== currentScope()) return
 
   const trackIds = [...trackUpserts]
   const trackRemove = [...trackDeletes]
@@ -135,30 +156,38 @@ async function flush(): Promise<void> {
   playlistUpserts.clear()
   playlistDeletes.clear()
 
+  /** Stop immediately when the active account changed while a request was in flight. */
+  const stillCurrent = (): boolean => userId === uid && session === sessionSeq && activeScope === currentScope()
+
   try {
     if (trackIds.length > 0) {
-      const rows = trackIds.map(buildTrackRow).filter((r): r is TrackRow => r !== null)
-      if (rows.length > 0) {
+      const rows = trackIds.map((id) => buildTrackRow(id, uid)).filter((r): r is TrackRow => r !== null)
+      if (rows.length > 0 && stillCurrent()) {
         const { error } = await client.from('user_tracks').upsert(rows, { onConflict: 'user_id,track_id' })
         if (error) console.warn('[cloud] save tracks failed', error.message)
       }
     }
-    if (trackRemove.length > 0) {
+    if (trackRemove.length > 0 && stillCurrent()) {
       const { error } = await client.from('user_tracks').delete().eq('user_id', uid).in('track_id', trackRemove)
       if (error) console.warn('[cloud] delete tracks failed', error.message)
     }
     if (playlistIds.length > 0) {
-      const rows = playlistIds.map(buildPlaylistRow).filter((r): r is PlaylistRow => r !== null)
-      if (rows.length > 0) {
+      const rows = playlistIds.map((id) => buildPlaylistRow(id, uid)).filter((r): r is PlaylistRow => r !== null)
+      if (rows.length > 0 && stillCurrent()) {
         const { error } = await client.from('user_playlists').upsert(rows, { onConflict: 'user_id,playlist_id' })
         if (error) console.warn('[cloud] save playlists failed', error.message)
       }
     }
     if (playlistRemove.length > 0) {
-      const { error } = await client.from('user_playlists').delete().eq('user_id', uid).in('playlist_id', playlistRemove)
-      if (error) console.warn('[cloud] delete playlists failed', error.message)
-      // The rows are gone: drop the matching tombstones so they don't keep being re-sent forever.
-      else useUserPlaylists.getState().clearDeleted(playlistRemove)
+      // Chunk the id list so a long-lived tombstone map can never build a query string too large to send.
+      for (let i = 0; i < playlistRemove.length; i += 100) {
+        if (!stillCurrent()) return
+        const chunk = playlistRemove.slice(i, i + 100)
+        const { error } = await client.from('user_playlists').delete().eq('user_id', uid).in('playlist_id', chunk)
+        if (error) console.warn('[cloud] delete playlists failed', error.message)
+        // Keep the local tombstones even after a successful delete: they are bounded, and they also
+        // stop a cloud pull that started before the delete from restoring a stale row.
+      }
     }
   } catch (err) {
     console.warn('[cloud] sync failed', err)
@@ -167,12 +196,18 @@ async function flush(): Promise<void> {
 
 /** Queue every currently known track / like / playlist, e.g. right after a sign-in merge. */
 function pushAll(): void {
+  if (!syncActive()) return
   for (const track of useOnlineTracks.getState().tracks) trackUpserts.add(track.id)
   for (const id of Object.keys(useLikes.getState().likedAt)) trackUpserts.add(id)
   for (const playlist of useUserPlaylists.getState().playlists) playlistUpserts.add(playlist.id)
-  // Re-send deletions that a previous session never confirmed (e.g. the tab closed inside the
-  // debounce window): the local tombstones outlive the reload, the cloud delete does not.
-  for (const id of Object.keys(useUserPlaylists.getState().deletedIds)) playlistDeletes.add(id)
+  // Never queue an upsert for a playlist that already has a delete tombstone.
+  const { deletedIds } = useUserPlaylists.getState()
+  for (const id of Object.keys(deletedIds ?? {})) {
+    playlistUpserts.delete(id)
+    // Re-send deletions that a previous session never confirmed (e.g. the tab closed inside the
+    // debounce window): the local tombstones outlive the reload, the cloud delete does not.
+    playlistDeletes.add(id)
+  }
   schedule()
 }
 
@@ -182,7 +217,7 @@ function pushAll(): void {
  * A no-op when there is no active session.
  */
 export async function syncAllToCloud(): Promise<void> {
-  if (!supabase || !userId) return
+  if (!supabase || !userId || !syncActive()) return
   pushAll()
   if (flushTimer !== null) {
     window.clearTimeout(flushTimer)
@@ -195,11 +230,68 @@ export async function syncAllToCloud(): Promise<void> {
 // Diff → queue
 // ---------------------------------------------------------------------------
 
+/** JSON snapshot of a saved track, matching the `user_tracks` row shape used by Restore. */
+function trackSnapshot(track: Track): Record<string, unknown> {
+  const likedAt = useLikes.getState().likedAt[track.id]
+  return {
+    track_id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album_id: track.albumId ?? null,
+    src: track.src,
+    artwork: track.artwork ?? null,
+    duration: track.duration ?? null,
+    online: track.online === true,
+    liked: likedAt !== undefined,
+    liked_at: likedAt ?? null,
+    added_at: track.addedAt ?? null,
+  }
+}
+
+/** Snapshot of a liked/saved track with an explicit like state (for before/after log entries). */
+function likedTrackSnapshot(id: string, likedAt: number | undefined): Record<string, unknown> {
+  const track =
+    useOnlineTracks.getState().tracks.find((t) => t.id === id) ?? useLibrary.getState().tracksById[id]
+  const base = track
+    ? trackSnapshot(track)
+    : {
+        track_id: id,
+        title: '',
+        artist: '',
+        album_id: null,
+        src: '',
+        artwork: null,
+        duration: null,
+        online: false,
+        added_at: null,
+      }
+  return { ...base, liked: likedAt !== undefined, liked_at: likedAt ?? null }
+}
+
+/** JSON snapshot of a playlist, matching the `user_playlists` row shape used by Restore. */
+function playlistSnapshot(p: UserPlaylist): Record<string, unknown> {
+  return {
+    playlist_id: p.id,
+    name: p.name,
+    description: p.description ?? null,
+    artwork: p.artwork ?? null,
+    track_ids: p.trackIds,
+    created_at: p.createdAt,
+    updated_at: p.updatedAt,
+  }
+}
+
+function auditEnabled(uid: string): boolean {
+  return syncActive() && !suppressAudit && userId === uid
+}
+
 function diffTracks(prev: Track[], next: Track[]): void {
+  if (!syncActive()) return
   if (prev === next) return
   const prevById = new Map(prev.map((t) => [t.id, t]))
   const nextIds = new Set(next.map((t) => t.id))
   let changed = false
+  const uid = userId
 
   for (const track of next) {
     const before = prevById.get(track.id)
@@ -213,6 +305,16 @@ function diffTracks(prev: Track[], next: Track[]): void {
       trackUpserts.add(track.id)
       trackDeletes.delete(track.id)
       changed = true
+      if (uid && auditEnabled(uid)) {
+        void logActivity({
+          userId: uid,
+          action: before ? 'track.update' : 'track.add',
+          entityType: 'track',
+          entityId: track.id,
+          previousData: before ? trackSnapshot(before) : null,
+          newData: trackSnapshot(track),
+        })
+      }
     }
   }
   for (const track of prev) {
@@ -221,13 +323,25 @@ function diffTracks(prev: Track[], next: Track[]): void {
     if (useLikes.getState().likedAt[track.id] !== undefined) trackUpserts.add(track.id)
     else trackDeletes.add(track.id)
     changed = true
+    if (uid && auditEnabled(uid)) {
+      void logActivity({
+        userId: uid,
+        action: 'track.remove',
+        entityType: 'track',
+        entityId: track.id,
+        previousData: trackSnapshot(track),
+        newData: null,
+      })
+    }
   }
   if (changed) schedule()
 }
 
 function diffLikes(prev: Record<string, number>, next: Record<string, number>): void {
+  if (!syncActive()) return
   if (prev === next) return
   const ids = new Set([...Object.keys(prev), ...Object.keys(next)])
+  const uid = userId
   let changed = false
   for (const id of ids) {
     if (prev[id] === next[id]) continue
@@ -246,15 +360,29 @@ function diffLikes(prev: Record<string, number>, next: Record<string, number>): 
       trackUpserts.add(id)
       trackDeletes.delete(id)
     }
+    // Saving (liking) or unsaving a track is user-visible history too, including catalogue tracks
+    // that are not in the online-tracks list. Logged as a track update so Restore is available.
+    if (uid && auditEnabled(uid)) {
+      void logActivity({
+        userId: uid,
+        action: 'track.update',
+        entityType: 'track',
+        entityId: id,
+        previousData: likedTrackSnapshot(id, prev[id]),
+        newData: likedTrackSnapshot(id, next[id]),
+      })
+    }
   }
   if (changed) schedule()
 }
 
 function diffPlaylists(prev: UserPlaylist[], next: UserPlaylist[]): void {
+  if (!syncActive()) return
   if (prev === next) return
   const prevById = new Map(prev.map((p) => [p.id, p]))
   const nextIds = new Set(next.map((p) => p.id))
   let changed = false
+  const uid = userId
 
   for (const playlist of next) {
     const before = prevById.get(playlist.id)
@@ -268,14 +396,41 @@ function diffPlaylists(prev: UserPlaylist[], next: UserPlaylist[]): void {
       playlistUpserts.add(playlist.id)
       playlistDeletes.delete(playlist.id)
       changed = true
+      if (uid && auditEnabled(uid)) {
+        void logActivity({
+          userId: uid,
+          action: before ? 'playlist.update' : 'playlist.add',
+          entityType: 'playlist',
+          entityId: playlist.id,
+          previousData: before ? playlistSnapshot(before) : null,
+          newData: playlistSnapshot(playlist),
+        })
+      }
     }
   }
+  let removed = false
   for (const playlist of prev) {
     if (nextIds.has(playlist.id)) continue
+    // Drop any still-queued upsert for this id so the delete always wins in the same flush.
+    playlistUpserts.delete(playlist.id)
     playlistDeletes.add(playlist.id)
+    removed = true
     changed = true
+    if (uid && auditEnabled(uid)) {
+      void logActivity({
+        userId: uid,
+        action: 'playlist.remove',
+        entityType: 'playlist',
+        entityId: playlist.id,
+        previousData: playlistSnapshot(playlist),
+        newData: null,
+      })
+    }
   }
-  if (changed) schedule()
+  // A playlist deletion goes to Supabase right away instead of waiting out the debounce, so a
+  // quick reload right after deleting can never find the row still in the cloud.
+  if (removed && userId) flushNow()
+  else if (changed) schedule()
 }
 
 // ---------------------------------------------------------------------------
@@ -302,20 +457,29 @@ function mergeTracks(rows: TrackRow[]): void {
     }
   }
   useLikes.getState().merge(likes)
-  // `add` skips ids already present locally, so a sign-in never duplicates a track.
-  if (portable.length > 0) useOnlineTracks.getState().add(portable)
+  // Union cloud rows with local ones: no duplicates, and a custom cloud cover is kept.
+  if (portable.length > 0) useOnlineTracks.getState().mergeFromCloud(portable)
 }
 
 function mergePlaylists(rows: PlaylistRow[]): void {
-  const playlists: UserPlaylist[] = rows.map((row) => ({
-    id: row.playlist_id,
-    name: row.name,
-    description: row.description ?? undefined,
-    artwork: row.artwork ?? undefined,
-    trackIds: Array.isArray(row.track_ids) ? row.track_ids : [],
-    createdAt: row.created_at ?? Date.now(),
-    updatedAt: row.updated_at ?? Date.now(),
-  }))
+  const playlists: UserPlaylist[] = rows.map((row) => {
+    // A missing timestamp must never default to "now": that would make a stale row look newer than
+    // a local delete tombstone and let the deleted playlist reappear. Fall back to the creation
+    // time, then to 0, so any tombstone still blocks it.
+    const updatedAt = Number(row.updated_at)
+    const createdAt = Number(row.created_at)
+    const safeUpdatedAt = Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0
+    const safeCreatedAt = Number.isFinite(createdAt) && createdAt > 0 ? createdAt : safeUpdatedAt
+    return {
+      id: row.playlist_id,
+      name: row.name,
+      description: row.description ?? undefined,
+      artwork: row.artwork ?? undefined,
+      trackIds: Array.isArray(row.track_ids) ? row.track_ids : [],
+      createdAt: safeCreatedAt,
+      updatedAt: safeUpdatedAt,
+    }
+  })
   // A cloud copy that shares its name with a playlist already here is folded into the local one
   // instead of being added as a duplicate. Delete the now-redundant rows from the account too, so
   // another device cannot pull them in and create the same duplicate there.
@@ -347,7 +511,10 @@ function detachListeners(): void {
 
 function stop(): void {
   userId = null
+  activeScope = null
+  sessionSeq++
   detachListeners()
+  // Drop every queued mutation so work from the previous account can never be sent for the next.
   trackUpserts.clear()
   trackDeletes.clear()
   playlistUpserts.clear()
@@ -359,7 +526,17 @@ function stop(): void {
 }
 
 async function begin(uid: string): Promise<void> {
+  // A direct account switch must clear the previous session first.
+  if (attached || userId !== null) stop()
   userId = uid
+  activeScope = currentScope()
+  if (activeScope !== uid) {
+    // The local data scope has not switched to this account yet: never mix the two.
+    userId = null
+    activeScope = null
+    return
+  }
+  const session = sessionSeq
   attachListeners()
   try {
     const client = supabase
@@ -368,16 +545,22 @@ async function begin(uid: string): Promise<void> {
       client.from('user_tracks').select('*').eq('user_id', uid),
       client.from('user_playlists').select('*').eq('user_id', uid),
     ])
-    // Signed out or switched account while the request was in flight.
-    if (userId !== uid) return
-    if (tracksRes.error) console.warn('[cloud] load tracks failed', tracksRes.error.message)
-    else mergeTracks((tracksRes.data ?? []) as TrackRow[])
-    if (playlistsRes.error) console.warn('[cloud] load playlists failed', playlistsRes.error.message)
-    else mergePlaylists((playlistsRes.data ?? []) as PlaylistRow[])
+    // Signed out, switched account, or paused while the request was in flight.
+    if (userId !== uid || session !== sessionSeq || activeScope !== currentScope()) return
+    // Pulled rows are not user edits: keep them out of the change history.
+    suppressAudit = true
+    try {
+      if (tracksRes.error) console.warn('[cloud] load tracks failed', tracksRes.error.message)
+      else mergeTracks((tracksRes.data ?? []) as TrackRow[])
+      if (playlistsRes.error) console.warn('[cloud] load playlists failed', playlistsRes.error.message)
+      else mergePlaylists((playlistsRes.data ?? []) as PlaylistRow[])
+    } finally {
+      suppressAudit = false
+    }
   } catch (err) {
     console.warn('[cloud] pull failed', err)
   }
-  if (userId === uid) pushAll()
+  if (userId === uid && session === sessionSeq && activeScope === currentScope()) pushAll()
 }
 
 /**
@@ -387,10 +570,12 @@ async function begin(uid: string): Promise<void> {
 export function startCloudSync(): void {
   if (started || !supabase) return
   started = true
+  // Stop syncing the moment the account scope changes, before any store reload can queue work.
+  onScopeChange(() => stop())
   authUnsub = useAuth.subscribe((s, prev) => {
     if (s.userId === prev.userId) return
+    if (prev.userId) stop()
     if (s.userId) void begin(s.userId)
-    else stop()
   })
   // A session restored before the subscription was attached still needs a first pull.
   const uid = useAuth.getState().userId

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { UserIcon } from '@/components/icons-extra'
 
 interface Props {
@@ -33,9 +34,21 @@ function gradient(seed: string): string {
 
 /** Renders the account avatar: remote image → generated gradient swatch with the initial. */
 export function ProfileAvatar({ name, avatarUrl, className = '', iconSize = 20 }: Props) {
-  if (avatarUrl) {
+  // Remember which URL failed, so a new URL (for example after an admin uploads a new photo) is retried.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+
+  const url = avatarUrl?.trim()
+  if (url && failedUrl !== url) {
     // `no-referrer` keeps Google-hosted avatars loading when the app sends a referrer.
-    return <img src={avatarUrl} alt="" referrerPolicy="no-referrer" className={`object-cover ${className}`} />
+    return (
+      <img
+        src={url}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setFailedUrl(url)}
+        className={`object-cover ${className}`}
+      />
+    )
   }
 
   const initial = name.trim().charAt(0).toLocaleUpperCase()

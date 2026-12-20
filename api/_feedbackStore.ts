@@ -20,11 +20,19 @@ export interface FeedbackThreadRow {
   last_message_at?: string
 }
 
+export interface FeedbackMessageAttachmentRow {
+  dataUrl: string
+  name: string
+  mime?: string
+  size?: number
+}
+
 export interface FeedbackMessageRow {
   id: string
   thread_id: string
   sender_role: 'user' | 'developer'
   body: string
+  attachment?: FeedbackMessageAttachmentRow | null
   telegram_message_id: number | null
   read_by_user: boolean
   edited_at: string | null
@@ -222,6 +230,7 @@ export async function appendFeedbackMessage(
     body: string
     readByUser: boolean
     telegramMessageId?: number
+    attachment?: FeedbackMessageAttachmentRow | null
   },
 ): Promise<FeedbackMessageRow | null> {
   const rows = await rest<FeedbackMessageRow[]>(config, 'feedback_messages', {
@@ -232,6 +241,7 @@ export async function appendFeedbackMessage(
       body: input.body,
       read_by_user: input.readByUser,
       telegram_message_id: input.telegramMessageId ?? null,
+      ...(input.attachment ? { attachment: input.attachment } : {}),
     },
     prefer: 'return=representation',
   })

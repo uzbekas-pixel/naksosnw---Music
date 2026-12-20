@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 
 /** Every rebindable action. The id is stable and also keys the i18n label in the cheatsheet. */
 export type ShortcutAction =
@@ -96,6 +97,7 @@ export const useShortcuts = create<ShortcutsState>()(
     }),
     {
       name: STORAGE_KEY,
+      storage: createScopedStorage(() => localStorage),
       // Only the bindings are durable; the transient rebinding flag stays in memory.
       partialize: (state) => ({ bindings: state.bindings }),
       // Merge over the defaults so an older save (or a newly added action) is always complete.
@@ -106,3 +108,9 @@ export const useShortcuts = create<ShortcutsState>()(
     },
   ),
 )
+
+// Keyboard bindings are per account: reset and load the new account's own bindings on a switch.
+onScopeChange(() => {
+  useShortcuts.setState({ bindings: { ...DEFAULT_BINDINGS }, rebinding: null })
+  void useShortcuts.persist.rehydrate()
+})

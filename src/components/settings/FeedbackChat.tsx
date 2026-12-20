@@ -24,6 +24,7 @@ import {
   toggleFeedbackReaction,
   type FeedbackAttachment,
   type FeedbackMessage,
+  type FeedbackMessageAttachment,
   type FeedbackThreadState,
 } from '@/services/feedback'
 import { useAuth } from '@/store/auth'
@@ -42,9 +43,208 @@ function readImageFile(file: File): Promise<string> {
   })
 }
 
+/** Largest image edge sent to the server; bigger photos are scaled down first. */
+const SEND_IMAGE_MAX_EDGE = 1280
+/** Keep the JSON payload comfortably below the server limit (about 1.6 MB of image data). */
+const SEND_DATA_URL_MAX_CHARS = Math.floor((1.6 * 1024 * 1024 * 4) / 3)
+
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      resolve(img)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('Could not decode image'))
+    }
+    img.src = url
+  })
+}
+
+/**
+ * Scale and recompress a picked image (a 1 MB screenshot becomes a small JPEG) so the send request
+ * stays well below the server body limit and uploads quickly. Falls back to the original data URL
+ * only when it is already small enough.
+ */
+async function prepareImageFile(file: File): Promise<FeedbackAttachment> {
+  try {
+    const img = await loadImageElement(file)
+    const naturalW = img.naturalWidth || img.width
+    const naturalH = img.naturalHeight || img.height
+    if (!naturalW || !naturalH) throw new Error('Empty image')
+    let width = naturalW
+    let height = naturalH
+    const fit = (maxEdge: number) => {
+      const scale = Math.min(1, maxEdge / Math.max(naturalW, naturalH))
+      width = Math.max(1, Math.round(naturalW * scale))
+      height = Math.max(1, Math.round(naturalH * scale))
+    }
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas is not available')
+    const render = (quality: number): string => {
+      canvas.width = width
+      canvas.height = height
+      // White background so a transparent PNG does not turn black in JPEG.
+      context.fillStyle = '#ffffff'
+      context.fillRect(0, 0, width, height)
+      context.drawImage(img, 0, 0, width, height)
+      return canvas.toDataURL('image/jpeg', quality)
+    }
+    fit(SEND_IMAGE_MAX_EDGE)
+    let dataUrl = render(0.82)
+    if (dataUrl.length > SEND_DATA_URL_MAX_CHARS) dataUrl = render(0.65)
+    if (dataUrl.length > SEND_DATA_URL_MAX_CHARS) {
+      fit(960)
+      dataUrl = render(0.7)
+    }
+    if (dataUrl.length > SEND_DATA_URL_MAX_CHARS) throw new Error('Image is too large')
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
+    const base = file.name.trim().replace(/\.[^.]+$/, '') || 'screenshot'
+    return {
+      dataUrl,
+      name: `${base.slice(0, 72)}.jpg`,
+      mime: 'image/jpeg',
+      size: Math.floor((base64.length * 3) / 4),
+    }
+  } catch (err) {
+    // Keep the original only when it already fits the compact send limit.
+    const dataUrl = await readImageFile(file)
+    if (dataUrl.length > SEND_DATA_URL_MAX_CHARS) throw err instanceof Error ? err : new Error('Image is too large')
+    return {
+      dataUrl,
+      name: file.name.trim().slice(0, 80) || 'screenshot',
+      mime: file.type,
+      size: file.size,
+    }
+  }
+}
+
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Positions of the page / scroll-container ancestors that can move when the chat layout changes. */
+interface PageScrollSnapshot {
+  windowY: number
+  ancestors: Array<{ el: HTMLElement; top: number }>
+}
+
+function capturePageScroll(node: HTMLElement | null): PageScrollSnapshot {
+  const ancestors: Array<{ el: HTMLElement; top: number }> = []
+  let parent = node?.parentElement ?? null
+  while (parent) {
+    if (parent.scrollHeight > parent.clientHeight + 1) {
+      const overflowY = getComputedStyle(parent).overflowY
+      if (overflowY === 'auto' || overflowY === 'scroll') ancestors.push({ el: parent, top: parent.scrollTop })
+    }
+    parent = parent.parentElement
+  }
+  return { windowY: window.scrollY, ancestors }
+}
+
+/** Restore the page / scroll-container position after the chat refreshes, so sending never moves it. */
+function restorePageScroll(snapshot: PageScrollSnapshot): void {
+  for (const { el, top } of snapshot.ancestors) {
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top
+  }
+  if (Math.abs(window.scrollY - snapshot.windowY) > 1) window.scrollTo({ top: snapshot.windowY, behavior: 'instant' })
+}
+
+/** True for an image URL that is safe to show inside a message bubble. */
+function renderableImageSrc(dataUrl: string | undefined): string {
+  if (typeof dataUrl !== 'string') return ''
+  const value = dataUrl.trim()
+  if (/^data:image\/(?:png|jpeg|webp);base64,/i.test(value)) return value
+  if (/^https:\/\//i.test(value)) return value
+  return ''
+}
+
+/** Full-screen viewer for a sent image. Closes on the close button, backdrop click and Escape. */
+function ImageLightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+  const t = useT()
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={name}
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={t('help.feedback.closeImage')}
+        title={t('help.feedback.closeImage')}
+        className="absolute right-4 top-4 grid h-10 w-10 place-items-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70 focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none"
+      >
+        <CloseIcon size={18} />
+      </button>
+      <img
+        src={src}
+        alt={name}
+        className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] rounded-xl object-contain shadow-float"
+      />
+    </div>,
+    document.body,
+  )
+}
+
+/** Sent image inside a chat bubble, with a quiet fallback when the image cannot load. */
+function MessageAttachment({ attachment }: { attachment: FeedbackMessageAttachment }) {
+  const t = useT()
+  const [failed, setFailed] = useState(false)
+  const [viewing, setViewing] = useState(false)
+  const src = renderableImageSrc(attachment.dataUrl)
+  const name = typeof attachment.name === 'string' && attachment.name.trim() ? attachment.name.trim() : t('help.feedback.attachedImage')
+
+  if (!src || failed) {
+    return (
+      <div className="m-2 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-black/15 px-2 py-1.5 text-[11px] opacity-80">
+        <ImageIcon size={14} className="shrink-0" />
+        <span className="truncate">{t('help.feedback.imageUnavailable')}</span>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setViewing(true)}
+        aria-label={t('help.feedback.viewImage')}
+        title={t('help.feedback.viewImage')}
+        className="group block w-full cursor-zoom-in overflow-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 focus-visible:outline-none"
+      >
+        <img
+          src={src}
+          alt={name}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="block h-auto max-h-48 w-full object-cover transition-opacity group-hover:opacity-95 sm:max-h-60"
+        />
+      </button>
+      {viewing && <ImageLightbox src={src} name={name} onClose={() => setViewing(false)} />}
+    </>
+  )
 }
 
 function formatStamp(iso: string, language: string): string {
@@ -232,13 +432,24 @@ function MessageBubble({
     </div>
   ) : (
     <div
-      className={`rounded-2xl px-3.5 py-2 text-sm shadow-[0_1px_0_rgba(0,0,0,0.12)] ${
+      className={`min-w-0 max-w-full rounded-2xl text-sm shadow-[0_1px_0_rgba(0,0,0,0.12)] ${
+        message.attachment ? 'w-full overflow-hidden' : 'px-3.5 py-2'
+      } ${
         isUser
           ? 'rounded-br-md bg-accent text-on-accent'
           : 'hairline rounded-bl-md bg-raised text-fg'
       }`}
     >
-      <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message.body}</p>
+      {message.attachment && <MessageAttachment attachment={message.attachment} />}
+      {message.body ? (
+        <p
+          className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+            message.attachment ? 'px-3 py-2' : ''
+          }`}
+        >
+          {message.body}
+        </p>
+      ) : null}
     </div>
   )
 
@@ -365,7 +576,9 @@ function MessageBubble({
           className={`flex flex-col items-end gap-1 ${
             editing
               ? 'w-full min-w-[13rem] max-w-[86%] sm:max-w-[78%]'
-              : 'min-w-[4.5rem] max-w-[86%] select-none sm:max-w-[78%] md:select-text'
+              : message.attachment
+                ? 'w-[min(17rem,80%)] max-w-[80%] select-none sm:w-[min(21rem,78%)] sm:max-w-[78%] md:select-text'
+                : 'min-w-[4.5rem] max-w-[86%] select-none sm:max-w-[78%] md:select-text'
           }`}
         >
           {bubble}
@@ -390,7 +603,9 @@ function MessageBubble({
         className={`flex flex-col items-start gap-1 ${
           editing
             ? 'w-full min-w-[13rem] max-w-[88%] sm:max-w-[80%]'
-            : 'min-w-[5rem] max-w-[88%] select-none sm:max-w-[80%] md:select-text'
+            : message.attachment
+              ? 'w-[min(20rem,88%)] max-w-[88%] select-none sm:w-[min(22rem,80%)] sm:max-w-[80%] md:select-text'
+              : 'min-w-[5rem] max-w-[88%] select-none sm:max-w-[80%] md:select-text'
         }`}
       >
         <div className="flex flex-wrap items-center gap-1.5 px-1">
@@ -442,9 +657,14 @@ function FeedbackChatSession() {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const [includeContext, setIncludeContext] = useState(true)
   const [attachment, setAttachment] = useState<FeedbackAttachment | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  /** Page position remembered when the image picker opens, restored when it closes. */
+  const pickScrollRef = useRef<PageScrollSnapshot | null>(null)
+  /** True while the chat should follow new messages (initial load, own send, near the bottom). */
+  const stickToBottom = useRef(true)
   const trimmed = text.trim()
 
   const applyState = useCallback((state: FeedbackThreadState) => {
@@ -479,11 +699,36 @@ function FeedbackChatSession() {
     }
   }, [applyState])
 
+  /** Grow the composer to fit typed lines; an empty box stays one line for the short placeholder. */
+  const resizeComposer = useCallback(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const lineHeight = 24 // matches leading-6
+    const verticalPadding = 20 // matches py-2.5 (top + bottom)
+    const base = verticalPadding + lineHeight
+    el.style.height = `${Math.max(el.scrollHeight, base)}px`
+  }, [])
+
+  useEffect(() => {
+    resizeComposer()
+  }, [text, language, resizeComposer])
+
+  useEffect(() => {
+    window.addEventListener('resize', resizeComposer)
+    return () => window.removeEventListener('resize', resizeComposer)
+  }, [resizeComposer])
+
   const lastId = messages.length > 0 ? messages[messages.length - 1].id : ''
   useEffect(() => {
     const el = scrollRef.current
-    if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    if (!el || !stickToBottom.current) return
+    // Scroll only the chat message container itself (never the page) on the next frame, after the
+    // new message has been laid out.
+    const frame = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [messages.length, lastId])
 
   const markSeen = useCallback(() => {
@@ -498,54 +743,119 @@ function FeedbackChatSession() {
     })
   }, [unreadCount])
 
+  /** Restore the page / scroll container position on the next frame, after React lays out a change. */
+  const restoreAfterLayout = useCallback((snapshot: PageScrollSnapshot) => {
+    window.requestAnimationFrame(() => restorePageScroll(snapshot))
+  }, [])
+
+  /** Open the native picker from a hidden input that never takes focus or affects layout. */
+  const openImagePicker = () => {
+    pickScrollRef.current = capturePageScroll(scrollRef.current)
+    // The picker can close without a `change` event (cancel): restore the scroll on window focus too.
+    const onFocusBack = () => {
+      window.setTimeout(() => {
+        const snapshot = pickScrollRef.current
+        pickScrollRef.current = null
+        if (snapshot) restorePageScroll(snapshot)
+      }, 0)
+    }
+    window.addEventListener('focus', onFocusBack, { once: true })
+    fileInputRef.current?.click()
+  }
+
   const onPickImage = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget
     const file = input.files?.[0]
     input.value = '' // allow picking the same file again after removing it
-    if (!file) return
+    // Restore where the page was before the picker opened; the preview must not scroll it.
+    const snapshot = pickScrollRef.current ?? capturePageScroll(scrollRef.current)
+    pickScrollRef.current = null
+    if (!file) {
+      restoreAfterLayout(snapshot)
+      return
+    }
     setError('')
     if (!(FEEDBACK_IMAGE_TYPES as readonly string[]).includes(file.type)) {
       setError(t('help.feedback.imageType'))
+      restoreAfterLayout(snapshot)
       return
     }
     if (file.size > FEEDBACK_IMAGE_MAX_BYTES) {
       setError(t('help.feedback.imageTooLarge'))
+      restoreAfterLayout(snapshot)
       return
     }
     try {
-      const dataUrl = await readImageFile(file)
-      if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(dataUrl)) {
+      const prepared = await prepareImageFile(file)
+      if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(prepared.dataUrl)) {
         setError(t('help.feedback.imageType'))
+        restoreAfterLayout(snapshot)
         return
       }
-      setAttachment({
-        dataUrl,
-        name: file.name.trim().slice(0, 80) || 'screenshot',
-        mime: file.type,
-        size: file.size,
-      })
-    } catch {
-      setError(t('help.feedback.imageType'))
+      setAttachment(prepared)
+      restoreAfterLayout(snapshot)
+    } catch (err) {
+      console.warn('[feedback] could not prepare image', err instanceof Error ? err.message : err)
+      setError(t('help.feedback.imageTooLarge'))
+      restoreAfterLayout(snapshot)
     }
+  }
+
+  const removeAttachment = () => {
+    const snapshot = capturePageScroll(scrollRef.current)
+    setAttachment(null)
+    setError('')
+    restoreAfterLayout(snapshot)
   }
 
   const submit = async () => {
     if (!trimmed || sending) return
     setSending(true)
     setError('')
-    const ok = await sendFeedback({
+    stickToBottom.current = true
+    // Remember where the page was before the composer content changes (attachment removed, new
+    // bubble added), so the refresh can never scroll the page down into lower sections.
+    const pageScroll = capturePageScroll(scrollRef.current)
+    const result = await sendFeedback({
       message: trimmed,
-      includeContext,
-      ...(attachment ? { attachment: { dataUrl: attachment.dataUrl, name: attachment.name } } : {}),
+      ...(attachment
+        ? {
+            attachment: {
+              dataUrl: attachment.dataUrl,
+              name: attachment.name,
+              mime: attachment.mime,
+              size: attachment.size,
+            },
+          }
+        : {}),
     })
-    if (!ok) {
+    if (!result.ok) {
       setSending(false)
-      setError(t('help.feedback.error'))
+      console.error('[feedback] message was not sent', result)
+      const tooLarge =
+        result.status === 413 ||
+        result.code === 'PAYLOAD_TOO_LARGE' ||
+        result.code === 'ATTACHMENT_INVALID' ||
+        /too large|invalid/i.test(result.error ?? '')
+      if (tooLarge) setError(t('help.feedback.imageSendTooLarge'))
+      else if (result.code === 'ATTACHMENT_COLUMN_MISSING') setError(t('help.feedback.attachmentSchemaHint'))
+      else setError(t('help.feedback.error'))
       return
+    }
+    if (result.warning === 'attachment_column_missing') {
+      console.warn('[feedback] message sent, but the image was not saved: attachment column is missing')
+      setError(t('help.feedback.attachmentSchemaHint'))
     }
     setText('')
     setAttachment(null)
     await refresh()
+    // Restore the page position after the layout update, then keep the chat pinned to its newest
+    // message inside its own scroll container.
+    window.requestAnimationFrame(() => {
+      restorePageScroll(pageScroll)
+      const el = scrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    })
     setSending(false)
   }
 
@@ -577,7 +887,11 @@ function FeedbackChatSession() {
       <div
         ref={scrollRef}
         aria-live="polite"
-        className="hairline max-h-[45dvh] min-h-32 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl bg-base/40 p-3 sm:max-h-80 sm:min-h-36"
+        onScroll={(event) => {
+          const el = event.currentTarget
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        }}
+        className="hairline h-72 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl bg-base/40 p-3 sm:h-80"
       >
         {loading ? (
           <p className="grid min-h-28 animate-pulse place-items-center text-xs text-dim">
@@ -598,74 +912,73 @@ function FeedbackChatSession() {
 
       <form onSubmit={onSubmit} className="space-y-2">
         {attachment && (
-          <div className="flex items-center gap-2 rounded-xl border border-line bg-base/50 p-1.5 pr-2">
+          <div className="flex items-center gap-2 rounded-xl border border-line bg-base/50 p-1.5 pr-1.5">
             <img
               src={attachment.dataUrl}
               alt={attachment.name}
-              className="h-10 w-10 shrink-0 rounded-lg border border-line object-cover"
+              className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
             />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[11px] font-medium text-fg">{attachment.name}</p>
-              <p className="text-[10px] text-dim">{formatAttachmentSize(attachment.size)}</p>
-            </div>
+            <p className="min-w-0 flex-1 truncate text-[11px] text-dim">
+              <span className="font-medium text-fg">{attachment.name}</span> · {formatAttachmentSize(attachment.size)}
+            </p>
             <button
               type="button"
-              onClick={() => {
-                setAttachment(null)
-                setError('')
-              }}
+              onClick={removeAttachment}
               aria-label={t('help.feedback.removeImage')}
               title={t('help.feedback.removeImage')}
-              className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-dim transition-colors hover:bg-raised hover:text-fg"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-dim transition-colors hover:bg-raised hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
             >
               <CloseIcon size={14} />
             </button>
           </div>
         )}
-        <textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              void submit()
-            }
-          }}
-          rows={2}
-          maxLength={MAX_MESSAGE}
-          placeholder={t('help.feedback.placeholder')}
-          aria-label={t('help.feedback.placeholder')}
-          className="max-h-32 w-full resize-none rounded-xl border border-line bg-base/50 px-3.5 py-2.5 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:max-h-36"
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-[11px] leading-snug text-dim">
-            <input
-              type="checkbox"
-              checked={includeContext}
-              onChange={(event) => setIncludeContext(event.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
-            />
-            <span>{t('help.feedback.attachContext')}</span>
-          </label>
-          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-dim transition-colors hover:border-line-strong hover:text-fg">
-            <ImageIcon size={13} />
-            {t('help.feedback.attachImage')}
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="sr-only"
-              onChange={(event) => void onPickImage(event)}
-            />
-          </label>
+        {/* Attachment button sits inside the message box, bottom-right, like Telegram. */}
+        <div className="relative">
+          <textarea
+            ref={composerRef}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void submit()
+              }
+            }}
+            rows={1}
+            maxLength={MAX_MESSAGE}
+            placeholder={t('help.feedback.placeholder')}
+            aria-label={t('help.feedback.placeholder')}
+            className="block max-h-32 min-h-11 w-full resize-none rounded-xl border border-line bg-base/50 py-2.5 pl-3.5 pr-12 text-sm leading-6 text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:max-h-36"
+          />
+          <button
+            type="button"
+            onClick={openImagePicker}
+            aria-label={t('help.feedback.attachImage')}
+            title={t('help.feedback.attachImage')}
+            className="absolute bottom-1.5 right-2 inline-grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-fg/60 transition-colors hover:bg-raised-2 hover:text-fg focus-visible:text-fg focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none active:bg-raised-2"
+          >
+            <ImageIcon size={19} />
+          </button>
         </div>
+        {/* Hidden file input: `hidden` removes it from layout and focus, so opening the picker
+            never scrolls the page to reveal it. */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          tabIndex={-1}
+          aria-hidden="true"
+          className="hidden"
+          onChange={(event) => void onPickImage(event)}
+        />
         {error && <p className="text-xs text-accent">{error}</p>}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
           <span className="hidden min-w-0 flex-1 truncate text-[11px] text-dim sm:inline">
             {t('help.feedback.newlineHint')}
           </span>
-          <div className="ml-auto flex shrink-0 items-center gap-2 sm:ml-0">
+          <div className="ml-auto flex shrink-0 items-center gap-2.5 sm:ml-0 sm:gap-2">
             <span
-              className={`tnum text-[10px] sm:text-[11px] ${
+              className={`tnum shrink-0 whitespace-nowrap text-[11px] ${
                 text.length > MAX_MESSAGE - 200 ? 'text-accent' : 'text-dim'
               }`}
             >
@@ -674,7 +987,7 @@ function FeedbackChatSession() {
             <button
               type="submit"
               disabled={!trimmed || sending}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
+              className="inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-40 sm:min-h-0 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
             >
               {sending && (
                 <span className="h-3 w-3 animate-spin rounded-full border-2 border-on-accent/40 border-t-on-accent motion-reduce:animate-none sm:h-3.5 sm:w-3.5" />

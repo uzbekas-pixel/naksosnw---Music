@@ -15,8 +15,15 @@
  * in-memory map — without limit.
  */
 
+import { onScopeChange, scopedKey } from '@/lib/accountScope'
+
 /** Namespace so the entries can never collide with the app's other session keys. */
 const PREFIX = 'monolith:swr:'
+
+/** Full storage key for one cache entry, namespaced by the active account scope. */
+function scopedStorageKey(key: string): string {
+  return scopedKey(PREFIX + key)
+}
 
 /**
  * Hard cap on the entries kept in `sessionStorage`. A long session can touch a distinct query per
@@ -76,14 +83,15 @@ function sweepStorage(limit = MAX_ENTRIES): void {
 
 /** Tier 1 first, then tier 2 (which is promoted into tier 1 on a hit). `null` on a miss. */
 function read(key: string): Entry | null {
-  const hit = memory.get(key)
+  const fullKey = scopedStorageKey(key)
+  const hit = memory.get(fullKey)
   if (hit) return hit
   try {
-    const raw = sessionStorage.getItem(PREFIX + key)
+    const raw = sessionStorage.getItem(fullKey)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Entry | null
     if (!parsed || typeof parsed.at !== 'number') return null
-    memory.set(key, parsed)
+    memory.set(fullKey, parsed)
     trim(memory, MAX_MEMORY_ENTRIES)
     return parsed
   } catch {
@@ -100,21 +108,28 @@ export function peek<T>(key: string, ttlMs: number): { value: T; stale: boolean 
 
 /** Store a value in both tiers; a storage failure still leaves the in-memory copy usable. */
 export function put<T>(key: string, value: T): void {
+  const fullKey = scopedStorageKey(key)
   const entry: Entry = { value, at: Date.now() }
-  memory.set(key, entry)
+  memory.set(fullKey, entry)
   trim(memory, MAX_MEMORY_ENTRIES)
   try {
-    sessionStorage.setItem(PREFIX + key, JSON.stringify(entry))
+    sessionStorage.setItem(fullKey, JSON.stringify(entry))
     sweepStorage()
   } catch {
     // Quota full: evict the oldest half of the persisted tier and retry once, so a full session store
     // still accepts fresh entries instead of silently failing every write.
     try {
       sweepStorage(Math.floor(MAX_ENTRIES / 2))
-      sessionStorage.setItem(PREFIX + key, JSON.stringify(entry))
+      sessionStorage.setItem(fullKey, JSON.stringify(entry))
       sweepStorage()
     } catch {
       /* private mode / still full: tier 1 still serves this session */
     }
   }
 }
+
+// A cache entry is namespaced by scope already; drop the in-memory copy on an account switch so the
+// previous account's cached queries are not even kept in memory.
+onScopeChange(() => {
+  memory.clear()
+})

@@ -38,10 +38,12 @@ const SUBTITLE_TAIL =
   /\s+[-–—]\s+(?:from\b|original\b|soundtrack\b|motion\s+picture\b|broadway\b|\bost\b|\btheme\b|\blive\b|\bremix\b|\bremaster(?:ed)?\b|\bacoustic\b|\bradio\s+edit\b|\bextended\b|\binstrumental\b|\bkaraoke\b|\bdemo\b|\bbonus\s+track\b|\b(?:single|album|deluxe|explicit|clean)\s+version\b|\bfeat\b|\bft\b)[\s\S]*$/i
 
 /** Wording that advertises a low-quality derivative edit the original should be preferred over. */
-const DERIVATIVE_EDIT = /\b(remix|cover|slowed|reverb|nightcore|sped[ -]?up|8d|bass[ -]?boosted|karaoke|instrumental|live)\b/i
+const DERIVATIVE_EDIT =
+  /\b(remix|cover|slowed|reverb|nightcore|sped[ -]?up|speed[ -]?up|8d|bass[ -]?boosted|karaoke|instrumental|live|mashup|medley|extended)\b/i
 
 /** The same words, global, for stripping them out of a title (see {@link normalizeBaseTitle}). */
-const DERIVATIVE_EDIT_GLOBAL = /\b(remix|cover|slowed|reverb|nightcore|sped[ -]?up|8d|bass[ -]?boosted|karaoke|instrumental|live)\b/gi
+const DERIVATIVE_EDIT_GLOBAL =
+  /\b(remix|cover|slowed|reverb|nightcore|sped[ -]?up|speed[ -]?up|8d|bass[ -]?boosted|karaoke|instrumental|live|mashup|medley|extended)\b/gi
 
 /** A "feat." / "ft." / "featuring" credit — bracketed or trailing. Identity noise, not a title. */
 const FEAT_CLAUSE = /[([]\s*(?:feat|ft|featuring)\b[^)\]]*[)\]]|\b(?:feat|ft|featuring)\b\.?\s+[^,|–—]*$/gi

@@ -6,6 +6,8 @@ import { useSettings } from '@/store/settings'
 import { useUi } from '@/store/ui'
 
 const TIMEOUT_MS = 12000
+/** Sending (especially an image: storage + Telegram upload) gets a longer client timeout. */
+const SEND_TIMEOUT_MS = 45000
 /** Same-origin endpoint; the Vite middleware / Vercel function talks to Supabase and Telegram. */
 const ENDPOINT = '/api/feedback'
 const DEVICE_KEY = 'naksosnw_feedback_device'
@@ -13,11 +15,19 @@ const LOCAL_KEY = 'naksosnw_feedback_local'
 
 export type FeedbackRole = 'user' | 'developer'
 
+export interface FeedbackMessageAttachment {
+  dataUrl: string
+  name?: string
+  mime?: string
+  size?: number
+}
+
 export interface FeedbackMessage {
   id: string
   thread_id?: string
   sender_role: FeedbackRole
   body: string
+  attachment?: FeedbackMessageAttachment | null
   created_at: string
   read_by_user: boolean
   telegram_message_id?: number | null
@@ -79,14 +89,12 @@ export interface FeedbackContext {
 
 export interface FeedbackInput {
   message: string
-  /** True when the user opted in to sharing the compact track/screen snapshot. */
-  includeContext?: boolean
-  /** Optional pre-captured context; otherwise captured at send time when opted in. */
+  /** Optional pre-captured context; otherwise captured automatically at send time. */
   context?: FeedbackContext
-  attachment?: { dataUrl: string; name: string } | null
+  attachment?: { dataUrl: string; name: string; mime?: string; size?: number } | null
 }
 
-/** Compact snapshot of the active track, screen state and viewport, captured only when opted in. */
+/** Compact snapshot of the active track, screen state and viewport, attached automatically. */
 export function captureFeedbackContext(): FeedbackContext {
   const player = usePlayer.getState()
   const progress = useProgress.getState()
@@ -203,14 +211,24 @@ async function authContext(): Promise<{ accessToken: string | null; userId: stri
   }
 }
 
-async function request(path: string, init: RequestInit): Promise<Response> {
+async function request(path: string, init: RequestInit, timeoutMs = TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(path, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** Result of one send attempt, with the server status and error for diagnostics. */
+export interface SendFeedbackResult {
+  ok: boolean
+  status?: number
+  error?: string
+  code?: string
+  /** Non-fatal server note (for example `attachment_column_missing`). */
+  warning?: string
 }
 
 /**
@@ -265,9 +283,9 @@ export async function fetchFeedbackThread(): Promise<FeedbackThreadState> {
  * (SardorAssistant), recording the Telegram message id. Resolves `true` on success. Without cloud
  * storage the message is still sent to Telegram and echoed locally.
  */
-export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
+export async function sendFeedback(input: FeedbackInput): Promise<SendFeedbackResult> {
   const text = input.message.trim()
-  if (!text) return false
+  if (!text) return { ok: false, error: 'Message is empty' }
   try {
     const userName = useAuth.getState().name?.trim() || 'Guest'
 
@@ -280,28 +298,45 @@ export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
     const daysUsed = Math.floor((Date.now() - new Date(firstVisit).getTime()) / (1000 * 60 * 60 * 24))
     const usage = daysUsed <= 0 ? 'Bugun qo‘shilgan' : `${daysUsed} kundan beri`
 
-    const context = input.includeContext ? (input.context ?? captureFeedbackContext()) : undefined
+    const context = input.context ?? captureFeedbackContext()
     const { accessToken, userId } = await authContext()
-    const res = await request(ENDPOINT, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({
-        message: text,
-        ...(accessToken ? { accessToken } : {}),
-        ...(userId ? {} : { deviceId: readDeviceId() }),
-        userName,
-        usage,
-        lang: useSettings.getState().language,
-        page: window.location.pathname,
-        ...(context ? { context } : {}),
-        ...(input.attachment ? { attachment: input.attachment } : {}),
-      }),
-    })
-    if (!res.ok) return false
+    const res = await request(
+      ENDPOINT,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          message: text,
+          ...(accessToken ? { accessToken } : {}),
+          ...(userId ? {} : { deviceId: readDeviceId() }),
+          userName,
+          usage,
+          lang: useSettings.getState().language,
+          page: window.location.pathname,
+          ...(context ? { context } : {}),
+          ...(input.attachment ? { attachment: input.attachment } : {}),
+        }),
+      },
+      SEND_TIMEOUT_MS,
+    )
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null
+      console.error('[feedback] send failed', {
+        status: res.status,
+        error: body?.error,
+        code: body?.code,
+        hasAttachment: Boolean(input.attachment),
+        attachmentChars: input.attachment?.dataUrl?.length,
+      })
+      return { ok: false, status: res.status, error: body?.error, code: body?.code }
+    }
     const data = (await res.json().catch(() => null)) as
-      | { ok?: boolean; persisted?: boolean; message?: FeedbackMessage | null }
+      | { ok?: boolean; persisted?: boolean; message?: FeedbackMessage | null; warning?: string }
       | null
-    if (!data?.ok) return false
+    if (!data?.ok) {
+      console.error('[feedback] send rejected by server', { status: res.status, response: data })
+      return { ok: false, status: res.status, error: 'Server did not accept the message' }
+    }
 
     if (data.message) {
       if (data.persisted) writeLocal(userId, [])
@@ -317,15 +352,27 @@ export async function sendFeedback(input: FeedbackInput): Promise<boolean> {
           id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           sender_role: 'user',
           body: text,
+          ...(input.attachment
+            ? {
+                attachment: {
+                  dataUrl: input.attachment.dataUrl,
+                  name: input.attachment.name,
+                  ...(input.attachment.mime ? { mime: input.attachment.mime } : {}),
+                  ...(input.attachment.size ? { size: input.attachment.size } : {}),
+                },
+              }
+            : {}),
           created_at: new Date().toISOString(),
           read_by_user: true,
           pending: true,
         },
       ])
     }
-    return true
-  } catch {
-    return false
+    return { ok: true, ...(data.warning ? { warning: data.warning } : {}) }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[feedback] send request failed', message, { hasAttachment: Boolean(input.attachment) })
+    return { ok: false, error: message }
   }
 }
 

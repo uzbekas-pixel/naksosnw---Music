@@ -90,7 +90,7 @@ export function parseTrackTitle(raw: string, channel?: string): { title: string;
 
 /** Derivative uploads (a remix, cover, slowed edit, karaoke…) sink below the original song. */
 const DERIVATIVE =
-  /\b(remix|cover|slowed|reverb|karaoke|instrumental|session|nightcore|sped[ -]?up|\b8d\b|mashup|medley|loop|hour|mixtape)\b/i
+  /\b(remix|cover|slowed|reverb|karaoke|instrumental|session|nightcore|sped[ -]?up|speed[ -]?up|\b8d\b|mashup|medley|loop|hour|mixtape)\b/i
 
 /** Clean studio audio uploads are preferred so timestamps match official lyrics. */
 const CLEAN_AUDIO_TITLE =
@@ -333,6 +333,14 @@ function isClipUpload(entry: YouTubeEntry): boolean {
   )
 }
 
+/** Whether an upload is a derivative edit (remix, cover, slowed/reverb, sped-up, karaoke, mashup…). */
+function isDerivativeEdit(entry: YouTubeEntry, query: string): boolean {
+  if (hasDerivativeEdit(query)) return false
+  const raw = entry.title ?? ''
+  const title = cleanTitle(raw)
+  return DERIVATIVE.test(raw) || DERIVATIVE.test(title)
+}
+
 /** Whether an upload is clean studio audio (official audio / Topic / unmarked album audio). */
 function isCleanStudioUpload(entry: YouTubeEntry): boolean {
   if (isClipUpload(entry)) return false
@@ -378,9 +386,14 @@ export function rankEntries(
   }
   return deduped
     .filter(({ entry }) => {
-      if (!isClipUpload(entry)) return true
+      // When a clean studio upload of the same song exists, drop the clip (video / lyric / live /
+      // extended intro) and the derivative edit (remix / cover / slowed / sped-up / karaoke…) unless
+      // the query itself asked for that kind of edit.
       const key = identityKey(entry, keepDerivative)
-      return !key || !cleanKeys.has(key)
+      if (!key || !cleanKeys.has(key)) return true
+      if (isClipUpload(entry)) return false
+      if (isDerivativeEdit(entry, query)) return false
+      return true
     })
     .slice(0, limit)
     .map(({ entry }) => entry)

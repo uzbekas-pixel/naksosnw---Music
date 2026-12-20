@@ -246,6 +246,9 @@ async function proxyAudio(
       signal: controller.signal,
     })
   } catch (error) {
+    // A failed or timed-out upstream request means the cached URL may be stale or IP-locked:
+    // drop it so the next attempt re-extracts a fresh one.
+    streamCache.delete(videoId)
     if (controller.signal.aborted) throw new Error(`Upstream timed out after ${UPSTREAM_TIMEOUT_MS}ms`)
     throw error
   } finally {

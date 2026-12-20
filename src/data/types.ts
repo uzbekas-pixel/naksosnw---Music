@@ -58,7 +58,15 @@ export type QueueContext =
   // (e.g. `top.global`) that lets the card recognise its *own* queue regardless of the localized
   // title or the language hint baked into `query`. Two mixes can share a query, so the id — not the
   // display string — is what the card compares.
-  | { type: 'search'; query: string; mixId?: string }
+  | {
+      type: 'search'
+      query: string
+      mixId?: string
+      /** Language the curated section is pinned to, kept when Smart Autoplay extends the queue. */
+      lang?: 'all' | 'uz' | 'ru' | 'en' | 'other'
+      /** Theme keywords of the curated section, kept when Smart Autoplay extends the queue. */
+      keywords?: string[]
+    }
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }
   | { type: 'smart'; id: string }

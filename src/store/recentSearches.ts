@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 
 /** How many recent queries are kept; older ones fall off as new searches arrive. */
 const MAX_RECENT = 10
@@ -39,8 +40,14 @@ export const useRecentSearches = create<RecentSearchesState>()(
     }),
     {
       name: 'monolith:recent-searches',
-      storage: createJSONStorage(() => localStorage),
+      storage: createScopedStorage(() => localStorage),
       version: 1,
     },
   ),
 )
+
+// Recent searches are per account: clear and load the new account's own list on a switch.
+onScopeChange(() => {
+  useRecentSearches.setState({ queries: [] })
+  void useRecentSearches.persist.rehydrate()
+})

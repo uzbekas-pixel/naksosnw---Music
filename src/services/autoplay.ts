@@ -1,10 +1,12 @@
 import type { Track } from '@/data/types'
+import { isCuratedTrack } from '@/services/curation'
 import { searchOnline } from '@/services/discovery'
 import { cleanTrackMetadata, normalizeArtist, trackIdentityKey, variantPenalty } from '@/services/trackMetadata'
 import {
   detectLanguage,
   matchesLanguage,
   trackKey,
+  trackMatchesKeywords,
   withLanguageHint,
   type LanguageFilter,
 } from '@/services/trackLanguage'
@@ -55,11 +57,41 @@ export function autoplayLanguage(track: Track): LanguageFilter {
   return lang === 'other' ? useSettings.getState().language : lang
 }
 
-/** The search terms for a top-up: the artist first, then "artist title" as a fallback for a thin result set. */
-function autoplayQueries(track: Track): string[] {
+/** Extra context for a continuation requested by a curated section. */
+export interface AutoplayOptions {
+  /** Language the section is pinned to. */
+  lang?: LanguageFilter
+  /** Theme keywords of the section; matching rows rank higher. */
+  keywords?: readonly string[]
+  /** The section's own search query, preferred over the seed artist query. */
+  sectionQuery?: string
+}
+
+/** Same pool size the home discovery waves use, so the cached section pool is reused. */
+const SECTION_POOL_LIMIT = 45
+
+/** Artist names that carry no real identity and cannot seed a related continuation. */
+const GENERIC_ARTIST = /^(?:youtube|unknown artist|unknown|various artists)$/i
+
+/** Words too generic to count as song identity when checking the seed match. */
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'official', 'audio', 'video', 'music', 'song', 'songs',
+  'lyrics', 'lyric', 'remix', 'cover', 'live', 'feat', 'ft', 'topic', 'version', 'full', 'hd', 'mv',
+  'russian', 'uzbek', 'english', 'pop', 'hits', 'hit', 'top', 'world', 'best', 'new', 'mix', 'playlist',
+])
+
+function seedTokens(track: Track): string[] {
+  const text = `${track.title} ${track.artist}`.toLowerCase()
+  const tokens = text.match(/[\p{L}\p{N}]{3,}/gu) ?? []
+  return tokens.filter((token) => !STOP_WORDS.has(token))
+}
+
+/** The search terms for a top-up: the section query first when there is one, else the seed artist. */
+function autoplayQueries(track: Track, options: AutoplayOptions = {}): string[] {
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
   const name = artist || track.artist
   const queries: string[] = []
+  if (options.sectionQuery) queries.push(options.sectionQuery)
   if (name) queries.push(name)
   const seed = [name, title].filter(Boolean).join(' ').trim()
   if (seed && seed !== name) queries.push(seed)
@@ -80,7 +112,11 @@ function isOutlierDuration(track: Track): boolean {
  * re-upload. The score is only ever compared; equal scores keep the search's own order (the sort is
  * stable), so the provider's popularity ranking still breaks ties.
  */
-function candidateScore(track: Track, seedArtists: readonly string[]): number {
+function candidateScore(
+  track: Track,
+  seedArtists: readonly string[],
+  keywords: readonly string[] = [],
+): number {
   const artist = normalizeArtist(track.artist)
   const related =
     artist.length > 0 && seedArtists.some((seed) => seed && (artist === seed || artist.includes(seed) || seed.includes(artist)))
@@ -88,6 +124,7 @@ function candidateScore(track: Track, seedArtists: readonly string[]): number {
   const duration = track.duration
   if (typeof duration === 'number') score += duration >= MIN_SONG_SECONDS && duration <= MAX_SONG_SECONDS ? 10 : -60
   if (NOVELTY.test(track.title)) score -= 30
+  if (keywords.length > 0 && trackMatchesKeywords(track, keywords)) score += 20
   return score
 }
 
@@ -105,9 +142,21 @@ function candidateScore(track: Track, seedArtists: readonly string[]): number {
  * batch would otherwise fall short of the minimum. Returns up to 12 tracks; a second query tops the
  * list up to 8. The search itself is SWR-cached, so re-running it for the same artist costs nothing.
  */
-export async function fetchAutoplayTracks(last: Track, avoid: readonly Track[] = []): Promise<Track[]> {
-  const filter = autoplayLanguage(last)
-  const seedArtists = [normalizeArtist(last.artist)].filter(Boolean)
+export async function fetchAutoplayTracks(
+  last: Track,
+  avoid: readonly Track[] = [],
+  options: AutoplayOptions = {},
+): Promise<Track[]> {
+  const sectionMode = Boolean(options.sectionQuery)
+  const filter: LanguageFilter =
+    options.lang && options.lang !== 'all' ? options.lang : autoplayLanguage(last)
+  const seedArtists = [normalizeArtist(last.artist)].filter(
+    (artist) => artist.length > 0 && !GENERIC_ARTIST.test(artist),
+  )
+  const tokens = seedTokens(last)
+  // Without a section query there must be a real seed (artist or song words); otherwise no lookup
+  // can produce a related track and returning random results is worse than stopping.
+  if (!sectionMode && seedArtists.length === 0 && tokens.length === 0) return []
   const excludeIds = new Set(avoid.map((t) => t.id))
   excludeIds.add(last.id)
   const excludeKeys = new Set(avoid.map(trackKey))
@@ -134,18 +183,32 @@ export async function fetchAutoplayTracks(last: Track, avoid: readonly Track[] =
     out.push(track)
   }
 
-  for (const query of autoplayQueries(last)) {
+  for (const query of autoplayQueries(last, options)) {
     if (out.length >= AUTOPLAY_MIN) break
-    const raw = await searchOnline(withLanguageHint(query, filter), AUTOPLAY_POOL)
+    const poolLimit = sectionMode ? SECTION_POOL_LIMIT : AUTOPLAY_POOL
+    const raw = await searchOnline(withLanguageHint(query, filter), poolLimit)
     const ranked = raw
-      .filter(
-        (track) =>
-          !excludeIds.has(track.id) &&
-          matchesLanguage(track, filter) &&
-          // A translation / locale re-upload is the same song in another language — never queue it.
-          variantPenalty(track.title) < 80,
-      )
-      .sort((a, b) => candidateScore(b, seedArtists) - candidateScore(a, seedArtists))
+      .filter((track) => {
+        if (excludeIds.has(track.id)) return false
+        if (!matchesLanguage(track, filter)) return false
+        // A translation / locale re-upload is the same song in another language — never queue it.
+        if (variantPenalty(track.title) >= 80) return false
+        if (!isCuratedTrack(track, { lang: filter, query: options.sectionQuery ?? '' })) return false
+        const fromSectionPool = sectionMode && query === options.sectionQuery
+        if (!fromSectionPool) {
+          // Seed mode: only a track by/featuring the seed artist or sharing its song words is
+          // related. Anything else the search returned is unrelated noise and is dropped.
+          const artist = normalizeArtist(track.artist)
+          const relatedArtist =
+            artist.length > 0 &&
+            seedArtists.some((seed) => artist === seed || artist.includes(seed) || seed.includes(artist))
+          const candidateTokens = new Set(seedTokens(track))
+          const sharesWords = tokens.some((token) => candidateTokens.has(token))
+          if (!relatedArtist && !sharesWords) return false
+        }
+        return true
+      })
+      .sort((a, b) => candidateScore(b, seedArtists, options.keywords) - candidateScore(a, seedArtists, options.keywords))
     for (const track of ranked) {
       if (out.length >= AUTOPLAY_MAX) break
       if (isOutlierDuration(track) || NOVELTY.test(track.title)) continue

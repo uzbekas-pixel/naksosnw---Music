@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { defaultCover } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
@@ -52,6 +53,8 @@ function youtubeId(id: string): string | null {
  * Applied on every read and add, so a previously saved remote thumbnail is repaired on next launch.
  */
 function withCover(track: Track): Track {
+  // Keep a custom uploaded cover (inline data URL); only replace external / missing artwork.
+  if (typeof track.artwork === 'string' && track.artwork.startsWith('data:image/')) return track
   return { ...track, artwork: defaultCover(track.id) }
 }
 
@@ -70,10 +73,10 @@ function sanitize(tracks: Track[]): Track[] {
   return out.map(withCover)
 }
 
-/** Read the persisted list; corrupt JSON or a disabled store degrades to an empty library. */
+/** Read the persisted list for the active account; bad JSON or blocked storage gives an empty list. */
 function read(): Track[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = readScopedRaw(STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
@@ -83,13 +86,9 @@ function read(): Track[] {
   }
 }
 
-/** Persist the list; a quota failure must never break playback or the rest of the UI. */
+/** Persist the list under the active account; a quota failure never breaks playback or the UI. */
 function write(tracks: Track[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tracks))
-  } catch {
-    /* out of quota / private mode: keep the in-memory list, just don't persist */
-  }
+  writeScopedRaw(STORAGE_KEY, JSON.stringify(tracks))
 }
 
 function publish(tracks: Track[]): void {
@@ -113,6 +112,11 @@ interface OnlineTracksState {
   init: () => Promise<void>
   /** Merge tracks, skipping ids already present. Returns how many were actually new. */
   add: (tracks: Track[]) => number
+  /**
+   * Union cloud rows into the saved list without losing local data. A track already saved here
+   * keeps its fields, but adopts a custom cover from the cloud row when it has none.
+   */
+  mergeFromCloud: (tracks: Track[]) => void
   remove: (id: string) => void
   /** Edit the title / artist / artwork of a discovered track, persisted to localStorage. */
   updateMetadata: (id: string, patch: OnlineMetadataPatch) => Promise<void>
@@ -154,6 +158,35 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
     write(capped)
     publish(capped)
     return fresh.length
+  },
+
+  mergeFromCloud: (incoming) => {
+    const current = get().tracks
+    const known = new Set(current.map((t) => t.id))
+    const fresh: Track[] = []
+    let changed = false
+    const next = current.map((track) => {
+      const cloud = incoming.find((t) => t.id === track.id)
+      if (!cloud) return track
+      const cloudCustom = typeof cloud.artwork === 'string' && cloud.artwork.startsWith('data:image/')
+      const localCustom = typeof track.artwork === 'string' && track.artwork.startsWith('data:image/')
+      if (cloudCustom && !localCustom) {
+        changed = true
+        return { ...track, artwork: cloud.artwork }
+      }
+      return track
+    })
+    for (const raw of incoming) {
+      if (known.has(raw.id)) continue
+      known.add(raw.id)
+      fresh.push(withCover(raw))
+    }
+    if (!changed && fresh.length === 0) return
+    const merged = [...next, ...fresh]
+    const capped = merged.length > CACHE_LIMIT ? merged.slice(merged.length - CACHE_LIMIT) : merged
+    set({ tracks: capped })
+    write(capped)
+    publish(capped)
   },
 
   remove: (id) => {
@@ -206,3 +239,10 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
     if (updated) syncPlayingTrack(updated)
   },
 }))
+
+// Account switch: drop the in-memory list immediately and load only the new account's saved tracks.
+onScopeChange(() => {
+  const stored = read()
+  useOnlineTracks.setState({ tracks: stored })
+  publish(stored)
+})

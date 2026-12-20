@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import type { Track } from '@/data/types'
 
 interface HistoryState {
@@ -35,8 +36,14 @@ export const useHistory = create<HistoryState>()(
     }),
     {
       name: 'monolith:history',
-      storage: createJSONStorage(() => sessionStorage),
+      storage: createScopedStorage(() => sessionStorage),
       version: 1,
     },
   ),
 )
+
+// Session history belongs to one account: drop it and load the new account's list on a switch.
+onScopeChange(() => {
+  useHistory.setState({ entries: [] })
+  void useHistory.persist.rehydrate()
+})

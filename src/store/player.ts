@@ -1,11 +1,14 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import { engine } from '@/audio/engine'
 import { youtubeAudio } from '@/audio/youtube'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
-import { isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
-import { fetchAutoplayTracks, MAX_ARTIST_RUN } from '@/services/autoplay'
+import { API_BASE, isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
+import { fetchAutoplayTracks, MAX_ARTIST_RUN, type AutoplayOptions } from '@/services/autoplay'
+import { isCuratedTrack } from '@/services/curation'
 import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
+import { detectLanguage, matchesLanguage, trackMatchesKeywords } from '@/services/trackLanguage'
 import type { TKey } from '@/lib/i18n'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
@@ -101,6 +104,18 @@ let iframeTried = false
 
 /** Guards against two Smart Autoplay lookups running at once (e.g. a `next` racing an auto-advance). */
 let autoplayFetching = false
+
+/** Recovery budget for one track's failed stream, so retries always end in a clear result. */
+const MAX_RECOVERY_ATTEMPTS = 4
+const MAX_BACKEND_RETRIES = 2
+let recoveryAttempts = 0
+let backendRetries = 0
+let sourceReplays = 0
+let previewResolves = 0
+let handlingError = false
+
+/** True for the same-origin `/api/music/stream` proxy URL (with or without query tweaks). */
+const isBackendStreamUrl = (url: string): boolean => url.startsWith(`${API_BASE}/stream`)
 
 /**
  * Recommendations fetched *ahead* of the queue running out (while the final tracks play), keyed by
@@ -204,6 +219,11 @@ export const usePlayer = create<PlayerState>()(
         activeStream = null
         recovering = false
         iframeTried = false
+        recoveryAttempts = 0
+        backendRetries = 0
+        sourceReplays = 0
+        previewResolves = 0
+        handlingError = false
         // Leaving a fallback track: tear the hidden iframe down before the next source starts.
         if (iframeActive()) youtubeAudio.stop()
 
@@ -295,6 +315,105 @@ export const usePlayer = create<PlayerState>()(
         return true
       }
 
+      /** Point the engine at a resolved URL and resume near `resumeAt`; clears the previous error. */
+      const playResolved = (track: Track, url: string, cors: boolean, resumeAt = 0) => {
+        activeStream = { id: track.id, url, cors }
+        engine.hold()
+        engine.load(url, cors, resumeAt)
+        set({ status: 'playing', loading: true, error: null, fatal: false })
+        void tryPlay()
+      }
+
+      /**
+       * Try to recover from a failed source before counting the track as dead: retry the backend
+       * proxy fresh, re-resolve a preview's full-length source, rotate to another direct YouTube
+       * stream, then fall back to the embedded player, replay the source once, or drop a preview
+       * back to its instant clip. Returns true when a new attempt was started.
+       */
+      const recoverFromError = async (): Promise<boolean> => {
+        const current = get().current
+        if (!current) return false
+        if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) return false
+        const resumeAt =
+          Number.isFinite(engine.currentTime) && engine.currentTime > 0
+            ? engine.currentTime
+            : Math.max(0, useProgress.getState().currentTime || 0)
+        const videoId = youtubeIdOf(current.id) ?? (previewStream?.id === current.id ? previewStream.videoId : null)
+        const active = activeStream?.id === current.id ? activeStream : null
+        const activeUrl = active?.url ?? current.src
+
+        // 1. Retry the same-origin proxy: it re-resolves the upstream URL server-side, so a stale
+        //    or briefly failing googlevideo URL is fixed without dropping the track.
+        if (current.online && videoId && isBackendStreamUrl(activeUrl) && backendRetries < MAX_BACKEND_RETRIES) {
+          backendRetries++
+          recoveryAttempts++
+          const sep = activeUrl.includes('?') ? '&' : '?'
+          playResolved(current, `${activeUrl}${sep}retry=${Date.now()}`, true, resumeAt)
+          return true
+        }
+
+        // 2. A preview row upgraded to a full-length source: resolve that source again, bypassing
+        //    the cache, in case the provider offered a dead or expired URL.
+        if (current.online && isPreviewTrack(current) && !current.isShortPreview && previewResolves < 1) {
+          previewResolves++
+          recoveryAttempts++
+          const full = await resolveFullLength(current, undefined, true)
+          if (get().current?.id !== current.id) return true
+          if (full) {
+            if (full.videoId) {
+              previewStream = { id: current.id, videoId: full.videoId }
+              streamTried = { id: current.id, urls: new Set([full.url]) }
+            }
+            playResolved(current, full.url, true, resumeAt)
+            return true
+          }
+        }
+
+        // 3. A YouTube track: rotate to another direct stream, then fall back to the embedded player.
+        if (videoId && !iframeTried) {
+          const tried = new Set(streamTried?.id === current.id ? streamTried.urls : [])
+          if (backendRetries >= MAX_BACKEND_RETRIES) tried.add(`${API_BASE}/stream?id=${videoId}`)
+          const next = await resolveStreamSrc(videoId, tried)
+          if (get().current?.id !== current.id) return true
+          if (next) {
+            tried.add(next)
+            streamTried = { id: current.id, urls: tried }
+            recoveryAttempts++
+            playResolved(current, next, true, resumeAt)
+            return true
+          }
+          recoveryAttempts++
+          await playViaYouTube(videoId, true, resumeAt)
+          return true
+        }
+
+        // 4. Any other online source (Audius, direct link, 30s clip): replay it once at the same
+        //    position to ride out a short network or CDN blip.
+        if (current.online && !videoId && sourceReplays < 1) {
+          sourceReplays++
+          recoveryAttempts++
+          playResolved(current, activeUrl, active?.cors ?? true, resumeAt)
+          return true
+        }
+
+        // 5. A preview row whose full-length source failed everywhere: fall back to its instant clip.
+        if (
+          current.online &&
+          isPreviewTrack(current) &&
+          !current.isShortPreview &&
+          current.src &&
+          activeUrl !== current.src &&
+          sourceReplays < 2
+        ) {
+          sourceReplays++
+          recoveryAttempts++
+          playResolved(current, current.src, true, resumeAt)
+          return true
+        }
+
+        return false
+      }
+
       const startAt = (pos: number, autoplay = true) => {
         const { queue, order } = get()
         const track = queue[order[pos]]
@@ -317,9 +436,31 @@ export const usePlayer = create<PlayerState>()(
       // from a subset (liked / album / playlist / smart / search); the full library has nothing left.
       const autoplayCandidates = (): Track[] => {
         const { queue, context } = get()
-        if (!context || context.type === 'library') return []
+        if (!context || context.type === 'library' || context.type === 'autoplay') return []
         const inQueue = new Set(queue.map((t) => t.id))
-        return useLibrary.getState().tracks.filter((t) => !inQueue.has(t.id))
+        const rest = useLibrary.getState().tracks.filter((t) => !inQueue.has(t.id) && !t.isShortPreview)
+        if (rest.length === 0) return []
+        if (context.type === 'search') {
+          // A discovery / curated section only expands with library tracks that fit the same
+          // section: same language and theme, clean single only. Never unrelated random tracks.
+          const last = get().current
+          const lang =
+            context.lang && context.lang !== 'all' ? context.lang : last ? detectLanguage(last) : 'all'
+          const keywords = context.keywords ?? []
+          return rest.filter((track) => {
+            if (lang !== 'all' && !matchesLanguage(track, lang)) return false
+            if (keywords.length > 0 && !trackMatchesKeywords(track, keywords)) return false
+            return isCuratedTrack(track, { lang, query: context.query })
+          })
+        }
+        return rest
+      }
+
+      /** Autoplay context kept from a curated section so its continuation stays in the section. */
+      const autoplayOptions = (): AutoplayOptions => {
+        const context = get().context
+        if (!context || context.type !== 'search') return {}
+        return { lang: context.lang, keywords: context.keywords, sectionQuery: context.query }
       }
 
       /**
@@ -405,7 +546,7 @@ export const usePlayer = create<PlayerState>()(
         if (!get().smartAutoplay || get().repeat !== 'off') return
         if (queuedTopUp?.seedId === track.id) return
         const avoid = [...get().queue, ...useHistory.getState().entries]
-        void fetchAutoplayTracks(track, avoid)
+        void fetchAutoplayTracks(track, avoid, autoplayOptions())
           .then((tracks) => {
             const order = get().order
             const lastId = order.length > 0 ? get().queue[order[order.length - 1]]?.id : undefined
@@ -449,7 +590,7 @@ export const usePlayer = create<PlayerState>()(
         set({ autoplayLoading: true })
         try {
           const avoid = [...get().queue, ...useHistory.getState().entries]
-          const tracks = await fetchAutoplayTracks(last, avoid)
+          const tracks = await fetchAutoplayTracks(last, avoid, autoplayOptions())
           return appendToQueue(tracks, last.id, endedPos)
         } finally {
           autoplayFetching = false
@@ -655,10 +796,20 @@ export const usePlayer = create<PlayerState>()(
         },
 
         handleError: (reason) => {
-          // First, try another stream URL for a YouTube track (the resolved one may have expired or
-          // 403'd); only when no candidate is left is the track counted as failed and skipped.
+          // Ignore duplicate error events while one recovery is already running.
+          if (handlingError) return
+          handlingError = true
           void (async () => {
-            if (await retryStream()) return
+            let recovered = false
+            try {
+              recovered = await recoverFromError()
+            } catch {
+              recovered = false
+            } finally {
+              handlingError = false
+            }
+            // Only a track whose retries and fallbacks all failed reaches this point.
+            if (recovered) return
             errorStreak++
             // A short run of failures means the queue itself is unplayable (offline, a provider that
             // went away, expired stream URLs). Give up rather than skipping through the whole library.
@@ -675,6 +826,7 @@ export const usePlayer = create<PlayerState>()(
     },
     {
       name: 'monolith:player',
+      storage: createScopedStorage(() => localStorage),
       version: 1,
       partialize: (s) => ({
         shuffle: s.shuffle,
@@ -686,6 +838,49 @@ export const usePlayer = create<PlayerState>()(
     },
   ),
 )
+
+// Account switch: stop playback, drop the queue and load the new account's own preferences, so no
+// track from the previous account stays queued or exposed.
+onScopeChange(() => {
+  loadSeq++
+  errorStreak = 0
+  queuedTopUp = null
+  streamTried = null
+  previewStream = null
+  activeStream = null
+  recovering = false
+  iframeTried = false
+  try {
+    youtubeAudio.stop()
+  } catch {
+    // The hidden player may not be created yet.
+  }
+  try {
+    engine.pause()
+    engine.seek(0)
+  } catch {
+    // The audio element may have no source loaded.
+  }
+  useProgress.getState().reset(0)
+  usePlayer.setState({
+    queue: [],
+    order: [],
+    pos: -1,
+    current: null,
+    context: null,
+    status: 'idle',
+    loading: false,
+    error: null,
+    fatal: false,
+    autoplayLoading: false,
+    shuffle: false,
+    repeat: 'off',
+    volume: 0.8,
+    muted: false,
+    smartAutoplay: true,
+  })
+  void usePlayer.persist.rehydrate()
+})
 
 /**
  * A HTMLMediaElement `MediaError` code -> the i18n key for the toast detail line. 1 = aborted,

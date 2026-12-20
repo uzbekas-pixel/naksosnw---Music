@@ -5,7 +5,6 @@ import '@/styles/index.css'
 import { initAudio } from '@/audio/init'
 import { startCloudSync } from '@/services/cloudSync'
 import { startGlobalOverrides } from '@/services/globalOverrides'
-import { startLocalMigration } from '@/services/migrateLocalData'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import '@/store/settings' // hydrate + apply the saved theme/accent before first paint
@@ -16,12 +15,11 @@ import App from './App'
 initAudio()
 void useLibrary.getState().load()
 
-// Restore the cloud session (if any) and begin syncing the library to it. The migration runs after
-// sync so a first sign-in attaches any pre-account local library to the new user.
+// Restore the cloud session (if any) and begin syncing the library to it. Guest data stays in its
+// own storage scope and is never merged into a signed-in account.
 useAuth.getState().init()
 startCloudSync()
 startGlobalOverrides()
-startLocalMigration()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

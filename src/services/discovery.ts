@@ -89,6 +89,13 @@ const SEARCH_TTL_MS = 12 * 60 * 1000
  * have already produced — past this deadline the search continues on whatever it has.
  */
 const CATALOG_TIMEOUT_MS = 3000
+/**
+ * How long the local extractor gets on its own before the public YouTube providers are started in
+ * parallel. A fast backend still wins outright; a slow one can no longer stall the answer.
+ */
+const BACKEND_HEAD_START_MS = 1200
+/** Extra budget for the "canonical song" promotion lookup, counted from the start of the search. */
+const PROMOTE_TIMEOUT_MS = 5000
 
 /** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
 const YT_TRACK_ID = /^yt-([\w-]{11})$/
@@ -130,9 +137,13 @@ function backendStreamUrl(videoId: string): string {
 }
 
 let backendUp: boolean | null = null
+let backendCheckedAt = 0
+/** A failed probe is retried after this cooldown, so a transient startup failure never sticks. */
+const BACKEND_RECHECK_MS = 60_000
 
 /**
- * Whether the `/api/music` backend answers. Probed once and cached. Two deployments satisfy it:
+ * Whether the `/api/music` backend answers. A success is cached for the session; a failed probe is
+ * retried after a short cooldown. Two deployments satisfy it:
  * the Vite middleware on `npm run dev` / `npm run preview` (`server/musicApi.ts`), and the Vercel
  * Serverless Functions under `api/music/` in production. When it does answer, every YouTube search,
  * stream and link import is routed through it — same-origin, CORS-free, backed by public
@@ -140,7 +151,10 @@ let backendUp: boolean | null = null
  * chain below takes over.
  */
 export async function backendAvailable(): Promise<boolean> {
-  if (backendUp !== null) return backendUp
+  const now = Date.now()
+  if (backendUp === true) return true
+  if (backendUp === false && now - backendCheckedAt < BACKEND_RECHECK_MS) return false
+  backendCheckedAt = now
   const data = await getJson<{ ok?: boolean }>(`${API_BASE}/health`, 4000)
   backendUp = data?.ok === true
   return backendUp
@@ -230,11 +244,17 @@ const FULL_LENGTH_CACHE_TTL_MS = 8 * 60 * 1000
 const FULL_LENGTH_MISS_TTL_MS = 2 * 60 * 1000
 const fullLengthCache = new Map<string, { value: FullLengthStream | null; at: number }>()
 
-export async function resolveFullLength(track: Track, signal?: AbortSignal): Promise<FullLengthStream | null> {
+export async function resolveFullLength(
+  track: Track,
+  signal?: AbortSignal,
+  force = false,
+): Promise<FullLengthStream | null> {
   const cached = fullLengthCache.get(track.id)
-  if (cached) {
+  if (cached && !force) {
     const maxAge = cached.value ? FULL_LENGTH_CACHE_TTL_MS : FULL_LENGTH_MISS_TTL_MS
     if (Date.now() - cached.at <= maxAge) return cached.value
+    fullLengthCache.delete(track.id)
+  } else if (force) {
     fullLengthCache.delete(track.id)
   }
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
@@ -356,13 +376,34 @@ async function firstSuccess<T>(
  */
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms)
+    const timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
     const settle = (value: T) => {
       clearTimeout(timer)
       resolve(value)
     }
     promise.then(settle, () => settle(fallback))
   })
+}
+
+/**
+ * Resolve with the first promise that yields a non-empty list. An empty answer rejects its attempt,
+ * so a fast "nothing found" never shadows a slower provider that does have results. Returns [] when
+ * every provider is empty or fails.
+ */
+async function firstNonEmpty<T>(promises: Array<Promise<T[]>>): Promise<T[]> {
+  if (promises.length === 0) return []
+  try {
+    return await Promise.any(
+      promises.map((promise) =>
+        promise.then((tracks) => {
+          if (tracks.length === 0) throw new Error('empty')
+          return tracks
+        }),
+      ),
+    )
+  } catch {
+    return []
+  }
 }
 
 /* ------------------------------------ Deezer (chart + previews) --------------------------------- */
@@ -491,19 +532,46 @@ export async function searchTracks(query: string, limit = PAGE_LIMIT, signal?: A
  * row is marked `isShortPreview` so the player streams its `previewUrl` directly and moves straight on
  * to the next hit. Results are de-duplicated by song, Deezer first.
  */
+/** Preview pools change slowly; a short cache keeps repeated "30s Hits" opens instant. */
+const PREVIEW_TTL_MS = 8 * 60 * 1000
+
+function previewCacheKey(query: string, limit: number): string {
+  return `preview:${limit}:${query.trim().toLowerCase()}`
+}
+
 export async function searchPreviews(query: string, limit = PAGE_LIMIT, signal?: AbortSignal): Promise<Track[]> {
-  const [deezer, itunes] = await Promise.all([
-    searchTracks(query, limit, signal),
-    itunesSearch(query, limit, signal),
-  ])
-  const out: Track[] = []
-  for (const track of [...deezer, ...itunes]) {
-    const marked: Track = { ...track, isShortPreview: true }
-    if (out.some((kept) => isSameTrack(kept, marked))) continue
-    out.push(marked)
-    if (out.length >= limit) break
+  const key = previewCacheKey(query, limit)
+  const hit = peek<Track[]>(key, PREVIEW_TTL_MS)
+  if (hit && !hit.stale) return hit.value
+
+  const load = async (requestSignal?: AbortSignal): Promise<Track[]> => {
+    const [deezer, itunes] = await Promise.all([
+      searchTracks(query, limit, requestSignal),
+      itunesSearch(query, limit, requestSignal),
+    ])
+    const out: Track[] = []
+    for (const track of [...deezer, ...itunes]) {
+      const marked: Track = { ...track, isShortPreview: true }
+      if (out.some((kept) => isSameTrack(kept, marked))) continue
+      out.push(marked)
+      if (out.length >= limit) break
+    }
+    return out
   }
-  return out
+
+  // Stale-while-revalidate for non-cancellable callers: paint the cached pool at once and refresh.
+  if (hit && !signal) {
+    void load()
+      .then((tracks) => {
+        if (tracks.length > 0) put(key, tracks)
+      })
+      .catch(() => undefined)
+    return hit.value
+  }
+
+  const tracks = await load(signal)
+  if (tracks.length > 0) put(key, tracks)
+  return tracks
 }
 
 /* ------------------------------------ Audius (full-length search) ------------------------------- */
@@ -993,13 +1061,10 @@ async function youtubeSearch(
   signal?: AbortSignal,
   targetDuration = 0,
 ): Promise<Track[]> {
-  const entries = await invidiousSearch(query, limit, signal)
-  const ranked = rankEntries(
-    entries.length > 0 ? entries : await pipedSearch(query, limit, signal),
-    query,
-    limit,
-    targetDuration,
-  )
+  // Invidious and Piped run side by side: whichever family answers with usable rows first wins, so
+  // a slow Invidious race never adds its whole timeout before Piped is even asked.
+  const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+  const ranked = rankEntries(entries, query, limit, targetDuration)
   return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
 
@@ -1061,36 +1126,66 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
  * search bar, a revisited artist page, a re-clicked discovery wave — resolves at 0 ms; a stale entry
  * still resolves immediately to the caller while this function refreshes it for next time.
  */
+/** Options for {@link searchOnline}. */
+export interface SearchOptions {
+  /**
+   * Skip the Deezer / iTunes "canonical song" oracle wait (and its extra promotion lookup). Used by
+   * discovery mixes so a tap starts playback from the provider pool without waiting on catalogues.
+   */
+  skipOracles?: boolean
+}
+
 export async function searchOnline(
   query: string,
   limit = PAGE_LIMIT,
   signal?: AbortSignal,
   targetDuration = 0,
+  options: SearchOptions = {},
 ): Promise<Track[]> {
   const key = searchCacheKey(query, limit, targetDuration)
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
   // A fresh entry is served straight from cache — the 0 ms path a repeated query or a revisited
-  // artist takes. A stale one is still re-fetched below, then replaces what the caller already drew.
+  // artist takes.
   if (hit && !hit.stale) return hit.value
 
   // A cancellable caller (the search bar as the user types) gets its own request, so aborting it can
   // never tear down a shared one; the fire-and-forget callers (discovery waves, artist pages) dedupe
   // so two components asking for the same query at once issue a single network round-trip.
-  if (!signal) {
-    const shared = inflightSearches.get(key)
-    if (shared) return shared
+  // Never overwrite a non-empty cached answer with an empty result (a failed or aborted request);
+  // a genuinely empty query may still be cached so it is not re-asked on every keystroke.
+  const cacheResult = (tracks: Track[]): void => {
+    if (tracks.length > 0 || !hit?.value.length) put(key, tracks)
   }
 
-  let request = runSearch(query, limit, signal, targetDuration).then((tracks) => {
-    put(key, tracks)
+  if (!signal) {
+    let refresh = inflightSearches.get(key)
+    if (!refresh) {
+      refresh = runSearch(query, limit, undefined, targetDuration, options)
+        .then((tracks) => {
+          cacheResult(tracks)
+          return tracks
+        })
+        .catch(() => hit?.value ?? [])
+        .finally(() => {
+          inflightSearches.delete(key)
+        })
+      inflightSearches.set(key, refresh)
+    }
+    // Stale-while-revalidate: paint the stale pool at 0 ms and let the refresh land for next time,
+    // instead of blocking playback/UI on the network for a pool we already have.
+    if (hit) {
+      void refresh
+      return hit.value
+    }
+    return refresh
+  }
+
+  const request = runSearch(query, limit, signal, targetDuration, options).then((tracks) => {
+    // A superseded request (the user typed on) must not cache its partial or empty answer.
+    if (signal.aborted) return hit?.value ?? []
+    cacheResult(tracks)
     return tracks
   })
-  if (!signal) {
-    request = request.finally(() => {
-      inflightSearches.delete(key)
-    })
-    inflightSearches.set(key, request)
-  }
   // The network failed while a stale value existed: keep showing it rather than blanking the list.
   return request.catch(() => hit?.value ?? [])
 }
@@ -1191,10 +1286,26 @@ async function providerTracks(
   signal?: AbortSignal,
   targetDuration = 0,
 ): Promise<Track[]> {
-  const fromBackend = await backendSearch(query, limit, signal, targetDuration)
-  if (fromBackend && fromBackend.length > 0) return fromBackend
-  const youtube = await youtubeSearch(query, limit, signal, targetDuration)
-  if (youtube.length > 0) return youtube
+  if (signal?.aborted) return []
+  // Only ask the local extractor when its health probe says it is there: a static deploy otherwise
+  // waits out the whole backend timeout on every single search.
+  if (await backendAvailable()) {
+    const fromBackend = backendSearch(query, limit, signal, targetDuration)
+    // Short head start for the local extractor; when it is slow, the public providers start in
+    // parallel and the first non-empty answer wins, so one slow provider cannot stall the search.
+    const quick = await withDeadline(fromBackend, BACKEND_HEAD_START_MS, null as Track[] | null)
+    if (quick && quick.length > 0) return quick
+    const raced = await firstNonEmpty([
+      withDeadline(fromBackend, BACKEND_TIMEOUT_MS - BACKEND_HEAD_START_MS, null as Track[] | null).then(
+        (tracks) => tracks ?? [],
+      ),
+      youtubeSearch(query, limit, signal, targetDuration),
+    ])
+    if (raced.length > 0) return raced
+  } else {
+    const youtube = await youtubeSearch(query, limit, signal, targetDuration)
+    if (youtube.length > 0) return youtube
+  }
   const audius = await audiusSearch(query, limit, signal)
   if (audius.length > 0) return audius
   // The two free preview catalogues, cast against the widest regional net: iTunes surfaces many
@@ -1212,24 +1323,40 @@ async function runSearch(
   limit: number,
   signal?: AbortSignal,
   targetDuration = 0,
+  options: SearchOptions = {},
 ): Promise<Track[]> {
   if (signal?.aborted) return []
+  // Discovery mixes skip the catalogues: their provider pool is already relevance-ranked, and
+  // waiting on the oracle deadline or a promotion lookup delays playback start for no gain.
+  if (options.skipOracles) {
+    const tracks = await providerTracks(query, limit, signal, targetDuration)
+    return normalizeResults(tracks, limit, query)
+  }
   // The Deezer / iTunes catalogues run in parallel with the provider chain as the "what song did the
   // user mean" oracles, but on a short, cancellable deadline: a slow catalogue must never hold up an
   // answer the providers have already produced (see `withDeadline`).
+  const startedAt = Date.now()
   const catalog = new AbortController()
   const onAbort = () => catalog.abort()
   signal?.addEventListener('abort', onAbort)
   const oracles = Promise.all([deezerTopMatch(query, catalog.signal), itunesMatches(query, catalog.signal)])
   try {
     const tracks = await providerTracks(query, limit, signal, targetDuration)
+    // The oracle budget counts from the start of the search, not from when the provider chain
+    // happened to finish, so slow catalogues get only whatever time is left.
     const [deezer, itunes] = await withDeadline(
       oracles,
-      CATALOG_TIMEOUT_MS,
+      CATALOG_TIMEOUT_MS - (Date.now() - startedAt),
       [null, []] as [{ artist: string; title: string } | null, { artist: string; title: string }[]],
     )
     const canonical = pickCanonical([deezer, ...itunes], tracks)
-    const ranked = canonical ? await promoteCanonical(tracks, canonical, limit, signal) : tracks
+    const ranked = canonical
+      ? await withDeadline(
+          promoteCanonical(tracks, canonical, limit, signal),
+          PROMOTE_TIMEOUT_MS - (Date.now() - startedAt),
+          tracks,
+        )
+      : tracks
     return normalizeResults(ranked, limit, query)
   } finally {
     catalog.abort()

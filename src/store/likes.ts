@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { createScopedStorage, onScopeChange, scopedKey } from '@/lib/accountScope'
 import type { Track } from '@/data/types'
 import { useLibrary } from '@/store/library'
 
@@ -37,14 +38,20 @@ export const useLikes = create<LikesState>()(
           return changed ? { likedAt: next } : s
         }),
     }),
-    { name: STORAGE_KEY, version: 1 },
+    { name: STORAGE_KEY, storage: createScopedStorage(() => localStorage), version: 1 },
   ),
 )
+
+// Account changes start from a clean store, then load only that account's saved likes.
+onScopeChange(() => {
+  useLikes.setState({ likedAt: {} })
+  void useLikes.persist.rehydrate()
+})
 
 // Keep multiple tabs / the installed PWA in sync.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === STORAGE_KEY) void useLikes.persist.rehydrate()
+    if (e.key === scopedKey(STORAGE_KEY)) void useLikes.persist.rehydrate()
   })
 }
 

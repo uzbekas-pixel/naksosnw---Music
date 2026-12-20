@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { currentScope, isGuestScope, onScopeChange } from '@/lib/accountScope'
 import { blobToDataUrl, extractMetadata, isAudioFile, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
 import { t, tCount } from '@/lib/i18n'
 import {
@@ -7,6 +8,8 @@ import {
   isLocalDbSupported,
   patchLocalTrack,
   putLocalTrack,
+  recoverLegacyLocalTracks,
+  resetLocalDbConnection,
 } from '@/services/localAudioDb'
 import type { LocalTrackRecord } from '@/services/localAudioDb'
 import { resolveImport } from '@/services/discovery'
@@ -176,6 +179,44 @@ function detachFromPlayer(id: string) {
   })
 }
 
+/** Drop every in-memory imported record and object URL, and publish an empty local library. */
+function clearLocalState(): void {
+  records.clear()
+  for (const urls of objectUrls.values()) {
+    URL.revokeObjectURL(urls.audio)
+    if (urls.cover) URL.revokeObjectURL(urls.cover)
+  }
+  objectUrls.clear()
+  publish()
+}
+
+/** Load the imported tracks of the active account scope from its own IndexedDB database. */
+async function reloadLocalTracks(setSupported: (supported: boolean) => void): Promise<void> {
+  const scope = currentScope()
+  const guest = isGuestScope()
+  resetLocalDbConnection()
+  clearLocalState()
+  if (!isLocalDbSupported()) return
+  try {
+    let stored = await getAllLocalTracks()
+    // An account switch happened while IndexedDB was opening: drop the stale result.
+    if (scope !== currentScope()) return
+    // Existing signed-in accounts with no scoped rows yet recover pre-scope imports once.
+    if (stored.length === 0 && !guest) {
+      const recovered = await recoverLegacyLocalTracks(scope)
+      if (scope !== currentScope()) return
+      if (recovered.length > 0) stored = await getAllLocalTracks()
+      if (scope !== currentScope()) return
+    }
+    stored.forEach(attach)
+    publish()
+  } catch (err) {
+    if (scope !== currentScope()) return
+    console.error('[local] could not read stored tracks', err)
+    setSupported(false)
+  }
+}
+
 export const useLocalTracks = create<LocalTracksState>((set, get) => {
   const notify = (tone: ImportNotice['tone'], message: string, details: string[] = []) =>
     set({ notice: { id: ++noticeSeq, tone, message, details } })
@@ -191,7 +232,10 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
       initStarted = true
       if (!get().supported) return
       try {
+        const scope = currentScope()
         const stored = await getAllLocalTracks()
+        // Discard a result that belongs to a previous account scope.
+        if (scope !== currentScope()) return
         stored.forEach(attach)
         publish()
       } catch (err) {
@@ -459,6 +503,14 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
 
     dismissNotice: () => set({ notice: null }),
   }
+})
+
+// Account switch: cancel any running import, wipe the in-memory imported tracks and their object
+// URLs, then load the new account's own IndexedDB database.
+onScopeChange(() => {
+  importCancelled = true
+  initStarted = true
+  void reloadLocalTracks((supported) => useLocalTracks.setState({ supported }))
 })
 
 /**

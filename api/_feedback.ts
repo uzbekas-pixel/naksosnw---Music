@@ -40,6 +40,7 @@ import {
 } from './_feedbackStore.ts'
 
 const MAX_MESSAGE = 2000
+const MAX_EXPECTED = 600
 const MAX_PAGE = 300
 const MAX_NAME = 120
 const MAX_USAGE = 200
@@ -86,6 +87,8 @@ export interface FeedbackAttachment {
 /** A validated feedback report plus the light context and optional image captured client-side. */
 export interface FeedbackInput {
   message: string
+  /** Optional "what did you expect" answer, formatted as its own report section. */
+  expected?: string
   deviceId?: string
   userName?: string
   usage?: string
@@ -224,6 +227,7 @@ export function normalizeFeedback(body: unknown): FeedbackInput | null {
   const context = normalizeContext(raw.context)
   return {
     message,
+    expected: field(raw.expected, MAX_EXPECTED),
     deviceId: field(raw.deviceId, MAX_DEVICE),
     userName: field(raw.userName, MAX_NAME),
     usage: field(raw.usage, MAX_USAGE),
@@ -253,92 +257,131 @@ function formatClock(seconds: number): string {
     : `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
+/** Shorten a long line for the compact photo caption, adding an ellipsis when cut. */
+function clip(value: string, max: number): string {
+  const single = value.replace(/\s+/g, ' ').trim()
+  return single.length > max ? `${single.slice(0, max - 1).trimEnd()}…` : single
+}
+
 /** Header lines shared by the full report and the compact photo caption. */
 function headerLines(input: FeedbackInput, threadId?: string): string[] {
-  const lines = [
-    '📬 *User feedback / bug report:*',
-    '',
-    `👤 From: ${escapeMarkdown(input.userName ?? 'Guest')}`,
-  ]
-  if (input.usage) lines.push(`⏱ Experience: ${escapeMarkdown(input.usage)}`)
-  if (threadId) lines.push(`🧵 Thread: ${threadId.slice(0, 8)}`)
+  const who = escapeMarkdown(input.userName ?? 'Guest')
+  const usage = input.usage ? ` · ${escapeMarkdown(input.usage)}` : ''
+  const lines = ['📬 *New feedback*', '', `👤 ${who}${usage}`]
+  if (threadId) lines.push(`🧵 Thread ${threadId.slice(0, 8)}`)
   return lines
 }
 
-/** Optional technical context block: track timing, screen state and viewport. */
+/**
+ * Optional context block: only meaningful details are included. Empty track / closed player /
+ * closed lyrics and the debug viewport are omitted, so the Telegram message stays concise.
+ */
 function contextLines(context?: FeedbackContext): string[] {
   if (!context) return []
   const lines: string[] = []
   if (context.track) {
-    lines.push(`🎵 Track: ${escapeMarkdown(context.track.title)} — ${escapeMarkdown(context.track.artist)}`)
-    const timing: string[] = []
-    if (context.track.duration !== undefined) timing.push(`duration ${formatClock(context.track.duration)}`)
-    if (context.track.currentTime !== undefined) timing.push(`position ${formatClock(context.track.currentTime)}`)
-    if (timing.length > 0) lines.push(`⏱ ${timing.join(' · ')}`)
-  } else if (context.track === null) {
-    lines.push('🎵 Track: none')
+    const title = context.track.title?.trim() ?? ''
+    const artist = context.track.artist?.trim() ?? ''
+    const meaningful =
+      Boolean(title && title.toLowerCase() !== 'unknown') ||
+      Boolean(artist && artist.toLowerCase() !== 'unknown')
+    if (meaningful) {
+      const timing: string[] = []
+      if (context.track.currentTime !== undefined && context.track.duration !== undefined) {
+        timing.push(`${formatClock(context.track.currentTime)} / ${formatClock(context.track.duration)}`)
+      } else if (context.track.duration !== undefined) {
+        timing.push(formatClock(context.track.duration))
+      } else if (context.track.currentTime !== undefined) {
+        timing.push(`at ${formatClock(context.track.currentTime)}`)
+      }
+      const suffix = timing.length > 0 ? ` (${timing.join(' · ')})` : ''
+      const label = [title, artist].filter((part) => part && part.toLowerCase() !== 'unknown').join(' — ')
+      lines.push(`🎵 Track: ${escapeMarkdown(label)}${escapeMarkdown(suffix)}`)
+    }
   }
   if (context.view) {
-    const parts: string[] = []
-    if (context.view.path) parts.push(`view ${escapeMarkdown(context.view.path)}`)
-    if (context.view.nowPlaying !== undefined) parts.push(`player ${context.view.nowPlaying ? 'open' : 'closed'}`)
-    if (context.view.lyrics !== undefined) parts.push(`lyrics ${context.view.lyrics ? 'open' : 'closed'}`)
-    if (parts.length > 0) lines.push(`🧭 Screen: ${parts.join(' · ')}`)
+    const active: string[] = []
+    if (context.view.nowPlaying) active.push('player open')
+    if (context.view.lyrics) active.push('lyrics open')
+    if (active.length > 0) {
+      const path = context.view.path && context.view.path !== '/settings' ? ` · ${escapeMarkdown(context.view.path)}` : ''
+      lines.push(`🧭 Screen: ${active.join(' · ')}${path}`)
+    }
   }
-  if (context.viewport) lines.push(`📐 Viewport: ${context.viewport.width}x${context.viewport.height}`)
   return lines
+}
+
+/** The message body stored in the chat: the original text plus the expected result, if given. */
+export function storedMessageBody(input: FeedbackInput): string {
+  if (!input.expected) return input.message
+  return `${input.message}\n\nWhat I expected: ${input.expected}`
 }
 
 /** Compact caption used when a long report must continue in a second Telegram message. */
 function formatPhotoCaption(input: FeedbackInput, threadId?: string): string {
   const lines = headerLines(input, threadId)
+  lines.push('', `💬 ${escapeMarkdown(clip(input.message, 280))}`)
   const ctx = contextLines(input.context)
-  if (ctx.length > 0) lines.push('', '🧭 Context:', ...ctx)
+  if (ctx.length > 0) lines.push('', ...ctx)
   lines.push(
     '',
     `🖼 ${escapeMarkdown(input.attachment?.name ?? 'Screenshot')}`,
     '',
-    '📝 Full message follows in the next message.',
-    '',
-    '↩ Reply to the next message to answer the user.',
+    '📝 Full report follows in the next message.',
+    '↩ Reply to the next message to answer.',
   )
   return lines.join('\n').slice(0, 1024)
 }
 
-/** The text the developer receives, with compact context so the report is actionable. */
+/**
+ * The text the developer receives: short, labelled sections (what happened, what was expected,
+ * context, screenshot), so the report is easy to scan in Telegram.
+ */
 export function formatFeedback(input: FeedbackInput, when = new Date(), threadId?: string): string {
   const lines = headerLines(input, threadId)
+  lines.push('', '*What happened*', escapeMarkdown(input.message))
+  if (input.expected) lines.push('', '*What they expected*', escapeMarkdown(input.expected))
   const ctx = contextLines(input.context)
-  if (ctx.length > 0) lines.push('', '🧭 Context:', ...ctx)
-  lines.push('', '📝 Message:', escapeMarkdown(input.message))
+  if (ctx.length > 0) lines.push('', ...ctx)
   if (input.attachment) {
     const kb = Math.max(1, Math.round(input.attachment.size / 1024))
-    lines.push('', `🖼 Image attached: ${escapeMarkdown(input.attachment.name)} (${kb} KB)`)
+    lines.push('', `🖼 Screenshot: ${escapeMarkdown(input.attachment.name)} (${kb} KB)`)
   }
   const meta: string[] = []
-  if (input.lang) meta.push(`lang: ${input.lang}`)
-  if (input.page) meta.push(`page: ${input.page}`)
-  meta.push(`at: ${when.toISOString()}`)
-  lines.push('', `— ${meta.join(' · ')}`, '', '↩ Reply to this message in Telegram to answer the user.')
-  return lines.join('\n')
+  if (input.lang) meta.push(escapeMarkdown(input.lang))
+  if (input.page) meta.push(escapeMarkdown(input.page))
+  meta.push(when.toISOString())
+  lines.push('', `— ${meta.join(' · ')}`, '↩ Reply to this message in Telegram to answer.')
+  const text = lines.join('\n')
+  return text.length > 4096 ? `${text.slice(0, 4090).trimEnd()}…` : text
 }
 
-/** Read and JSON-parse the request body (bounded); `undefined` on an empty, oversized or bad body. */
-export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+export type JsonBodyResult =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'too_large' | 'invalid' }
+
+/** Read and JSON-parse the request body (bounded), reporting why an unusable body failed. */
+export async function readJsonBodyResult(req: IncomingMessage): Promise<JsonBodyResult> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     const buf = chunk as Buffer
     size += buf.length
-    if (size > MAX_BODY_BYTES) return undefined
+    if (size > MAX_BODY_BYTES) return { ok: false, reason: 'too_large' }
     chunks.push(buf)
   }
-  if (size === 0) return undefined
+  if (size === 0) return { ok: false, reason: 'invalid' }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
   } catch {
-    return undefined
+    return { ok: false, reason: 'invalid' }
   }
+}
+
+/** Read and JSON-parse the request body (bounded); `undefined` on an empty, oversized or bad body. */
+export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const result = await readJsonBodyResult(req)
+  return result.ok ? result.value : undefined
 }
 
 interface TelegramApiData {
@@ -633,9 +676,15 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
   const input = normalizeFeedback(raw)
   if (!input) {
     if (rawObj && field(rawObj.message, MAX_MESSAGE) && !parseAttachment(rawObj.attachment).ok) {
-      return { status: 400, body: { error: 'Image attachment is invalid or too large (max 2.5 MB, PNG/JPEG/WebP)' } }
+      return {
+        status: 400,
+        body: {
+          error: 'Image attachment is invalid or too large (max 2.5 MB, PNG/JPEG/WebP)',
+          code: 'ATTACHMENT_INVALID',
+        },
+      }
     }
-    return { status: 400, body: { error: 'A message is required' } }
+    return { status: 400, body: { error: 'A message is required', code: 'MESSAGE_REQUIRED' } }
   }
   const accessToken = accessTokenFrom(req, rawObj)
 
@@ -661,6 +710,7 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
   let savedMessage: FeedbackMessageRow | null = null
   let thread: FeedbackThreadRow | null = null
   let telegramDelivered = false
+  let warning: string | null = null
   try {
     thread = await getOrCreateThread(config, {
       userId: identity.userId,
@@ -669,12 +719,40 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
     })
     if (!thread) console.error('[feedback] could not find or create the feedback thread')
     if (thread) {
-      savedMessage = await appendFeedbackMessage(config, {
-        threadId: thread.id,
-        senderRole: 'user',
-        body: input.message,
-        readByUser: true,
-      })
+      const attachmentRow = input.attachment
+        ? {
+            dataUrl: `data:${input.attachment.mime};base64,${input.attachment.base64}`,
+            name: input.attachment.name,
+            mime: input.attachment.mime,
+            size: input.attachment.size,
+          }
+        : null
+      try {
+        savedMessage = await appendFeedbackMessage(config, {
+          threadId: thread.id,
+          senderRole: 'user',
+          body: storedMessageBody(input),
+          readByUser: true,
+          ...(attachmentRow ? { attachment: attachmentRow } : {}),
+        })
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const missingAttachmentColumn =
+          Boolean(attachmentRow) && /attachment/i.test(message) && /PGRST204|schema cache|column/i.test(message)
+        if (!missingAttachmentColumn) throw err
+        // The `attachment` column is not in the database yet. Keep the message itself by retrying
+        // without the image, and tell the client which SQL migration to run.
+        console.error(
+          '[feedback] feedback_messages.attachment column is missing; run supabase/migrations/20261220000001_feedback_message_attachments.sql. Saving the message without the image.',
+        )
+        warning = 'attachment_column_missing'
+        savedMessage = await appendFeedbackMessage(config, {
+          threadId: thread.id,
+          senderRole: 'user',
+          body: storedMessageBody(input),
+          readByUser: true,
+        })
+      }
       if (!savedMessage) console.error(`[feedback] could not store the user message in thread ${thread.id}`)
     }
   } catch (err) {
@@ -710,6 +788,7 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
       telegramDelivered,
       message: savedMessage,
       threadId: thread?.id ?? null,
+      ...(warning ? { warning } : {}),
     },
   }
 }
@@ -723,7 +802,17 @@ export async function handleFeedbackRequest(req: IncomingMessage): Promise<{ sta
   if (req.method === 'GET') return handleLoad(req)
   if (req.method !== 'POST') return { status: 405, body: { error: 'Method not allowed' } }
 
-  const raw = await readJsonBody(req)
+  const parsed = await readJsonBodyResult(req)
+  if (!parsed.ok) {
+    if (parsed.reason === 'too_large') {
+      return {
+        status: 413,
+        body: { error: 'Request body is too large (max 4 MB)', code: 'PAYLOAD_TOO_LARGE' },
+      }
+    }
+    return { status: 400, body: { error: 'A message is required', code: 'MESSAGE_REQUIRED' } }
+  }
+  const raw = parsed.value
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
   const action = rawObj?.action
   if (action === 'list') return handleLoad(req, rawObj)
