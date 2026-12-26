@@ -12,7 +12,7 @@ function Svg({ size = 20, children, ...rest }: IconProps & { children: ReactNode
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.75}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -23,6 +23,61 @@ function Svg({ size = 20, children, ...rest }: IconProps & { children: ReactNode
   )
 }
 
+/** Home: primary navigation destination. */
+export const HomeIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 10.5 12 3l9 7.5" />
+    <path d="M5.5 9.5V20h13V9.5" />
+    <path d="M9.5 20v-5.5h5V20" />
+  </Svg>
+)
+/** Collapse the left sidebar: panel outline with a left-pointing chevron. */
+export const PanelLeftCloseIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M9 4v16" />
+    <path d="m16 9-3 3 3 3" />
+  </Svg>
+)
+/** Reopen the left sidebar: panel outline with a right-pointing chevron. */
+export const PanelLeftOpenIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M9 4v16" />
+    <path d="m13.5 9 3 3-3 3" />
+  </Svg>
+)
+/** Hub: open book for podcasts, audiobooks and cartoon songs. */
+export const HubIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 6.5C10.3 5 8.2 4.4 5 4.8v13c3.2-.4 5.3.2 7 1.7 1.7-1.5 3.8-2.1 7-1.7v-13c-3.2-.4-5.3.2-7 1.7Z" />
+    <path d="M12 6.5v13" />
+  </Svg>
+)
+/** Podcast: microphone with signal waves. */
+export const PodcastIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="9" y="3" width="6" height="10" rx="3" />
+    <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+    <path d="M12 17.5V21" />
+    <path d="M4 4.5a11 11 0 0 0 0 13" />
+    <path d="M20 4.5a11 11 0 0 1 0 13" />
+  </Svg>
+)
+/** Book: audiobook chapter. */
+export const BookIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v16H6.5A1.5 1.5 0 0 0 5 20.5z" />
+    <path d="M5 18.5A1.5 1.5 0 0 1 6.5 17H19" />
+    <path d="M9 7.5h6" />
+  </Svg>
+)
+/** Cartoon: star for cartoon songs. */
+export const CartoonIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m12 3 2.6 5.3 5.9.9-4.3 4.2 1 5.8L12 16.5 6.8 19.2l1-5.8L3.5 9.2l5.9-.9z" />
+  </Svg>
+)
 export const DotsIcon = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="5" cy="12" r="1.4" fill="currentColor" />

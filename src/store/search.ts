@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { onScopeChange } from '@/lib/accountScope'
-import { peekOnlineSearch, resolveYouTube, searchOnline, youtubeVideoId } from '@/services/discovery'
+import { peekOnlineSearch, resolveYouTube, searchOnline, searchOnlineChecked, youtubeVideoId } from '@/services/discovery'
 import {
   findLyricSnippet,
   readCachedLyrics,
@@ -44,6 +44,8 @@ interface OnlineSearchState {
   results: Track[]
   /** trackId → the lyric line that matched, so a row can show *why* it matched. */
   snippets: Record<string, string>
+  /** True when the last lookup returned nothing because providers / the network failed. */
+  failed: boolean
   /** Queue a lookup for a query; the request itself is debounced. */
   run: (query: string) => void
   /** Drop the results and cancel any pending lookup. */
@@ -136,13 +138,21 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       ? collectLyricTracks(query, signal).catch(() => [])
       : Promise.resolve([])
 
-    const base = await (isLink
-      ? resolveYouTube(query).then((resolved) => resolved?.tracks ?? [])
-      : searchOnline(query, undefined, signal))
+    let base: Track[] = []
+    let failed = false
+    if (isLink) {
+      const resolved = await resolveYouTube(query)
+      base = resolved?.tracks ?? []
+      failed = !resolved
+    } else {
+      const checked = await searchOnlineChecked(query, signal)
+      base = checked.tracks
+      failed = checked.failed
+    }
     if (id !== requestId || signal.aborted) return // superseded or cancelled while in flight
 
     const snippets: Record<string, string> = {}
-    set({ status: 'ready', results: [...base], snippets })
+    set({ status: 'ready', results: [...base], snippets, failed })
     // Remember what was searched (never a pasted link) so the empty state can offer it again.
     if (!isLink) useRecentSearches.getState().add(query)
     if (!wantsLyrics) return
@@ -158,13 +168,14 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       if (results.some((existing) => existing.id === track.id || isSameTrack(existing, track))) continue
       results.push(track)
     }
-    set({ status: 'ready', results, snippets })
+    set({ status: 'ready', results, snippets, failed: false })
   }
 
   return {
     status: 'idle',
     results: [],
     snippets: {},
+    failed: false,
 
     run: (query) => {
       if (timer !== undefined) window.clearTimeout(timer)
@@ -172,14 +183,14 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       const trimmed = query.trim()
       const id = ++requestId
       if (!trimmed) {
-        set({ status: 'idle', results: [], snippets: {} })
+        set({ status: 'idle', results: [], snippets: {}, failed: false })
         return
       }
       // A cached answer for this exact query is shown at once — 0 ms, no spinner — while the
       // debounced lookup below revalidates it. With no cache the previous query's rows no longer
       // match what is being typed, so they are cleared right away.
       const cached = peekOnlineSearch(trimmed)
-      set({ status: cached ? 'ready' : 'loading', results: cached ?? [], snippets: {} })
+      set({ status: cached ? 'ready' : 'loading', results: cached ?? [], snippets: {}, failed: false })
       timer = window.setTimeout(() => {
         controller = new AbortController()
         void execute(trimmed, id, controller.signal)
@@ -190,7 +201,7 @@ export const useOnlineSearch = create<OnlineSearchState>((set) => {
       if (timer !== undefined) window.clearTimeout(timer)
       abortInflight()
       requestId++
-      set({ status: 'idle', results: [], snippets: {} })
+      set({ status: 'idle', results: [], snippets: {}, failed: false })
     },
   }
 })

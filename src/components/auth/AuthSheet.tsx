@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { CloseIcon } from '@/components/icons'
 import { EyeIcon, EyeOffIcon } from '@/components/icons-extra'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT } from '@/lib/i18n'
+import { authErrorMessage, authNoticeMessage } from '@/lib/authMessages'
 import { useAuth } from '@/store/auth'
 import { useUi } from '@/store/ui'
 
@@ -62,12 +64,16 @@ export function AuthSheet() {
   const busy = useAuth((s) => s.busy)
   const error = useAuth((s) => s.error)
   const message = useAuth((s) => s.message)
+  const shownError = authErrorMessage(t, error)
+  const shownMessage = authNoticeMessage(t, message)
 
   const [mode, setMode] = useState<'in' | 'up'>('in')
   const [emailInput, setEmailInput] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const emailRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, panelRef, { initialFocusRef: emailRef })
 
   useEffect(() => {
     if (!open) return
@@ -81,7 +87,6 @@ export function AuthSheet() {
   useEffect(() => {
     if (!open) return
     useAuth.getState().clearFeedback()
-    emailRef.current?.focus()
   }, [open])
 
   // Sign-in succeeded (email or OAuth redirect): the account modal hands off to the profile view.
@@ -112,6 +117,7 @@ export function AuthSheet() {
       />
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
         <div
+          ref={panelRef}
           role="dialog"
           aria-modal="true"
           aria-label={t('auth.title')}
@@ -191,8 +197,8 @@ export function AuthSheet() {
                     </span>
                   </label>
 
-                  {error && <p className="text-xs leading-relaxed text-red-500">{error}</p>}
-                  {message && <p className="text-xs leading-relaxed text-emerald-500">{message}</p>}
+                  {shownError && <p className="text-xs leading-relaxed text-red-500">{shownError}</p>}
+                  {shownMessage && <p className="text-xs leading-relaxed text-emerald-500">{shownMessage}</p>}
 
                   <button
                     type="submit"

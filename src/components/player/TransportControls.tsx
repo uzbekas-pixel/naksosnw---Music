@@ -22,7 +22,9 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
   const loading = usePlayer((s) => s.loading)
   const togglePlay = usePlayer((s) => s.togglePlay)
   const playing = status === 'playing'
-  const px = size === 'lg' ? 28 : size === 'sm' ? 16 : 20
+  const px = size === 'lg' ? 28 : size === 'sm' ? 17 : 20
+  // The compact bar size is the desktop dock's focal accent disc; other sizes stay monochrome.
+  const focal = size === 'sm'
 
   return (
     <GooeyButton className="shrink-0">
@@ -31,8 +33,10 @@ export function PlayPauseButton({ size = 'md' }: { size?: Size }) {
         onClick={togglePlay}
         aria-label={loading ? t('player.buffering') : playing ? t('action.pause') : t('action.play')}
         aria-busy={loading || undefined}
-        className={`grid shrink-0 touch-manipulation place-items-center rounded-md bg-fg text-[var(--color-base)] transition-transform duration-100 hover:brightness-110 active:scale-95 ${
-          size === 'lg' ? 'h-16 w-16' : size === 'sm' ? 'h-8 w-8' : 'h-10 w-10'
+        className={`grid shrink-0 touch-manipulation place-items-center transition-transform duration-100 active:scale-95 ${
+          focal
+            ? 'player-play h-9 w-9'
+            : `rounded-md bg-fg text-[var(--color-base)] hover:brightness-110 ${size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'}`
         }`}
       >
         <span className={playing && loading ? 'animate-pulse' : ''}>

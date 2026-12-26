@@ -20,6 +20,7 @@ import {
   hasDerivativeEdit,
   normalizeArtist,
   normalizeCoreTitle,
+  variantNoise,
 } from './trackMetadata.ts'
 
 /** A single YouTube search hit, normalised across the yt-dlp / Invidious / Piped result shapes. */
@@ -34,6 +35,10 @@ export interface YouTubeEntry {
   liveStatus?: string
   /** Present on YouTube search results; the strongest signal that an upload is the popular original. */
   viewCount?: number
+  /** Optional description snippet returned by the provider (used to reject cover-art / static uploads). */
+  description?: string
+  /** Optional tags returned by the provider. */
+  tags?: string[]
 }
 
 /** A YouTube video id is always 11 url-safe characters. Must match `server/musicApi.ts`. */
@@ -125,7 +130,7 @@ const NON_MUSIC =
  * with `\b`, which only recognises ASCII word characters.
  */
 const REPOST_NOISE =
-  /#trendmusic|\breaction|\breaksiya|реакция|\bmashup|\bsped[ -]?up|\bslowed|\b8d\b|\bbass[ -]?boosted|\bringtone|\bstatus|\bshorts/i
+  /#trendmusic|#shorts?\b|#spanish\b|#slowed\b|#spedup\b|#speedup\b|\breaction|\breaksiya|реакция|\bmashup|\bsped[ -]?up|\bslowed|\b8d\b|\bbass[ -]?boosted|\bringtone|\bstatus|\bshorts|\bkaraoke\b|\binstrumental\b|\bloop\b|\b10\s*hours?\b|\b1\s*hour\b|\bteaser\b|\bsnippet\b/i
 
 /** A date-stamped title ("… — 2025-11-19") is nearly always a podcast / livestream episode. */
 const DATE_STAMPED = /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/
@@ -212,6 +217,51 @@ function isGenericUpload(entry: YouTubeEntry, query: string): boolean {
   return !artistChannelMatch(entry, query) && (generic || /#\w/.test(entry.title ?? ''))
 }
 
+/** Generic query words that do not identify a song or artist on their own. */
+const QUERY_STOPWORDS = new Set([
+  'official', 'audio', 'video', 'music', 'song', 'songs', 'lyric', 'lyrics', 'lyricvideo',
+  'feat', 'ft', 'featuring', 'hd', '4k', '8k', 'mv', 'topic', 'vevo', 'full', 'version',
+])
+
+/** Meaningful, normalised words from a search query. */
+export function queryTerms(query: string): string[] {
+  return [
+    ...new Set(
+      cleanTitle(query)
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .map((term) => normName(term))
+        .filter((term) => term.length >= 2 && !QUERY_STOPWORDS.has(term)),
+    ),
+  ]
+}
+
+/** Whether every meaningful query term appears in the given text (allowing filler-free matching). */
+export function textMatchesQuery(text: string, query: string): boolean {
+  const terms = queryTerms(query)
+  if (terms.length === 0) return true
+  const hay = normName(text)
+  return terms.every((term) => hay.includes(term))
+}
+
+/**
+ * Whether the upload actually belongs to the searched artist / song. Every meaningful query term
+ * must appear somewhere in the clean title, artist credit or channel, AND at least one term must be
+ * part of the artist/channel owner or the title's opening word — so an unrelated "ME VS ME #spanish"
+ * upload can never appear under "Konsta" just because the provider returned it.
+ */
+function matchesQuery(entry: YouTubeEntry, query: string): boolean {
+  const terms = queryTerms(query)
+  if (terms.length === 0) return true
+  const { title, artist } = parseTrackTitle(entry.title ?? '', entry.channel)
+  const channel = cleanChannel(entry.channel) ?? ''
+  const ownerHay = normName(`${artist} ${channel}`)
+  const titleHay = normName(title)
+  const allHay = normName(`${title} ${artist} ${channel}`)
+  if (!terms.every((term) => allHay.includes(term))) return false
+  return terms.some((term) => ownerHay.includes(term) || titleHay.startsWith(term))
+}
+
 /**
  * Higher is more relevant. The artist's own channel and a popular upload lift the true original to the
  * top, while generic re-upload channels, derivative edits and long compilations push a row down.
@@ -247,6 +297,12 @@ function relevance(entry: YouTubeEntry, query: string, position: number, targetD
 
   // The artist's own channel is the strongest sign of the original upload.
   if (artistChannelMatch(entry, query)) score += 120
+  // A single-word query is usually an artist name: lift rows credited to that artist.
+  const terms = queryTerms(query)
+  if (terms.length === 1) {
+    const { artist } = parseTrackTitle(entry.title ?? '', entry.channel)
+    if (normName(artist).includes(terms[0])) score += 60
+  }
 
   // Popular uploads are far likelier to be the real song than an obscure re-upload.
   const views = typeof entry.viewCount === 'number' ? entry.viewCount : 0
@@ -256,7 +312,21 @@ function relevance(entry: YouTubeEntry, query: string, position: number, targetD
   // Generic re-upload / fan channels and hashtag-stuffed reposts sink hard.
   if (isGenericUpload(entry, query)) score -= 90
 
-  if (DERIVATIVE.test(raw) || DERIVATIVE.test(title)) score -= 70
+  // Non-studio noise sinks hard unless the user explicitly asked for that kind of edit.
+  const requestedEdit = hasDerivativeEdit(query)
+  if (!requestedEdit && (DERIVATIVE.test(raw) || DERIVATIVE.test(title))) score -= 90
+  if (!requestedEdit && /\b(cover|live|karaoke|instrumental|loop|teaser|snippet)\b|\b1\s*hour\b/i.test(raw)) {
+    score -= 120
+  }
+  // Noisy / abbreviated tags ("qizim lyrc", prefixed upload names, "hq", "clip"…) sink hard, so
+  // the clean canonical upload always outranks its noisy duplicate.
+  const noise = variantNoise(raw)
+  if (noise > 0) score -= Math.min(240, noise)
+  // Shortened clips and teasers lose to the standard full song length.
+  if (typeof entry.duration === 'number' && entry.duration > 0) {
+    if (entry.duration < 60) score -= 80
+    else if (entry.duration < 90) score -= 20
+  }
   // Prefer the upload whose length matches the known track duration: exact matches keep lyric
   // timestamps aligned, while clearly off-length videos sink.
   if (typeof entry.duration === 'number' && entry.duration > 0 && targetDuration > 0) {
@@ -287,31 +357,43 @@ interface ScoredEntry {
  * merges into its original; when the query itself asked for such an edit, it is kept distinct.
  * A missing duration still counts as a duplicate.
  */
+/** Noise level at which a row is treated as a noisy variant of the same song, whatever its length. */
+const NOISY_MERGE_THRESHOLD = 15
+
 function dedupe(rows: ScoredEntry[], query: string): ScoredEntry[] {
   const keepDerivative = hasDerivativeEdit(query)
   const kept: ScoredEntry[] = []
   const keys: string[] = []
+  const noises: number[] = []
   for (const row of rows) {
     const { title, artist } = parseTrackTitle(row.entry.title ?? '', row.entry.channel)
     const core = normalizeCoreTitle(title, keepDerivative)
     // A row with no recognisable title can't be identified, so it is never folded into another.
     if (!core) {
       keys.push(`\u0000${kept.length}`)
+      noises.push(0)
       kept.push(row)
       continue
     }
     const key = `${normalizeArtist(artist)}::${core}`
     const duration = row.entry.duration ?? 0
+    const noise = variantNoise(row.entry.title ?? '', row.entry.channel ?? '')
     const existing = kept.findIndex((candidate, index) => {
       if (keys[index] !== key) return false
       const other = candidate.entry.duration ?? 0
-      return !other || !duration || Math.abs(other - duration) <= DUPLICATE_WINDOW_SECONDS
+      if (!other || !duration || Math.abs(other - duration) <= DUPLICATE_WINDOW_SECONDS) return true
+      // A noisy re-upload (lyric/clip tag, prefixed source) or a clearly shortened clip is folded
+      // into the clean canonical row even when its duration is outside the normal window.
+      if (noises[index] >= NOISY_MERGE_THRESHOLD || noise >= NOISY_MERGE_THRESHOLD) return true
+      return Math.min(other, duration) / Math.max(other, duration) < 0.75
     })
     if (existing === -1) {
       keys.push(key)
+      noises.push(noise)
       kept.push(row)
     } else if (row.score > kept[existing].score) {
       kept[existing] = row
+      noises[existing] = noise
     }
   }
   return kept
@@ -357,9 +439,27 @@ function identityKey(entry: YouTubeEntry, keepDerivative: boolean): string {
   return core ? `${normalizeArtist(artist)}::${core}` : ''
 }
 
+/** Extra ranking modes. */
+export interface RankOptions {
+  /**
+   * Discovery / category mode: the query describes a section ("uzbek pop hits", "romantic love
+   * songs"), so rows do NOT need its literal words in their title. Non-song and noisy rows are
+   * still removed. Direct user searches leave this off and keep strict term matching.
+   */
+  category?: boolean
+}
+
+/** Non-song / noisy upload wording stripped from category/discovery results. */
+const CATEGORY_NOISE =
+  /#\w+|\b(?:shorts?|reaction|reaksiya|реакция|karaoke|караоке|1\s*hour|one\s*hour|\d+\s*hours?|non[- ]?stop|nonstop|mix|mixtape|podcast|interview|talk\s?show|slowed|reverb|nightcore|teaser|snippet|preview|loop|compilation|playlist|full\s+album)\b/i
+
 /**
  * Score, drop non-songs / non-music, dedupe and take the top `limit`. The single entry point both
  * the local backend and the browser provider call, so their result sets line up exactly.
+ *
+ * In category mode the query is a section descriptor, so literal query-term matching is skipped;
+ * noise filtering, scoring, dedupe and clip removal still run. Direct searches keep the strict
+ * artist/title term match.
  *
  * After scoring, a video / lyric clip / live version is dropped whenever a clean studio upload of
  * the same song exists in the result set — even when their durations differ beyond the duplicate
@@ -370,11 +470,20 @@ export function rankEntries(
   query: string,
   limit: number,
   targetDuration = 0,
+  options: RankOptions = {},
 ): YouTubeEntry[] {
+  const categoryMode = options.category === true
   const scored = entries
     .filter((entry) => VIDEO_ID.test(entry.videoId ?? '') && Boolean(entry.title))
     .map((entry, position) => ({ entry, score: relevance(entry, query, position, targetDuration) }))
-    .filter(({ entry }) => isSong(entry) && isMusic(entry, query))
+    .filter(({ entry }) => {
+      if (!isSong(entry) || !isMusic(entry, query)) return false
+      const raw = entry.title ?? ''
+      if (categoryMode) {
+        return !CATEGORY_NOISE.test(raw) && !CATEGORY_NOISE.test(cleanTitle(raw))
+      }
+      return matchesQuery(entry, query)
+    })
     .sort((a, b) => b.score - a.score)
   const deduped = dedupe(scored, query)
   const keepDerivative = hasDerivativeEdit(query)

@@ -25,6 +25,7 @@ import {
 import { uploadArtistImage } from '@/services/artistOverrides'
 import type { ActivityRow, ActivitySnapshot } from '@/services/auditLog'
 import { formatOverrideError } from '@/services/globalOverrides'
+import { recordMonitorEvent } from '@/services/monitoring'
 import { USERNAME_PATTERN, type UserProfile } from '@/services/profiles'
 import { useLibrary } from '@/store/library'
 
@@ -67,6 +68,8 @@ function actionLabel(t: ReturnType<typeof useT>, action: string): string {
       return t('audit.profile.update')
     case 'restore':
       return t('audit.restore')
+    case 'track.cleanup':
+      return t('audit.track.cleanup')
     default:
       return action
   }
@@ -207,6 +210,13 @@ function SavedTrackItem({
       await saveCover(url)
     } catch (err) {
       console.warn('[admin] could not upload track cover', err)
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `user track cover: ${err instanceof Error ? err.message : String(err)}`,
+        trackId: track.track_id,
+        title: track.title,
+        artist: track.artist,
+      })
       onError(`${t('admin.users.coverFailed')} ${formatOverrideError(err)}`)
     } finally {
       setProcessing(false)
@@ -439,6 +449,10 @@ export function UsersPanel({ publish }: { publish: boolean }) {
       setNewArtwork(url)
     } catch (err) {
       console.warn('[admin] could not upload cover image', err)
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `cover upload: ${err instanceof Error ? err.message : String(err)}`,
+      })
       setError(
         isStorageBucketMissingError(err)
           ? t('admin.users.coverBucketMissing')
@@ -473,6 +487,10 @@ export function UsersPanel({ publish }: { publish: boolean }) {
       setProfileDraft((draft) => ({ ...draft, avatarUrl: url }))
     } catch (err) {
       console.warn('[admin] could not upload user avatar', err)
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `avatar upload: ${err instanceof Error ? err.message : String(err)}`,
+      })
       setError(`${t('admin.users.avatarFailed')} ${formatOverrideError(err)}`)
     } finally {
       setUploadingAvatar(false)
@@ -1045,7 +1063,7 @@ export function UsersPanel({ publish }: { publish: boolean }) {
                   ))}
                 </div>
                 {activityGroups.length === 0 ? (
-                  <p className="rounded-md bg-base/30 px-3 py-3 text-xs text-dim">
+                                      <p className="rounded-md bg-base/30 px-3 py-3 text-xs text-dim">
                     {activity.length === 0 ? t('admin.users.noChanges') : t('admin.users.dayEmpty')}
                   </p>
                 ) : (

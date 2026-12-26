@@ -2,11 +2,13 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import { engine } from '@/audio/engine'
+import { audioGraphAllowed } from '@/audio/graph'
 import { youtubeAudio } from '@/audio/youtube'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
 import { API_BASE, isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
 import { fetchAutoplayTracks, MAX_ARTIST_RUN, type AutoplayOptions } from '@/services/autoplay'
 import { isCuratedTrack } from '@/services/curation'
+import { recordMonitorEvent } from '@/services/monitoring'
 import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
 import { detectLanguage, matchesLanguage, trackMatchesKeywords } from '@/services/trackLanguage'
 import type { TKey } from '@/lib/i18n'
@@ -41,9 +43,21 @@ interface PlayerState {
   smartAutoplay: boolean
   /** True while a Smart Autoplay lookup is in flight (drives the queue-sheet indicator). */
   autoplayLoading: boolean
+  /** Bounded queue snapshot written to storage; validated on rehydration, never read by the UI. */
+  snapshot?: PersistedQueueSnapshot
 
   playQueue: (tracks: Track[], startIndex?: number, context?: QueueContext) => void
   shufflePlay: (tracks: Track[], context?: QueueContext) => void
+  /** Insert a track right after the active queue position (starts playback when idle). */
+  playNext: (track: Track) => void
+  /** Append a track to the end of the active play order (starts playback when idle). */
+  addToQueue: (track: Track) => void
+  /** Jump to a position in the play order (an upcoming item plays immediately). */
+  jumpToQueue: (orderPosition: number) => void
+  /** Move an upcoming item up or down inside the play order; never crosses the active item. */
+  moveInQueue: (orderPosition: number, delta: -1 | 1) => void
+  /** Remove an upcoming item from the queue. The active track cannot be removed here. */
+  removeFromQueue: (orderPosition: number) => void
   play: () => void
   pause: () => void
   togglePlay: () => void
@@ -104,6 +118,19 @@ let iframeTried = false
 
 /** Guards against two Smart Autoplay lookups running at once (e.g. a `next` racing an auto-advance). */
 let autoplayFetching = false
+/**
+ * The end-of-queue hand-off currently in flight, or 0. Guards against duplicate triggers (a rapid
+ * Next double-click, or an `ended` event firing twice) and lets a newer track / user action cancel
+ * a stale continuation before it starts a track or pauses the wrong one.
+ */
+let activeContinuation = 0
+/** Monotonic token: every started track and every cancelled continuation bumps it, so a late
+ * autoplay result can never append to a queue the user has moved on from. */
+let continuationSeq = 0
+/** Aborts the live continuation lookup on timeout or when the queue changes. */
+let autoplayController: AbortController | null = null
+/** How long a live end-of-queue lookup may hold the loading state before we stop cleanly. */
+const AUTOPLAY_END_TIMEOUT_MS = 6000
 
 /** Recovery budget for one track's failed stream, so retries always end in a clear result. */
 const MAX_RECOVERY_ATTEMPTS = 4
@@ -113,6 +140,119 @@ let backendRetries = 0
 let sourceReplays = 0
 let previewResolves = 0
 let handlingError = false
+
+/** Max tracks kept in the persisted queue snapshot, so storage stays small. */
+const MAX_PERSISTED_QUEUE = 100
+/** Upper bound for the persisted playback position (seconds). */
+const MAX_PERSISTED_POSITION = 24 * 60 * 60
+
+interface PersistedQueueSnapshot {
+  queue: Track[]
+  order: number[]
+  pos: number
+  position: number
+}
+
+/** A queue restored from storage that only needs its source loaded on the first play. */
+let pendingRestore: { trackId: string; position: number } | null = null
+/** Last known position of the active track, captured so persistence writes the right time. */
+let savedPosition = { trackId: '', time: 0 }
+
+/** Validate + trim one persisted track; returns null for anything unsafe or not serializable. */
+function sanitizePersistedTrack(value: unknown): Track | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+  const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+  const artist = typeof raw.artist === 'string' ? raw.artist.trim() : ''
+  const src = typeof raw.src === 'string' ? raw.src.trim() : ''
+  if (!id || id.length > 200 || !title || !artist || !src || src.length > 4000) return null
+  // Blob and script URLs die across reloads (or are unsafe): leave those tracks out of storage.
+  if (/^(?:blob:|javascript:)/i.test(src)) return null
+  const track: Track = { id, title: title.slice(0, 400), artist: artist.slice(0, 400), src }
+  if (typeof raw.albumId === 'string' && raw.albumId) track.albumId = raw.albumId.slice(0, 200)
+  if (typeof raw.trackNumber === 'number' && Number.isFinite(raw.trackNumber)) track.trackNumber = raw.trackNumber
+  if (typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration >= 0) {
+    track.duration = raw.duration
+  }
+  if (typeof raw.artwork === 'string' && raw.artwork && raw.artwork.length <= 4000) track.artwork = raw.artwork
+  if (raw.online === true) track.online = true
+  if (raw.isShortPreview === true) track.isShortPreview = true
+  if (raw.local === true) track.local = true
+  if (typeof raw.addedAt === 'number' && Number.isFinite(raw.addedAt)) track.addedAt = raw.addedAt
+  return track
+}
+
+/** Build a bounded snapshot around the active position; null when anything is unsafe. */
+function buildPersistedSnapshot(
+  queue: Track[],
+  order: number[],
+  pos: number,
+  position: number,
+): PersistedQueueSnapshot | null {
+  if (!Array.isArray(queue) || !Array.isArray(order) || order.length === 0) return null
+  if (!Number.isInteger(pos) || pos < 0 || pos >= order.length) return null
+  if (queue.length > 5000 || order.length > 5000) return null
+  // Keep the current track and as much of the upcoming order as fits the bound.
+  const start = order.length - pos > MAX_PERSISTED_QUEUE ? pos : Math.max(0, order.length - MAX_PERSISTED_QUEUE)
+  const kept = order.slice(start, start + MAX_PERSISTED_QUEUE)
+  const boundedQueue: Track[] = []
+  const remap = new Map<number, number>()
+  const newOrder: number[] = []
+  for (const queueIndex of kept) {
+    if (!Number.isInteger(queueIndex) || queueIndex < 0 || queueIndex >= queue.length) return null
+    const existing = remap.get(queueIndex)
+    if (existing !== undefined) {
+      newOrder.push(existing)
+      continue
+    }
+    const safe = sanitizePersistedTrack(queue[queueIndex])
+    if (!safe) return null
+    const mapped = boundedQueue.length
+    boundedQueue.push(safe)
+    remap.set(queueIndex, mapped)
+    newOrder.push(mapped)
+  }
+  if (boundedQueue.length === 0 || new Set(newOrder).size !== newOrder.length) return null
+  const safePosition = Number.isFinite(position) ? Math.min(MAX_PERSISTED_POSITION, Math.max(0, position)) : 0
+  return { queue: boundedQueue, order: newOrder, pos: pos - start, position: safePosition }
+}
+
+/** Validate a persisted snapshot; corrupted or stale data returns null and is ignored. */
+function validatePersistedSnapshot(value: unknown): PersistedQueueSnapshot | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const queueRaw = raw.queue
+  const orderRaw = raw.order
+  if (!Array.isArray(queueRaw) || !Array.isArray(orderRaw)) return null
+  if (queueRaw.length === 0 || queueRaw.length > MAX_PERSISTED_QUEUE) return null
+  if (orderRaw.length !== queueRaw.length) return null
+  const queue: Track[] = []
+  for (const item of queueRaw) {
+    const track = sanitizePersistedTrack(item)
+    if (!track) return null
+    queue.push(track)
+  }
+  const order: number[] = []
+  const seen = new Set<number>()
+  for (const item of orderRaw) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item >= queue.length || seen.has(item)) {
+      return null
+    }
+    seen.add(item)
+    order.push(item)
+  }
+  const pos = raw.pos
+  if (typeof pos !== 'number' || !Number.isInteger(pos) || pos < 0 || pos >= order.length) return null
+  const current = queue[order[pos]]
+  const rawPosition = raw.position
+  let position =
+    typeof rawPosition === 'number' && Number.isFinite(rawPosition) && rawPosition >= 0
+      ? Math.min(rawPosition, MAX_PERSISTED_POSITION)
+      : 0
+  if (current.duration && current.duration > 0) position = Math.min(position, current.duration + 5)
+  return { queue, order, pos, position }
+}
 
 /** True for the same-origin `/api/music/stream` proxy URL (with or without query tweaks). */
 const isBackendStreamUrl = (url: string): boolean => url.startsWith(`${API_BASE}/stream`)
@@ -172,6 +312,7 @@ const rewindActive = (): void => {
     youtubeAudio.seek(0)
     youtubeAudio.pause()
   } else {
+    engine.pause()
     engine.seek(0)
   }
   useProgress.getState().setTime(0)
@@ -210,10 +351,14 @@ export const usePlayer = create<PlayerState>()(
        * point at the local backend (absent on a static deploy like Vercel) or be an expired
        * public-instance link — so a track saved in an earlier session still plays.
        */
-      const load = async (track: Track, seq: number, autoplay: boolean) => {
+      const load = async (track: Track, seq: number, autoplay: boolean, resumeAt = 0) => {
         const videoId = youtubeIdOf(track.id)
         const src = track.src
-        const cors = track.online === true
+        // Cross-origin media only needs CORS mode when it will pass through the desktop Web Audio
+        // graph. On phones the graph is off and the element plays directly, so requesting CORS on an
+        // online stream is unnecessary and can break background playback when the CDN omits the
+        // header. Local files never request CORS.
+        const cors = track.online === true && audioGraphAllowed()
         streamTried = null
         previewStream = null
         activeStream = null
@@ -245,21 +390,21 @@ export const usePlayer = create<PlayerState>()(
               previewStream = { id: track.id, videoId: full.videoId }
               streamTried = { id: track.id, urls: new Set([full.url]) }
             }
-            activeStream = { id: track.id, url: full.url, cors: true }
-            engine.load(full.url, true)
+            activeStream = { id: track.id, url: full.url, cors }
+            engine.load(full.url, cors, resumeAt)
             if (autoplay) void tryPlay()
             return
           }
           // No full-length source anywhere: play the instant preview rather than skip the track.
           activeStream = { id: track.id, url: src, cors }
-          engine.load(src, cors)
+          engine.load(src, cors, resumeAt)
           if (autoplay) void tryPlay()
           return
         }
 
         if (!videoId) {
           activeStream = { id: track.id, url: src, cors }
-          engine.load(src, cors)
+          engine.load(src, cors, resumeAt)
           if (autoplay) void tryPlay()
           return
         }
@@ -273,13 +418,13 @@ export const usePlayer = create<PlayerState>()(
         if (!resolved) {
           // No direct stream is obtainable at all: hand the exact videoId to the hidden iframe so
           // the track still makes sound instead of being silently skipped.
-          await playViaYouTube(videoId, autoplay)
+          await playViaYouTube(videoId, autoplay, resumeAt)
           return
         }
         tried.add(resolved)
         streamTried = { id: track.id, urls: tried }
         activeStream = { id: track.id, url: resolved, cors: true }
-        engine.load(resolved, true)
+        engine.load(resolved, true, resumeAt)
         if (autoplay) void tryPlay()
       }
 
@@ -303,9 +448,10 @@ export const usePlayer = create<PlayerState>()(
         if (state.id !== get().current?.id) return false
         if (next) {
           state.urls.add(next)
-          activeStream = { id: current.id, url: next, cors: true }
+          const cors = audioGraphAllowed()
+          activeStream = { id: current.id, url: next, cors }
           engine.hold()
-          engine.load(next, true, resumeAt)
+          engine.load(next, cors, resumeAt)
           set({ status: 'playing', loading: true, error: null })
           void tryPlay()
           return true
@@ -348,7 +494,7 @@ export const usePlayer = create<PlayerState>()(
           backendRetries++
           recoveryAttempts++
           const sep = activeUrl.includes('?') ? '&' : '?'
-          playResolved(current, `${activeUrl}${sep}retry=${Date.now()}`, true, resumeAt)
+          playResolved(current, `${activeUrl}${sep}retry=${Date.now()}`, audioGraphAllowed(), resumeAt)
           return true
         }
 
@@ -364,7 +510,7 @@ export const usePlayer = create<PlayerState>()(
               previewStream = { id: current.id, videoId: full.videoId }
               streamTried = { id: current.id, urls: new Set([full.url]) }
             }
-            playResolved(current, full.url, true, resumeAt)
+            playResolved(current, full.url, audioGraphAllowed(), resumeAt)
             return true
           }
         }
@@ -379,7 +525,7 @@ export const usePlayer = create<PlayerState>()(
             tried.add(next)
             streamTried = { id: current.id, urls: tried }
             recoveryAttempts++
-            playResolved(current, next, true, resumeAt)
+            playResolved(current, next, audioGraphAllowed(), resumeAt)
             return true
           }
           recoveryAttempts++
@@ -392,7 +538,7 @@ export const usePlayer = create<PlayerState>()(
         if (current.online && !videoId && sourceReplays < 1) {
           sourceReplays++
           recoveryAttempts++
-          playResolved(current, activeUrl, active?.cors ?? true, resumeAt)
+          playResolved(current, activeUrl, active?.cors ?? audioGraphAllowed(), resumeAt)
           return true
         }
 
@@ -407,7 +553,7 @@ export const usePlayer = create<PlayerState>()(
         ) {
           sourceReplays++
           recoveryAttempts++
-          playResolved(current, current.src, true, resumeAt)
+          playResolved(current, current.src, current.online === true && audioGraphAllowed(), resumeAt)
           return true
         }
 
@@ -418,6 +564,13 @@ export const usePlayer = create<PlayerState>()(
         const { queue, order } = get()
         const track = queue[order[pos]]
         if (!track) return
+        pendingRestore = null
+        savedPosition = { trackId: track.id, time: 0 }
+        // A new track started: any older continuation in flight is now stale.
+        continuationSeq++
+        activeContinuation = 0
+        autoplayController?.abort()
+        autoplayController = null
         set({
           pos,
           current: track,
@@ -436,7 +589,8 @@ export const usePlayer = create<PlayerState>()(
       // from a subset (liked / album / playlist / smart / search); the full library has nothing left.
       const autoplayCandidates = (): Track[] => {
         const { queue, context } = get()
-        if (!context || context.type === 'library' || context.type === 'autoplay') return []
+        // Hub queues are stories/episodes with their own flow: never top them up with library songs.
+        if (!context || context.type === 'library' || context.type === 'autoplay' || context.type === 'hub') return []
         const inQueue = new Set(queue.map((t) => t.id))
         const rest = useLibrary.getState().tracks.filter((t) => !inQueue.has(t.id) && !t.isShortPreview)
         if (rest.length === 0) return []
@@ -460,7 +614,7 @@ export const usePlayer = create<PlayerState>()(
       const autoplayOptions = (): AutoplayOptions => {
         const context = get().context
         if (!context || context.type !== 'search') return {}
-        return { lang: context.lang, keywords: context.keywords, sectionQuery: context.query }
+        return { lang: context.lang, keywords: context.keywords, sectionQuery: context.query, category: context.category }
       }
 
       /**
@@ -493,7 +647,7 @@ export const usePlayer = create<PlayerState>()(
       const screenContinuation = (candidates: Track[]): Track[] => {
         const { queue, order } = get()
         const families = new Set(queue.map(songFamily))
-        for (const track of useHistory.getState().entries) families.add(songFamily(track))
+        for (const entry of useHistory.getState().entries) families.add(songFamily(entry.track))
         // Seed the artist run from the queue's tail, so the cap spans the hand-off.
         const tail = order.length > 0 ? queue[order[order.length - 1]] : undefined
         let runArtist = tail ? normalizeArtist(tail.artist) : ''
@@ -522,8 +676,9 @@ export const usePlayer = create<PlayerState>()(
        * passed (the user started something else while a lookup was in flight), so a late result can
        * never hijack a queue the user has moved on from.
        */
-      const appendToQueue = (tracks: Track[], guardId: string, endedPos: number): boolean => {
+      const appendToQueue = (tracks: Track[], guardId: string, endedPos: number, token?: number): boolean => {
         if (tracks.length === 0) return false
+        if (token !== undefined && token !== continuationSeq) return false
         if (get().current?.id !== guardId || get().pos !== endedPos) return false
         const accepted = screenContinuation(tracks)
         if (accepted.length === 0) return false
@@ -543,14 +698,20 @@ export const usePlayer = create<PlayerState>()(
        * is still the queue's last track (nothing replaced the queue under it).
        */
       const prefetchTopUp = (track: Track) => {
-        if (!get().smartAutoplay || get().repeat !== 'off') return
+        if (!get().smartAutoplay || get().repeat !== 'off') {
+          if (queuedTopUp?.seedId === track.id) queuedTopUp = null
+          return
+        }
         if (queuedTopUp?.seedId === track.id) return
-        const avoid = [...get().queue, ...useHistory.getState().entries]
+        const avoid = [...get().queue, ...useHistory.getState().entries.map((entry) => entry.track)]
         void fetchAutoplayTracks(track, avoid, autoplayOptions())
           .then((tracks) => {
             const order = get().order
             const lastId = order.length > 0 ? get().queue[order[order.length - 1]]?.id : undefined
-            if (lastId === track.id) queuedTopUp = { seedId: track.id, tracks }
+            if (lastId !== track.id) return
+            // Only keep a non-empty batch: an empty prefetch must not block the live lookup at the end.
+            if (tracks.length > 0) queuedTopUp = { seedId: track.id, tracks }
+            else if (queuedTopUp?.seedId === track.id) queuedTopUp = null
           })
           .catch(() => undefined)
       }
@@ -575,7 +736,7 @@ export const usePlayer = create<PlayerState>()(
        * otherwise it is fetched now. Returns false — letting the caller fall back to the library or
        * stop — when it is disabled, already running, offline, or the lookup finds nothing.
        */
-      const topUpWithAutoplay = async (endedPos: number): Promise<boolean> => {
+      const topUpWithAutoplay = async (endedPos: number, signal?: AbortSignal): Promise<boolean> => {
         if (!get().smartAutoplay) return false
         const last = get().current
         if (!last) return false
@@ -583,14 +744,18 @@ export const usePlayer = create<PlayerState>()(
         if (queuedTopUp?.seedId === last.id) {
           const prepared = queuedTopUp.tracks
           queuedTopUp = null
-          return appendToQueue(prepared, last.id, endedPos)
+          if (prepared.length > 0 && appendToQueue(prepared, last.id, endedPos)) return true
+          // The prepared batch was empty or fully screened out. Retry live, unless playback moved on
+          // while we checked — a stale result must never touch a newer queue.
+          if (get().current?.id !== last.id || get().pos !== endedPos) return false
         }
         if (autoplayFetching) return false
         autoplayFetching = true
         set({ autoplayLoading: true })
         try {
-          const avoid = [...get().queue, ...useHistory.getState().entries]
-          const tracks = await fetchAutoplayTracks(last, avoid, autoplayOptions())
+          const avoid = [...get().queue, ...useHistory.getState().entries.map((entry) => entry.track)]
+          const tracks = await fetchAutoplayTracks(last, avoid, { ...autoplayOptions(), signal })
+          if (signal?.aborted) return false
           return appendToQueue(tracks, last.id, endedPos)
         } finally {
           autoplayFetching = false
@@ -603,11 +768,59 @@ export const usePlayer = create<PlayerState>()(
        * tracks), then fall back to the rest of the library, and only stop when neither can add a track.
        */
       const continueAtEnd = async (endedPos: number) => {
+        const state = get()
+        // One hand-off at a time: duplicate `ended` events or a second rapid Next are ignored.
+        if (activeContinuation !== 0) return
+        // Stale trigger: the queue or position already moved on since this request was made.
+        if (state.pos !== endedPos || state.order.length === 0) return
+        const seedId = state.current?.id
+        const token = ++continuationSeq
+        activeContinuation = token
+        const controller = new AbortController()
+        autoplayController = controller
+        let timer = 0
+        let timedOut = false
+        const timeout = new Promise<false>((resolve) => {
+          timer = window.setTimeout(() => {
+            // Deadline hit: cancel the lookup, invalidate this token (so a late result cannot append),
+            // and let the caller fall back to the rest of the library or a clean stop.
+            timedOut = true
+            if (activeContinuation === token) activeContinuation = 0
+            continuationSeq++
+            controller.abort()
+            resolve(false)
+          }, AUTOPLAY_END_TIMEOUT_MS)
+        })
+        // A user action or a new track cancels this hand-off; our own timeout must still end cleanly.
+        const superseded = () =>
+          !timedOut && (token !== continuationSeq || get().pos !== endedPos || get().current?.id !== seedId)
         set({ loading: true })
-        if (await topUpWithAutoplay(endedPos)) { startAt(endedPos + 1); return }
-        if (extendQueue()) { startAt(endedPos + 1); return }
-        rewindActive()
-        set({ status: 'paused', loading: false })
+        try {
+          const continued = await Promise.race([
+            topUpWithAutoplay(endedPos, controller.signal),
+            timeout,
+          ])
+          if (superseded()) return
+          if (continued) {
+            startAt(endedPos + 1)
+            return
+          }
+          if (extendQueue()) {
+            startAt(endedPos + 1)
+            return
+          }
+          // Nothing to continue with (offline / provider miss / library exhausted): stop cleanly.
+          rewindActive()
+          set({ status: 'paused', loading: false, error: null })
+        } catch {
+          if (superseded()) return
+          rewindActive()
+          set({ status: 'paused', loading: false, error: null })
+        } finally {
+          window.clearTimeout(timer)
+          if (autoplayController === controller) autoplayController = null
+          if (activeContinuation === token) activeContinuation = 0
+        }
       }
 
       return {
@@ -643,9 +856,95 @@ export const usePlayer = create<PlayerState>()(
           get().playQueue(tracks, randomIndex(tracks.length), context)
         },
 
+        playNext: (track) => {
+          const { queue, order, pos, current } = get()
+          // Nothing active: start a fresh queue with this track.
+          if (!current || pos < 0 || order.length === 0) {
+            get().playQueue([track], 0, { type: 'library' })
+            return
+          }
+          // Append to `queue` and splice its index right after the active position. `pos` stays
+          // fixed: the active track and its order index do not change.
+          const queueIndex = queue.length
+          const insertAt = pos + 1
+          queuedTopUp = null // a prefetched continuation no longer matches the queue tail
+          set({
+            queue: [...queue, track],
+            order: [...order.slice(0, insertAt), queueIndex, ...order.slice(insertAt)],
+          })
+        },
+
+        addToQueue: (track) => {
+          const { queue, order, pos, current } = get()
+          // Nothing active: start a fresh queue with this track.
+          if (!current || pos < 0 || order.length === 0) {
+            get().playQueue([track], 0, { type: 'library' })
+            return
+          }
+          const queueIndex = queue.length
+          set({ queue: [...queue, track], order: [...order, queueIndex] })
+        },
+
+        jumpToQueue: (orderPosition) => {
+          const { order, pos } = get()
+          if (!Number.isInteger(orderPosition) || orderPosition < 0 || orderPosition >= order.length) return
+          if (orderPosition === pos) return
+          startAt(orderPosition)
+        },
+
+        moveInQueue: (orderPosition, delta) => {
+          const { order, pos } = get()
+          if (!Number.isInteger(orderPosition)) return
+          const target = orderPosition + delta
+          // Keep the active item pinned: upcoming items can only move among themselves.
+          const lowest = pos + 1
+          if (orderPosition < lowest || target < lowest || target >= order.length) return
+          const next = [...order]
+          const moved = next[orderPosition]
+          next[orderPosition] = next[target]
+          next[target] = moved
+          set({ order: next })
+          maybePrefetchTopUp()
+        },
+
+        removeFromQueue: (orderPosition) => {
+          const { queue, order, pos, current } = get()
+          // Only upcoming items can be removed. Removing the active entry would corrupt playback.
+          if (!current || pos < 0) return
+          if (!Number.isInteger(orderPosition) || orderPosition <= pos || orderPosition >= order.length) return
+          // Remove the track from `queue`, then drop its order entry and shift every order index
+          // that pointed past it, so `order` stays a valid permutation of `queue` indices.
+          const removedIndex = order[orderPosition]
+          const nextOrder = order
+            .filter((_, i) => i !== orderPosition)
+            .map((qi) => (qi > removedIndex ? qi - 1 : qi))
+          const nextQueue = queue.filter((_, i) => i !== removedIndex)
+          set({ queue: nextQueue, order: nextOrder })
+          maybePrefetchTopUp()
+        },
+
         play: () => {
           const { current, status, pos } = get()
           if (!current) return
+          // A queue restored from the last session has no loaded source yet: load it now, at the
+          // saved position, and start playback (the user gesture makes autoplay allowed).
+          if (pendingRestore && pendingRestore.trackId === current.id) {
+            const at = pendingRestore.position
+            pendingRestore = null
+            savedPosition = { trackId: current.id, time: at }
+            if (at > 0) {
+              useProgress.getState().reset(current.duration ?? 0)
+              useProgress.getState().setTime(at)
+            }
+            continuationSeq++
+            activeContinuation = 0
+            autoplayController?.abort()
+            autoplayController = null
+            set({ status: 'playing', loading: true, error: null, fatal: false })
+            void load(current, ++loadSeq, true, at)
+            maybePrefetchTopUp()
+            return
+          }
           if (status === 'error') { startAt(pos); return } // source is dead: reload the track
           if (iframeActive()) { youtubeAudio.resume(); return }
           void tryPlay()
@@ -681,7 +980,19 @@ export const usePlayer = create<PlayerState>()(
           else startAt(p)
         },
 
-        hasAutoplayContinuation: () => autoplayCandidates().length > 0,
+        hasAutoplayContinuation: () => {
+          if (autoplayCandidates().length > 0) return true
+          const s = get()
+          // A library queue can still continue through a prefetched Smart Autoplay batch: allow the
+          // crossfade to blend only when that batch is actually ready, never into a cold lookup.
+          return (
+            s.smartAutoplay &&
+            s.repeat === 'off' &&
+            s.current !== null &&
+            queuedTopUp?.seedId === s.current.id &&
+            queuedTopUp.tracks.length > 0
+          )
+        },
 
         resetToLibrary: () => {
           const library = useLibrary.getState().tracks
@@ -697,6 +1008,14 @@ export const usePlayer = create<PlayerState>()(
         },
 
         seek: (seconds) => {
+          // A restored-but-not-yet-loaded queue has no media source: remember the seek until play.
+          if (pendingRestore && pendingRestore.trackId === get().current?.id) {
+            const position = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
+            pendingRestore = { trackId: pendingRestore.trackId, position }
+            savedPosition = { trackId: pendingRestore.trackId, time: position }
+            useProgress.getState().setTime(position)
+            return
+          }
           if (iframeActive()) {
             youtubeAudio.seek(seconds)
             useProgress.getState().setTime(youtubeAudio.currentTime)
@@ -777,7 +1096,10 @@ export const usePlayer = create<PlayerState>()(
               const current = get().current
               if (!current) return
               if (current.online) {
-                const stream = activeStream?.id === current.id ? activeStream : { id: current.id, url: current.src, cors: true }
+                const stream =
+                  activeStream?.id === current.id
+                    ? activeStream
+                    : { id: current.id, url: current.src, cors: current.online === true && audioGraphAllowed() }
                 activeStream = stream
                 engine.hold()
                 engine.load(stream.url, stream.cors, time)
@@ -810,6 +1132,16 @@ export const usePlayer = create<PlayerState>()(
             }
             // Only a track whose retries and fallbacks all failed reaches this point.
             if (recovered) return
+            const failedTrack = get().current
+            if (failedTrack) {
+              recordMonitorEvent({
+                type: 'audio_playback',
+                message: reason,
+                trackId: failedTrack.id,
+                title: failedTrack.title,
+                artist: failedTrack.artist,
+              })
+            }
             errorStreak++
             // A short run of failures means the queue itself is unplayable (offline, a provider that
             // went away, expired stream URLs). Give up rather than skipping through the whole library.
@@ -828,23 +1160,88 @@ export const usePlayer = create<PlayerState>()(
       name: 'monolith:player',
       storage: createScopedStorage(() => localStorage),
       version: 1,
-      partialize: (s) => ({
-        shuffle: s.shuffle,
-        repeat: s.repeat,
-        volume: s.volume,
-        muted: s.muted,
-        smartAutoplay: s.smartAutoplay,
-      }),
+      partialize: (s) => {
+        const position = savedPosition.trackId === s.current?.id ? savedPosition.time : 0
+        const snapshot = s.current ? buildPersistedSnapshot(s.queue, s.order, s.pos, position) : null
+        return {
+          shuffle: s.shuffle,
+          repeat: s.repeat,
+          volume: s.volume,
+          muted: s.muted,
+          smartAutoplay: s.smartAutoplay,
+          ...(snapshot ? { snapshot } : {}),
+        }
+      },
+      // Validate the stored settings and queue snapshot so corrupted or stale data can never
+      // crash playback: any invalid part is simply ignored.
+      merge: (persisted, current) => {
+        const raw = persisted && typeof persisted === 'object' ? (persisted as Record<string, unknown>) : {}
+        const next: PlayerState = { ...current }
+        if (typeof raw.shuffle === 'boolean') next.shuffle = raw.shuffle
+        if (raw.repeat === 'off' || raw.repeat === 'all' || raw.repeat === 'one') next.repeat = raw.repeat
+        if (typeof raw.volume === 'number' && Number.isFinite(raw.volume)) {
+          next.volume = Math.min(1, Math.max(0, raw.volume))
+        }
+        if (typeof raw.muted === 'boolean') next.muted = raw.muted
+        if (typeof raw.smartAutoplay === 'boolean') next.smartAutoplay = raw.smartAutoplay
+        const snapshot = validatePersistedSnapshot(raw.snapshot)
+        if (snapshot) {
+          const currentTrack = snapshot.queue[snapshot.order[snapshot.pos]]
+          if (currentTrack) {
+            next.queue = snapshot.queue
+            next.order = snapshot.order
+            next.pos = snapshot.pos
+            next.current = currentTrack
+            next.context = null
+            next.status = 'paused'
+            next.loading = false
+            next.error = null
+            next.fatal = false
+            pendingRestore = { trackId: currentTrack.id, position: snapshot.position }
+            savedPosition = { trackId: currentTrack.id, time: snapshot.position }
+          }
+        }
+        return next
+      },
     },
   ),
 )
+
+/**
+ * Record the live playback position for the persisted queue snapshot. Called by the audio layer on a
+ * gentle interval and when the page is hidden, so the next visit restores the queue at that point.
+ */
+export function capturePlaybackPosition(): void {
+  const state = usePlayer.getState()
+  if (!state.current) return
+  const time = iframeActive() ? youtubeAudio.currentTime : engine.currentTime
+  if (!Number.isFinite(time) || time < 0) return
+  const position = Math.min(time, MAX_PERSISTED_POSITION)
+  if (savedPosition.trackId === state.current.id && Math.abs(savedPosition.time - position) < 1) return
+  savedPosition = { trackId: state.current.id, time: position }
+  // An empty update runs the persist middleware and writes the new snapshot.
+  usePlayer.setState({})
+}
+
+/** True while audio is actively playing (used to defer disruptive service-worker reloads). */
+export function isPlaybackActive(): boolean {
+  const state = usePlayer.getState()
+  if (state.status === 'playing') return true
+  return iframeActive() && !youtubeAudio.paused
+}
 
 // Account switch: stop playback, drop the queue and load the new account's own preferences, so no
 // track from the previous account stays queued or exposed.
 onScopeChange(() => {
   loadSeq++
   errorStreak = 0
+  pendingRestore = null
+  savedPosition = { trackId: '', time: 0 }
   queuedTopUp = null
+  continuationSeq++
+  activeContinuation = 0
+  autoplayController?.abort()
+  autoplayController = null
   streamTried = null
   previewStream = null
   activeStream = null

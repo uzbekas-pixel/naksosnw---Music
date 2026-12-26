@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { BackIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
-import { artistKey, decodeArtistParam, parseArtists, withImageVersion } from '@/lib/artists'
+import { artistKey, decodeArtistParam, parseArtists } from '@/lib/artists'
+import { useArtistImage } from '@/hooks/useArtistImage'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
@@ -35,14 +36,11 @@ function HeroFallback() {
 }
 
 /**
- * Hero image: the shared admin-provided artist portrait when one is set, otherwise the clean dark
- * surface. No external photo lookup is made.
+ * Hero image: a manually set / shared artist portrait when one exists, otherwise an automatically
+ * fetched free-catalog portrait, otherwise the clean dark surface.
  */
 function HeroArt({ name }: { name: string }) {
-  // The stored `updatedAt` is appended as `?v=` so a replaced portrait is re-fetched instead of
-  // served from the image cache.
-  const override = useArtistOverrides((s) => s.artistOverrides[artistKey(name)])
-  const photo = withImageVersion(override?.imageUrl, override?.updatedAt)
+  const { src: photo, onError } = useArtistImage(name)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (photo && failedSrc !== photo) {
@@ -52,7 +50,10 @@ function HeroArt({ name }: { name: string }) {
         alt=""
         draggable={false}
         decoding="async"
-        onError={() => setFailedSrc(photo)}
+        onError={() => {
+          setFailedSrc(photo)
+          onError()
+        }}
         className="h-full w-full object-cover object-[center_20%]"
       />
     )
@@ -122,7 +123,6 @@ function ArtistTrackCard({
   // Only the active tile reacts to play/pause, so the rest stay inert.
   const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
   const seconds = useTrackDuration(track)
-  const badge = track.local ? t('badge.local') : track.online ? t('badge.online') : null
 
   return (
     <li className="snap-start">
@@ -173,7 +173,6 @@ function ArtistTrackCard({
           <span className={`block truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>{track.title}</span>
           <span className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-dim">
             <span className="tnum">{seconds ? formatTime(seconds) : '–:––'}</span>
-            {badge && <span className="uppercase tracking-wider text-dim/70">{badge}</span>}
           </span>
         </span>
 
@@ -201,8 +200,7 @@ function formatLength(seconds: number): string {
 }
 
 /**
- * Clean artist stats panel: track count, total length and the library-vs-online breakdown.
- * The panel always shows these numbers (no bio description block).
+ * Clean artist stats panel: track count and total length, without splitting tracks by source.
  */
 function ArtistStats({ tracks }: { tracks: Track[] }) {
   const t = useT()
@@ -210,25 +208,19 @@ function ArtistStats({ tracks }: { tracks: Track[] }) {
 
   const stats = useMemo(() => {
     let total = 0
-    let library = 0
-    let online = 0
     for (const track of tracks) {
       total += durations[track.src] ?? track.duration ?? 0
-      if (track.online) online += 1
-      else library += 1
     }
-    return { count: tracks.length, total, library, online }
+    return { count: tracks.length, total }
   }, [tracks, durations])
 
   return (
     <section className="mt-10" aria-label={t('artist.stats.title')}>
       <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-dim">{t('artist.stats.title')}</h2>
       <div className="hairline rounded-md bg-raised/40 p-5">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-5">
           <Stat label={t('artist.stats.tracks')} value={String(stats.count)} />
           <Stat label={t('artist.stats.length')} value={stats.total > 0 ? formatLength(stats.total) : '–'} />
-          <Stat label={t('artist.stats.library')} value={String(stats.library)} />
-          <Stat label={t('artist.stats.online')} value={String(stats.online)} />
         </dl>
       </div>
     </section>
@@ -298,7 +290,15 @@ export function ArtistView() {
 
   const context = useMemo<QueueContext>(() => ({ type: 'artist', name: artistName }), [artistName])
 
-  const currentId = usePlayer((s) => s.current?.id ?? null)
+  const currentTrack = usePlayer((s) => s.current)
+  const currentId = currentTrack?.id ?? null
+  const isPlaying = usePlayer((s) => s.status === 'playing')
+
+  // The main artist button reflects this artist's own playback, not only any song playing app-wide.
+  const currentMatchesArtist = currentTrack
+    ? artistTracks.some((track) => track.id === currentTrack.id) || creditsArtist(currentTrack, key)
+    : false
+  const playingArtist = isPlaying && currentMatchesArtist
 
   // Tile body: select the track (if needed) and open the full-screen player.
   const openTrack = useCallback(
@@ -334,14 +334,34 @@ export function ArtistView() {
     return (
       <section className="pt-5">
         <EmptyState title={t('artist.notFound')} body={t('artist.notFound.body')} />
-        <Link to="/" className="text-sm text-accent">{t('action.back')}</Link>
+        <button
+          type="button"
+          onClick={() => navigateBack(navigate, location, '/')}
+          className="text-sm text-accent"
+        >
+          {t('action.back')}
+        </button>
       </section>
     )
   }
 
   const play = () => {
-    usePlayer.setState({ shuffle: false }) // "Play" means in order
-    usePlayer.getState().playQueue(artistTracks, 0, context)
+    const player = usePlayer.getState()
+    if (playingArtist && player.current) {
+      player.pause()
+      return
+    }
+    // If this artist's track is active but paused/stopped/errored, resume it cleanly.
+    const activeIndex = player.current
+      ? artistTracks.findIndex((track) => track.id === player.current?.id)
+      : -1
+    if (activeIndex >= 0 && player.status !== 'playing') {
+      player.play()
+      return
+    }
+    // Otherwise start this artist's catalogue in order from the first track.
+    usePlayer.setState({ shuffle: false })
+    player.playQueue(artistTracks, 0, context)
   }
 
   // Prefer the origin the linking view recorded in `location.state` — a deep arrival (search → artist
@@ -388,10 +408,12 @@ export function ArtistView() {
             <button
               type="button"
               onClick={play}
+              aria-label={playingArtist ? t('action.pause') : t('action.play')}
+              aria-pressed={playingArtist}
               className="mt-4 inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90"
             >
-              <PlayIcon size={16} />
-              {t('action.play')}
+              {playingArtist ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+              {playingArtist ? t('action.pause') : t('action.play')}
             </button>
           </div>
         </header>
@@ -410,7 +432,7 @@ export function ArtistView() {
             so the whole catalogue is browsable with a sideways swipe instead of a very tall page. */}
         <ul
           data-no-swipe
-          className="grid snap-x grid-flow-col grid-rows-3 auto-cols-[85%] gap-3 overflow-x-auto pb-1 sm:auto-cols-[320px]"
+          className="grid snap-x grid-flow-col grid-rows-3 auto-cols-[85%] gap-3 overflow-x-auto pb-3 sm:auto-cols-[320px]"
         >
           {artistTracks.map((track, i) => (
             <ArtistTrackCard

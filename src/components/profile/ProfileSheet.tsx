@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { ChevronRightIcon, CloseIcon, HeartIcon, ListIcon, NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { BackIcon, CameraIcon, EqualizerIcon, ListPlusIcon, PencilIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
@@ -7,6 +8,7 @@ import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { IconButton } from '@/components/ui/IconButton'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { useT } from '@/lib/i18n'
+import { authErrorMessage } from '@/lib/authMessages'
 import { USERNAME_PATTERN } from '@/services/profiles'
 import { useAuth } from '@/store/auth'
 import { useHistory } from '@/store/history'
@@ -107,7 +109,7 @@ export function ProfileSheet() {
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
   // Most recently played (the tail of the session history), falling back to the live queue item.
-  const featured = entries.length > 0 ? entries[entries.length - 1] : current
+  const featured = entries.length > 0 ? entries[entries.length - 1].track : current
 
   const [view, setView] = useState<View>('main')
   const [draftName, setDraftName] = useState('')
@@ -117,17 +119,13 @@ export function ProfileSheet() {
   const [localError, setLocalError] = useState('')
   const [confirmSignOut, setConfirmSignOut] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, panelRef)
 
   const displayName = name || email?.split('@')[0] || ''
   const isCurrent = featured != null && current?.id === featured.id
-  // Translate the auth store's username error strings into the active language.
-  const shownError =
-    localError ||
-    (error === 'That username is already taken.'
-      ? t('auth.usernameTaken')
-      : error === 'Username must be 3-24 characters: letters, numbers or underscore.'
-        ? t('auth.usernameInvalid')
-        : error)
+  // Localize auth / profile validation errors for the active language.
+  const shownError = localError || authErrorMessage(t, error) || ''
 
   // Closing also drops any in-progress sub-view, so reopening always starts on the profile.
   const handleClose = useCallback(() => {
@@ -230,6 +228,7 @@ export function ProfileSheet() {
       />
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
         <div
+          ref={panelRef}
           role="dialog"
           aria-modal="true"
           aria-label={t('auth.account')}

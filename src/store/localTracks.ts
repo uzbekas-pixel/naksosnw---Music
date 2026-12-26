@@ -74,13 +74,40 @@ function newId(): string {
   return `local-${uuid}`
 }
 
-/** Object URLs are created once per session per track, so `track.src` stays stable while playing. */
-function attach(rec: LocalTrackRecord) {
-  records.set(rec.id, rec)
-  objectUrls.set(rec.id, {
-    audio: URL.createObjectURL(rec.audio),
-    cover: rec.cover ? URL.createObjectURL(rec.cover) : undefined,
-  })
+/**
+ * Object URLs are created once per session per track, so `track.src` stays stable while playing.
+ * A corrupt or incomplete stored record (missing id / title / artist / audio blob) is skipped and
+ * logged instead of failing the whole load, so every other imported track stays visible.
+ */
+function attach(rec: LocalTrackRecord): boolean {
+  try {
+    if (
+      !rec ||
+      typeof rec.id !== 'string' ||
+      !rec.id ||
+      typeof rec.title !== 'string' ||
+      typeof rec.artist !== 'string' ||
+      !(rec.audio instanceof Blob)
+    ) {
+      console.warn('[local] skipped an unreadable stored track record', rec && typeof rec.id === 'string' ? rec.id : '')
+      return false
+    }
+    const audio = URL.createObjectURL(rec.audio)
+    let cover: string | undefined
+    if (rec.cover instanceof Blob) {
+      try {
+        cover = URL.createObjectURL(rec.cover)
+      } catch {
+        cover = undefined // a broken cover must not hide the playable audio
+      }
+    }
+    records.set(rec.id, rec)
+    objectUrls.set(rec.id, { audio, cover })
+    return true
+  } catch (err) {
+    console.warn('[local] skipped an unreadable stored track record', err)
+    return false
+  }
 }
 
 function toTrack(rec: LocalTrackRecord): Track | null {

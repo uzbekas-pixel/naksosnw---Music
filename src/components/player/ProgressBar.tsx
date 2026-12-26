@@ -20,7 +20,11 @@ export function ProgressBar({ showTimes = true, compact = false }: { showTimes?:
   return (
     <div className={`flex w-full items-center ${compact ? 'gap-2' : 'gap-3'}`}>
       {showTimes && (
-        <span className={`tnum w-10 text-right font-mono text-dim ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+        <span
+          className={`tnum shrink-0 select-none text-right font-mono text-dim transition-colors duration-150 motion-reduce:transition-none ${
+            compact ? 'w-11 text-[10px]' : 'w-10 text-[11px]'
+          }`}
+        >
           {formatTime(shownTime)}
         </span>
       )}
@@ -37,7 +41,11 @@ export function ProgressBar({ showTimes = true, compact = false }: { showTimes?:
         onCommit={(v) => seek(v * duration)}
       />
       {showTimes && (
-        <span className={`tnum w-10 font-mono text-dim ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+        <span
+          className={`tnum shrink-0 select-none font-mono text-dim transition-colors duration-150 motion-reduce:transition-none ${
+            compact ? 'w-11 text-[10px]' : 'w-10 text-[11px]'
+          }`}
+        >
           {formatTime(duration)}
         </span>
       )}

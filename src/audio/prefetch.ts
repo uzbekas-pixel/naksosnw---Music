@@ -1,4 +1,5 @@
 import { engine } from '@/audio/engine'
+import { audioGraphAllowed } from '@/audio/graph'
 import { youtubeAudio } from '@/audio/youtube'
 import { nextPosition } from '@/audio/queue'
 import { isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
@@ -78,20 +79,20 @@ async function warmTrack(track: Track, seq: number): Promise<void> {
     const full = await resolveFullLength(track).catch(() => null)
     if (seq !== warmSeq || warmedId !== track.id) return
     if (full) {
-      warmUp(full.url, true)
+      warmUp(full.url, audioGraphAllowed())
       return
     }
-    warmUp(track.src, track.online === true)
+    warmUp(track.src, track.online === true && audioGraphAllowed())
     return
   }
 
   const videoId = youtubeIdOf(track.id)
   if (!videoId) {
-    warmUp(track.src, track.online === true)
+    warmUp(track.src, track.online === true && audioGraphAllowed())
     return
   }
   const url = await resolveStreamSrc(videoId).catch(() => null)
-  if (url && seq === warmSeq && warmedId === track.id) warmUp(url, true)
+  if (url && seq === warmSeq && warmedId === track.id) warmUp(url, audioGraphAllowed())
 }
 
 function prefetch(track: Track | null): void {

@@ -24,17 +24,24 @@
  */
 
 import type { Track } from '@/data/types'
+import { currentLanguage, t } from '@/lib/i18n'
 import { defaultCover } from '@/services/defaultCovers'
 import { peek, put } from '@/services/onlineCache'
 import {
   cleanTrackMetadata,
+  DUPLICATE_WINDOW_SECONDS,
+  foldText,
   hasDerivativeEdit,
   isGenericTrackTitle,
-  isSameTrack,
+  normalizeArtist,
+  normalizeCoreTitle,
+  trackIdentityKey,
+  variantNoise,
 } from '@/services/trackMetadata'
 import {
   isYouTubeUrl,
   parseTrackTitle,
+  queryTerms,
   rankEntries,
   VIDEO_ID,
   youtubePlaylistId,
@@ -83,34 +90,97 @@ const ARTIST_PAGE_LIMIT = 80
 const PROVIDER_COOLDOWN_MS = 60_000
 /** Online search/artist/discovery results are cached this long before a background revalidation. */
 const SEARCH_TTL_MS = 12 * 60 * 1000
-/**
- * How long the Deezer / iTunes catalog oracles get before a search proceeds without them. They run in
- * parallel with the provider chain, so a slow catalogue must never hold up an answer the providers
- * have already produced — past this deadline the search continues on whatever it has.
- */
-const CATALOG_TIMEOUT_MS = 3000
+/** The free Deezer / iTunes metadata search gets this long before a search proceeds without it. */
+const METADATA_TIMEOUT_MS = 2500
+/** How many clean metadata rows one search asks each catalogue for. */
+const METADATA_SEARCH_LIMIT = 10
+/** A YouTube video must be within this many seconds of the official track length to be played. */
+const MAX_DURATION_TOLERANCE_SECONDS = 15
+/** How long a metadata track -> verified YouTube video mapping stays warm in the session cache. */
+const FULL_LENGTH_MAPPING_TTL_MS = 6 * 60 * 60 * 1000
 /**
  * How long the local extractor gets on its own before the public YouTube providers are started in
  * parallel. A fast backend still wins outright; a slow one can no longer stall the answer.
  */
 const BACKEND_HEAD_START_MS = 1200
-/** Extra budget for the "canonical song" promotion lookup, counted from the start of the search. */
-const PROMOTE_TIMEOUT_MS = 5000
 
 /** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
 const YT_TRACK_ID = /^yt-([\w-]{11})$/
+
+/** Intrinsic cleaning/quality metadata kept per track object while results are ranked and merged. */
+interface TrackQuality {
+  /** Raw noise score from `variantNoise` before cleaning (lyric/clip tags, noisy prefixes). */
+  noise: number
+  score: number
+  derivative: boolean
+}
+
+const qualityMeta = new WeakMap<Track, TrackQuality>()
+/** Active UI language tag, used for localized server-side fallback labels. */
+function uiLanguageTag(): string {
+  try {
+    return currentLanguage()
+  } catch {
+    return 'en'
+  }
+}
+/** Counts failed provider requests so an all-failed search can be told apart from "no results". */
+let networkFailures = 0
+/** Noise level that marks a row as a noisy variant, merged even when its duration differs. */
+const NOISE_MERGE_THRESHOLD = 15
+
+/** A catalogue / full-length provider row (not a raw YouTube re-upload). */
+function isCanonicalSourceId(id: string): boolean {
+  return /^(?:dz|it|au)-/.test(id)
+}
+
+/** Quality of a raw row: clean metadata and standard full-song length score higher; noisy tags sink. */
+function rawTrackQuality(track: Track): TrackQuality {
+  const noise = variantNoise(track.title, track.artist)
+  const raw = `${track.title} ${track.artist}`
+  let score = 0
+  if (/\bofficial\s+(?:audio|music\s+audio)\b/i.test(raw)) score += 25
+  if (isCanonicalSourceId(track.id)) score += 30
+  if (track.local) score += 15
+  const duration = track.duration ?? 0
+  if (duration > 0) {
+    if (duration >= 120 && duration <= 480) score += 30
+    else if (duration >= 90) score += 8
+    else if (duration < 60) score -= 60
+    else score -= 10
+  }
+  score -= Math.min(240, noise)
+  return { noise, score, derivative: hasDerivativeEdit(raw) }
+}
+
+function qualityScore(track: Track, keepDerivative: boolean): number {
+  const meta = qualityMeta.get(track)
+  if (!meta) return 0
+  return meta.score - (!keepDerivative && meta.derivative ? 60 : 0)
+}
+
+/** Copy the quality metadata from a source track onto a re-built clone (e.g. a merged row). */
+function carryQuality(from: Track, to: Track): Track {
+  const meta = qualityMeta.get(from)
+  if (meta) qualityMeta.set(to, meta)
+  return to
+}
 
 /**
  * Every discovered track passes through here before it reaches the UI or the queue: the title and
  * artist are run through the central `cleanTrackMetadata` sanitiser, and pure compilation / SEO
  * spam — a row whose cleaned title is empty or reads like "Romantic Uzbek Pop Hit" — is dropped.
+ * The raw row's noise/quality is remembered so the result pass can prefer the canonical variant.
  * `null` means the row was not worth keeping.
  */
 function sanitizeTrack(track: Track | null): Track | null {
   if (!track) return null
+  const previous = qualityMeta.get(track)
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
   if (!title || isGenericTrackTitle(title)) return null
-  return { ...track, title, artist: artist || track.artist }
+  const clean: Track = { ...track, title, artist: artist || track.artist }
+  qualityMeta.set(clean, previous ?? rawTrackQuality(track))
+  return clean
 }
 
 /** The video id behind a `yt-<id>` track id, or null for the other providers. */
@@ -244,6 +314,173 @@ const FULL_LENGTH_CACHE_TTL_MS = 8 * 60 * 1000
 const FULL_LENGTH_MISS_TTL_MS = 2 * 60 * 1000
 const fullLengthCache = new Map<string, { value: FullLengthStream | null; at: number }>()
 
+function cacheFullLength(trackId: string, value: FullLengthStream | null): void {
+  fullLengthCache.set(trackId, { value, at: Date.now() })
+  if (fullLengthCache.size > 80) {
+    const oldest = [...fullLengthCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, fullLengthCache.size - 80)
+    for (const [key] of oldest) fullLengthCache.delete(key)
+  }
+}
+
+/* --------------------------- strict artist / title / duration verification --------------------- */
+
+/** Tokens of a folded comparison string. */
+function foldedTokens(value: string): string[] {
+  return foldText(value).split(' ').filter(Boolean)
+}
+
+/** Strict artist ownership: the canonical and candidate artist credits must token-match. */
+function artistMatchesExpected(candidateArtist: string, expectedArtist: string): boolean {
+  const candidate = foldedTokens(candidateArtist)
+  const expected = foldedTokens(expectedArtist)
+  if (candidate.length === 0 || expected.length === 0) return false
+  if (normalizeArtist(candidateArtist) === normalizeArtist(expectedArtist)) return true
+  const candidateSet = new Set(candidate)
+  const expectedSet = new Set(expected)
+  return expected.every((token) => candidateSet.has(token)) || candidate.every((token) => expectedSet.has(token))
+}
+
+/** Strict title match on the canonical core title (folds punctuation, feat, sequel and edits). */
+function titleMatchesExpected(candidateTitle: string, expectedTitle: string): boolean {
+  const candidate = normalizeCoreTitle(candidateTitle)
+  const expected = normalizeCoreTitle(expectedTitle)
+  if (!candidate || !expected) return false
+  if (candidate === expected) return true
+  const candidateTokens = new Set(candidate.split(' ').filter(Boolean))
+  return expected.split(' ').every((token) => candidateTokens.has(token))
+}
+
+/** Whether a candidate row names the canonical artist and song. */
+function songMatchesCanonical(
+  candidate: Pick<Track, 'artist' | 'title'>,
+  canonical: { artist: string; title: string },
+): boolean {
+  return (
+    artistMatchesExpected(candidate.artist, canonical.artist) &&
+    titleMatchesExpected(candidate.title, canonical.title)
+  )
+}
+
+/** Official duration check: both lengths must exist and stay within the strict ±15s tolerance. */
+function durationMatchesOfficial(candidateDuration: number | undefined, officialDuration: number): boolean {
+  if (!officialDuration || officialDuration <= 0) return true
+  if (!candidateDuration || candidateDuration <= 0) return false
+  return Math.abs(candidateDuration - officialDuration) <= MAX_DURATION_TOLERANCE_SECONDS
+}
+
+/** Non-studio wording that disqualifies a full-length match unless the canonical title asks for it. */
+const CLIP_NOISE =
+  /\b(loop|1\s*hour|10\s*hours?|hour|mashup|medley|teaser|snippet|shorts?|karaoke|instrumental|nightcore|slowed|reverb|sped\s*up|speed\s*up|bass\s*boosted|reaction|cover|live)\b|#\w+/i
+
+function isNoisyUploadTitle(candidateTitle: string, canonicalTitle: string): boolean {
+  if (CLIP_NOISE.test(canonicalTitle)) return false
+  return CLIP_NOISE.test(candidateTitle)
+}
+
+/** Whether a clean metadata row belongs to the searched artist / song. */
+function metadataMatchesQuery(track: Track, query: string): boolean {
+  const terms = queryTerms(query)
+  if (terms.length === 0) return true
+  const titleHay = foldText(track.title)
+  const artistHay = foldText(track.artist)
+  const allHay = `${titleHay} ${artistHay}`
+  if (!terms.every((term) => allHay.includes(term))) return false
+  return terms.some((term) => artistHay.includes(term) || titleHay.split(' ')[0]?.startsWith(term))
+}
+
+/**
+ * Free metadata catalog search (Deezer + iTunes, both key-less). Runs in parallel with the YouTube
+ * provider and fails soft: a timeout, rate limit or error simply yields an empty list.
+ */
+async function metadataCatalogSearch(query: string, limit: number, signal?: AbortSignal): Promise<Track[]> {
+  if (signal?.aborted) return []
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), METADATA_TIMEOUT_MS)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+  try {
+    const settled = await Promise.allSettled([
+      searchTracks(query, limit, controller.signal),
+      itunesSearch(query, limit, controller.signal),
+    ])
+    const candidates: Track[] = []
+    for (const result of settled) {
+      if (result.status === 'fulfilled') candidates.push(...result.value)
+    }
+    return normalizeResults(candidates.filter((row) => metadataMatchesQuery(row, query)), limit, query)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * Merge clean metadata discovery rows with full-length provider rows. When a provider result is
+ * the same song and its length is within ±15s of the official duration, the metadata row adopts
+ * the provider's YouTube id so playback streams the full track directly; unmatched metadata rows
+ * stay as preview-backed discovery rows that upgrade on play via `resolveFullLength`.
+ */
+function mergeMetadataWithProvider(metadata: Track[], provider: Track[]): Track[] {
+  const out: Track[] = []
+  const used = new Set<number>()
+  for (const meta of metadata) {
+    // Pick the cleanest matching provider row, so a noisy re-upload is never chosen over a clean one.
+    let ytIndex = -1
+    let bestQuality = Number.NEGATIVE_INFINITY
+    for (let index = 0; index < provider.length; index++) {
+      if (used.has(index)) continue
+      const row = provider[index]
+      if (
+        isPreviewTrack(row) ||
+        !songMatchesCanonical(row, meta) ||
+        !durationMatchesOfficial(row.duration, meta.duration ?? 0)
+      ) {
+        continue
+      }
+      const quality = qualityScore(row, false)
+      if (ytIndex === -1 || quality > bestQuality) {
+        ytIndex = index
+        bestQuality = quality
+      }
+    }
+    if (ytIndex >= 0) {
+      used.add(ytIndex)
+      const full = provider[ytIndex]
+      if (youtubeIdOf(full.id)) {
+        const merged: Track = {
+          ...meta,
+          id: full.id,
+          src: full.src,
+          title: meta.title,
+          artist: meta.artist,
+          artwork: meta.artwork ?? full.artwork,
+          duration: meta.duration ?? full.duration,
+        }
+        out.push(carryQuality(meta, merged))
+        continue
+      }
+    }
+    out.push(meta)
+  }
+  provider.forEach((row, index) => {
+    if (used.has(index) || isPreviewTrack(row)) return
+    out.push(row)
+  })
+  // Only fall back to provider preview rows when the metadata catalogues gave nothing at all.
+  if (metadata.length === 0) {
+    provider.forEach((row, index) => {
+      if (!used.has(index) && isPreviewTrack(row)) out.push(row)
+    })
+  }
+  return out
+}
+
+/**
+ * Resolve the full-length stream behind a metadata-discovered track. The YouTube result must name
+ * the same artist and song AND its duration must be within ±15s of the official track length, so a
+ * wrong song, a short snippet, or an hour-long loop/mashup is never played. Verified metadata ->
+ * YouTube video mappings are kept in the shared session cache for near-instant replays.
+ */
 export async function resolveFullLength(
   track: Track,
   signal?: AbortSignal,
@@ -258,21 +495,43 @@ export async function resolveFullLength(
     fullLengthCache.delete(track.id)
   }
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
-  const targetDuration = track.duration && track.duration > 0 ? track.duration : 0
-  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal, targetDuration)
-  const candidates = results.filter((row) => !isPreviewTrack(row) && sameSong(row, { artist, title }))
-  const gap = (row: Track) => {
-    if (targetDuration <= 0) return 0
-    return row.duration && row.duration > 0 ? Math.abs(row.duration - targetDuration) : Number.POSITIVE_INFINITY
+  const canonical = { artist, title }
+  const targetDuration = track.duration && track.duration > 0 ? Math.round(track.duration) : 0
+  const mappingKey = `full:${normalizeArtist(artist)}::${normalizeCoreTitle(title)}:${targetDuration}`
+
+  // A previous verified metadata -> YouTube mapping skips the search entirely on replays.
+  if (!force) {
+    const mapped = peek<{ videoId: string }>(mappingKey, FULL_LENGTH_MAPPING_TTL_MS)
+    if (mapped && !mapped.stale) {
+      const url = await resolveStreamSrc(mapped.value.videoId, undefined, signal)
+      if (url) {
+        const result: FullLengthStream = { url, videoId: mapped.value.videoId }
+        cacheFullLength(track.id, result)
+        return result
+      }
+    }
   }
-  // Results are ranked studio-audio first. Keep that order whenever a candidate's length is close to
-  // the known track, so a slightly closer music video / clip cannot jump over a clean studio source.
-  const match =
-    targetDuration > 0
-      ? (candidates.find((row) => gap(row) <= 5) ?? candidates[0])
-      : candidates[0]
+
+  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal, targetDuration, {
+    skipOracles: true,
+  })
+  const candidates = results.filter(
+    (row) =>
+      !isPreviewTrack(row) &&
+      songMatchesCanonical(row, canonical) &&
+      durationMatchesOfficial(row.duration, targetDuration) &&
+      !isNoisyUploadTitle(row.title, title),
+  )
+  const gap = (row: Track) =>
+    targetDuration > 0 && row.duration && row.duration > 0
+      ? Math.abs(row.duration - targetDuration)
+      : Number.POSITIVE_INFINITY
+  // Prefer verified YouTube-backed rows, closest duration first; keep provider order on ties.
+  const youtubeCandidates = candidates.filter((row) => youtubeIdOf(row.id))
+  const pool = youtubeCandidates.length > 0 ? youtubeCandidates : candidates
+  const match = targetDuration > 0 ? pool.slice().sort((a, b) => gap(a) - gap(b))[0] : pool[0]
   if (!match) {
-    fullLengthCache.set(track.id, { value: null, at: Date.now() })
+    cacheFullLength(track.id, null)
     return null
   }
   const videoId = youtubeIdOf(match.id)
@@ -280,14 +539,11 @@ export async function resolveFullLength(
   if (videoId) {
     const url = await resolveStreamSrc(videoId, undefined, signal)
     result = url ? { url, videoId } : null
+    if (result) put(mappingKey, { videoId } satisfies { videoId: string })
   } else {
     result = match.src ? { url: match.src } : null
   }
-  fullLengthCache.set(track.id, { value: result, at: Date.now() })
-  if (fullLengthCache.size > 80) {
-    const oldest = [...fullLengthCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, fullLengthCache.size - 80)
-    for (const [key] of oldest) fullLengthCache.delete(key)
-  }
+  cacheFullLength(track.id, result)
   return result
 }
 
@@ -310,12 +566,16 @@ async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS, signal?: AbortSig
   signal?.addEventListener('abort', onAbort)
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
-    if (!res.ok) return null
+    if (!res.ok) {
+      networkFailures++
+      return null
+    }
     const data = (await res.json()) as (T & { error?: unknown }) | null
     // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
     if (!data || typeof data !== 'object' || 'error' in data) return null
     return data
   } catch {
+    networkFailures++
     return null
   } finally {
     clearTimeout(timer)
@@ -450,6 +710,9 @@ interface ItunesTrack {
   trackName?: string
   previewUrl?: string
   trackTimeMillis?: number
+  artworkUrl100?: string
+  /** ISO-8601 release timestamp supplied by the iTunes catalogue. */
+  releaseDate?: string
 }
 
 interface ItunesResponse {
@@ -465,14 +728,17 @@ interface ItunesResponse {
 function itunesToTrack(hit: ItunesTrack): Track | null {
   if (!hit.trackId || !hit.trackName || !hit.previewUrl?.startsWith('https://')) return null
   const id = `it-${hit.trackId}`
+  const artwork = hit.artworkUrl100?.replace('100x100bb', '600x600bb')
+  const parsedRelease = hit.releaseDate ? Date.parse(hit.releaseDate) : NaN
   return sanitizeTrack({
     id,
     title: hit.trackName,
-    artist: hit.artistName ?? 'Unknown artist',
+    artist: hit.artistName ?? t('fallback.unknownArtist'),
     src: hit.previewUrl,
-    artwork: defaultCover(id),
+    artwork: artwork?.startsWith('https://') ? artwork : defaultCover(id),
     duration: hit.trackTimeMillis && hit.trackTimeMillis > 0 ? Math.round(hit.trackTimeMillis / 1000) : undefined,
     online: true,
+    ...(Number.isFinite(parsedRelease) && parsedRelease > 0 ? { releaseDate: parsedRelease } : {}),
   })
 }
 
@@ -492,15 +758,16 @@ async function itunesSearch(query: string, limit: number, signal?: AbortSignal):
 function toTrack(dz: DeezerTrack): Track | null {
   if (!dz.id || !dz.title || !dz.preview) return null
   const id = `dz-${dz.id}`
+  const artwork = dz.album?.cover_big || dz.album?.cover_medium
   return sanitizeTrack({
     id,
     title: dz.title,
-    artist: dz.artist?.name ?? 'Unknown artist',
+    artist: dz.artist?.name ?? t('fallback.unknownArtist'),
     src: dz.preview,
-    artwork: defaultCover(id),
+    artwork: artwork?.startsWith('https://') ? artwork : defaultCover(id),
     // Deezer reports the *full* song length, not the 30-second preview's. Keeping it lets the
-    // lrclib.net lookup match on the real duration (and a preview offset be measured against it),
-    // instead of the 0 that would otherwise leave the lyrics query unanchored.
+    // lrclib.net lookup match on the real duration and the full-length resolver verify the
+    // matching YouTube video's length against the official track duration.
     duration: dz.duration && dz.duration > 0 ? dz.duration : undefined,
     online: true,
   })
@@ -523,6 +790,67 @@ export async function searchTracks(query: string, limit = PAGE_LIMIT, signal?: A
     signal,
   )
   return mapAll(data?.data)
+}
+
+/**
+ * New Releases shelf: uses the existing iTunes Search catalogue because its song rows carry a real
+ * ISO `releaseDate`. Queries up to four preferred artist names, keeps only rows whose artist matches
+ * the requested artist, and sorts newest first. When no preferred artist yields a dated release it
+ * falls back to iTunes' general recent-music search; dated rows are never synthesized. Results are
+ * cached with the same tiers as other online lookups.
+ */
+const NEW_RELEASE_TTL_MS = 15 * 60 * 1000
+
+export async function searchNewReleases(
+  preferredArtists: string[],
+  limit = 10,
+  signal?: AbortSignal,
+): Promise<Track[]> {
+  const artists = Array.from(new Set(preferredArtists.map((name) => name.trim()).filter(Boolean))).slice(0, 4)
+  const key = `new-releases:${limit}:${artists.join('|').toLowerCase()}`
+  const hit = peek<Track[]>(key, NEW_RELEASE_TTL_MS)
+  if (hit && !hit.stale) return hit.value
+
+  const load = async (requestSignal?: AbortSignal): Promise<Track[]> => {
+    let picks: Track[] = []
+    if (artists.length > 0) {
+      const settled = await Promise.allSettled(artists.map((name) => itunesSearch(name, 20, requestSignal)))
+      for (let i = 0; i < settled.length; i++) {
+        const result = settled[i]
+        if (result.status !== 'fulfilled') continue
+        const expected = artists[i]
+        for (const track of result.value) {
+          if (typeof track.releaseDate !== 'number' || !Number.isFinite(track.releaseDate)) continue
+          if (!artistMatchesExpected(track.artist, expected)) continue
+          picks.push(track)
+        }
+      }
+    }
+    if (picks.length === 0) {
+      const fallback = await itunesSearch('new music releases', 25, requestSignal).catch(() => [])
+      picks = fallback.filter(
+        (track) => typeof track.releaseDate === 'number' && Number.isFinite(track.releaseDate),
+      )
+    }
+    if (picks.length === 0) return []
+    picks.sort((a, b) => (b.releaseDate ?? 0) - (a.releaseDate ?? 0))
+    return normalizeResults(picks, limit, '')
+  }
+
+  if (signal?.aborted) return []
+  // Stale-while-revalidate for a cached shelf: paint the old list now and refresh in the background.
+  if (hit && !signal) {
+    void load()
+      .then((tracks) => {
+        if (tracks.length > 0) put(key, tracks)
+      })
+      .catch(() => undefined)
+    return hit.value
+  }
+  const tracks = await load(signal).catch(() => hit?.value ?? [])
+  if (signal?.aborted) return hit?.value ?? []
+  if (tracks.length > 0) put(key, tracks)
+  return tracks
 }
 
 /**
@@ -549,14 +877,8 @@ export async function searchPreviews(query: string, limit = PAGE_LIMIT, signal?:
       searchTracks(query, limit, requestSignal),
       itunesSearch(query, limit, requestSignal),
     ])
-    const out: Track[] = []
-    for (const track of [...deezer, ...itunes]) {
-      const marked: Track = { ...track, isShortPreview: true }
-      if (out.some((kept) => isSameTrack(kept, marked))) continue
-      out.push(marked)
-      if (out.length >= limit) break
-    }
-    return out
+    const marked = [...deezer, ...itunes].map((track): Track => ({ ...track, isShortPreview: true }))
+    return normalizeResults(marked, limit, query)
   }
 
   // Stale-while-revalidate for non-cancellable callers: paint the cached pool at once and refresh.
@@ -618,7 +940,7 @@ function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
   return sanitizeTrack({
     id,
     title: tr.title,
-    artist: tr.user?.name ?? tr.user?.handle ?? 'Unknown artist',
+    artist: tr.user?.name ?? tr.user?.handle ?? t('fallback.unknownArtist'),
     // The stream endpoint redirects to the content node; the audio element follows it for us.
     src: `${host}/v1/tracks/${tr.id}/stream?app_name=${AUDIUS_APP}`,
     artwork: defaultCover(id),
@@ -676,9 +998,11 @@ async function backendSearch(
   limit: number,
   signal?: AbortSignal,
   targetDuration = 0,
+  category = false,
 ): Promise<Track[] | null> {
   const params = new URLSearchParams({ q: query, limit: String(limit) })
   if (targetDuration > 0) params.set('duration', String(Math.round(targetDuration)))
+  if (category) params.set('category', '1')
   const data = await getJson<{ tracks?: BackendTrack[] }>(
     `${API_BASE}/search?${params}`,
     BACKEND_TIMEOUT_MS,
@@ -724,8 +1048,10 @@ function resolvedToTrack(row: ResolvedApiTrack): Track | null {
  * backend is absent or resolved nothing, so the caller keeps its client-side chain.
  */
 async function backendResolve(input: string): Promise<ImportResult | null> {
+  // Pass the UI language so a direct audio link gets a localized fallback label.
+  const language = uiLanguageTag()
   const data = await getJson<{ name?: string; tracks?: ResolvedApiTrack[] }>(
-    `${API_BASE}/resolve?q=${encodeURIComponent(input)}`,
+    `${API_BASE}/resolve?q=${encodeURIComponent(input)}&lang=${encodeURIComponent(language)}`,
     BACKEND_TIMEOUT_MS,
   )
   const tracks = (data?.tracks ?? []).map(resolvedToTrack).filter((item): item is Track => item !== null)
@@ -919,6 +1245,9 @@ interface InvidiousSearchItem {
   videoThumbnails?: InvidiousThumbnail[]
   liveNow?: boolean
   viewCount?: number
+  description?: unknown
+  descriptionSnippet?: unknown
+  tags?: unknown
 }
 
 interface PipedSearchItem {
@@ -928,6 +1257,41 @@ interface PipedSearchItem {
   duration?: number
   thumbnail?: string
   views?: number
+  description?: unknown
+  descriptionSnippet?: unknown
+  tags?: unknown
+}
+
+/** Flatten any provider text shape (string, array, rich-text runs) into plain text. */
+function providerText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.map(providerText).filter(Boolean).join(' ')
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return [record.text, record.simpleText, record.runs].map(providerText).filter(Boolean).join(' ')
+  }
+  return ''
+}
+
+/** Description snippet and tags when the provider exposes them. */
+function providerExtras(item: {
+  description?: unknown
+  descriptionSnippet?: unknown
+  tags?: unknown
+}): Pick<YouTubeEntry, 'description' | 'tags'> {
+  const description = [providerText(item.description), providerText(item.descriptionSnippet)]
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+  let tags: string[] | undefined
+  if (Array.isArray(item.tags)) {
+    const list = item.tags.map(providerText).map((tag) => tag.trim()).filter(Boolean)
+    if (list.length > 0) tags = list
+  } else {
+    const text = providerText(item.tags).trim()
+    if (text) tags = text.split(/[,|]+/).map((tag) => tag.trim()).filter(Boolean)
+  }
+  return { description: description || undefined, tags }
 }
 
 interface PipedSearchResponse {
@@ -954,6 +1318,7 @@ function invidiousItemToEntry(item: InvidiousSearchItem): YouTubeEntry {
     thumbnails: item.videoThumbnails,
     liveStatus: item.liveNow ? 'live' : undefined,
     viewCount: item.viewCount,
+    ...providerExtras(item),
   }
 }
 
@@ -1009,6 +1374,7 @@ function pipedItemToEntry(item: PipedSearchItem): YouTubeEntry | null {
     channel: item.uploaderName,
     thumbnails: item.thumbnail ? [{ url: item.thumbnail }] : undefined,
     viewCount: item.views,
+    ...providerExtras(item),
   }
 }
 
@@ -1051,6 +1417,95 @@ function youtubeEntryToTrack(entry: YouTubeEntry): Track | null {
 }
 
 /**
+ * Raw YouTube search rows for the ambient music-video picker. Unlike `youtubeSearch`, titles,
+ * channels, durations and view counts stay intact with no audio ranking applied, so the caller can
+ * apply its own strict clip eligibility rules.
+ */
+export async function searchYouTubeVideoEntries(
+  query: string,
+  limit = 12,
+  signal?: AbortSignal,
+): Promise<YouTubeEntry[]> {
+  if (signal?.aborted) return []
+  return firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+}
+
+/**
+ * Hub lookup for podcasts, audiobooks and cartoon songs. Unlike `searchOnline`, these rows keep
+ * long-form and non-song uploads — the normal music filter would drop them by design. Raw public
+ * YouTube rows are mapped straight to playable `yt-<id>` tracks; the local backend is the fallback
+ * when the public providers are unreachable. Returns an empty list (never throws) on failure.
+ */
+export async function searchHubTracks(query: string, limit = 12, signal?: AbortSignal): Promise<Track[]> {
+  if (signal?.aborted) return []
+  let tracks: Track[] = []
+  try {
+    const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+    tracks = entries.map(youtubeEntryToTrack).filter((track): track is Track => track !== null)
+    if (tracks.length === 0 && (await backendAvailable())) {
+      tracks = (await backendSearch(query, limit, signal)) ?? []
+    }
+  } catch {
+    return []
+  }
+  if (signal?.aborted) return []
+  const seen = new Set<string>()
+  const out: Track[] = []
+  for (const track of tracks) {
+    const clean = sanitizeTrack(track)
+    if (!clean || seen.has(clean.id)) continue
+    seen.add(clean.id)
+    out.push(clean)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+export interface HubSearchResult {
+  tracks: Track[]
+  /** True when nothing came back because the network or every provider failed. */
+  failed: boolean
+}
+
+/**
+ * Hub lookup with an explicit failure flag. Same providers as `searchHubTracks`, but reports
+ * `failed: true` when the result is empty because the device is offline or every provider request
+ * failed, so the Hub can tell a real empty search apart from an outage and fall back to local items.
+ */
+export async function searchHubChecked(
+  query: string,
+  limit = 12,
+  signal?: AbortSignal,
+): Promise<HubSearchResult> {
+  if (signal?.aborted) return { tracks: [], failed: false }
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+  if (offline) return { tracks: [], failed: true }
+  const failuresBefore = networkFailures
+  let tracks: Track[] = []
+  try {
+    const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+    tracks = entries.map(youtubeEntryToTrack).filter((track): track is Track => track !== null)
+    if (tracks.length === 0 && !signal?.aborted && (await backendAvailable())) {
+      tracks = (await backendSearch(query, limit, signal)) ?? []
+    }
+  } catch {
+    tracks = []
+  }
+  if (signal?.aborted) return { tracks: [], failed: false }
+  const seen = new Set<string>()
+  const out: Track[] = []
+  for (const track of tracks) {
+    const clean = sanitizeTrack(track)
+    if (!clean || seen.has(clean.id)) continue
+    seen.add(clean.id)
+    out.push(clean)
+    if (out.length >= limit) break
+  }
+  const failed = out.length === 0 && networkFailures > failuresBefore
+  return { tracks: out, failed }
+}
+
+/**
  * YouTube search through the public Invidious / Piped APIs — the path a static deploy (Vercel) uses,
  * where the local yt-dlp backend is absent. Results run through the exact same relevance filter a
  * local backend search does, so "konsta" resolves to the same Uzbek artist tracks in both places.
@@ -1060,11 +1515,12 @@ async function youtubeSearch(
   limit: number,
   signal?: AbortSignal,
   targetDuration = 0,
+  category = false,
 ): Promise<Track[]> {
   // Invidious and Piped run side by side: whichever family answers with usable rows first wins, so
   // a slow Invidious race never adds its whole timeout before Piped is even asked.
   const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
-  const ranked = rankEntries(entries, query, limit, targetDuration)
+  const ranked = rankEntries(entries, query, limit, targetDuration, { category })
   return ranked.map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
 }
 
@@ -1079,7 +1535,9 @@ async function youtubePlaylistTracks(listId: string): Promise<ImportResult | nul
     const videos = data?.videos
     if (!Array.isArray(videos) || videos.length === 0) continue
     const tracks = videos.map(invidiousItemToEntry).map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
-    if (tracks.length > 0) return { name: data?.title ?? 'YouTube playlist', tracks }
+    if (tracks.length > 0) {
+      return { name: data?.title ?? t('fallback.youtubePlaylist'), tracks: normalizeResults(tracks, tracks.length, '') }
+    }
   }
   for (const host of PIPED_INSTANCES) {
     const data = await getJson<PipedPlaylist>(`${host}/playlists/${listId}`)
@@ -1090,7 +1548,9 @@ async function youtubePlaylistTracks(listId: string): Promise<ImportResult | nul
       .filter((e): e is YouTubeEntry => e !== null)
       .map(youtubeEntryToTrack)
       .filter((t): t is Track => t !== null)
-    if (tracks.length > 0) return { name: data?.name ?? 'YouTube playlist', tracks }
+    if (tracks.length > 0) {
+      return { name: data?.name ?? t('fallback.youtubePlaylist'), tracks: normalizeResults(tracks, tracks.length, '') }
+    }
   }
   return null
 }
@@ -1129,10 +1589,18 @@ export async function resolveYouTube(input: string): Promise<ImportResult | null
 /** Options for {@link searchOnline}. */
 export interface SearchOptions {
   /**
-   * Skip the Deezer / iTunes "canonical song" oracle wait (and its extra promotion lookup). Used by
-   * discovery mixes so a tap starts playback from the provider pool without waiting on catalogues.
+   * Skip the parallel Deezer / iTunes metadata search. Used by discovery mixes and the full-length
+   * resolver, which only need the YouTube provider pool.
    */
   skipOracles?: boolean
+  /** Skip the free metadata catalogue search and use only the existing provider chain. */
+  skipMetadata?: boolean
+  /**
+   * Discovery / category mode: the query describes a section ("uzbek pop hits", "romantic love
+   * songs"), so provider rows do not need its literal words in their title. Direct user searches
+   * leave this off and keep strict artist/title matching.
+   */
+  category?: boolean
 }
 
 export async function searchOnline(
@@ -1142,7 +1610,7 @@ export async function searchOnline(
   targetDuration = 0,
   options: SearchOptions = {},
 ): Promise<Track[]> {
-  const key = searchCacheKey(query, limit, targetDuration)
+  const key = searchCacheKey(query, limit, targetDuration, options)
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
   // A fresh entry is served straight from cache — the 0 ms path a repeated query or a revisited
   // artist takes.
@@ -1190,13 +1658,41 @@ export async function searchOnline(
   return request.catch(() => hit?.value ?? [])
 }
 
+/**
+ * Search with an explicit failure flag for the search UI. Same provider chain as `searchOnline`, but
+ * reports `failed: true` when the query produced nothing because the providers/network failed (as
+ * opposed to a genuine empty result).
+ */
+export async function searchOnlineChecked(
+  query: string,
+  signal?: AbortSignal,
+): Promise<{ tracks: Track[]; failed: boolean }> {
+  const key = searchCacheKey(query, PAGE_LIMIT, 0, {})
+  const hit = peek<Track[]>(key, SEARCH_TTL_MS)
+  if (hit && !hit.stale) return { tracks: hit.value, failed: false }
+  const failuresBefore = networkFailures
+  try {
+    const tracks = await runSearch(query, PAGE_LIMIT, signal, 0, {})
+    if (signal?.aborted) return { tracks: hit?.value ?? [], failed: false }
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+    if (tracks.length === 0 && (offline || networkFailures > failuresBefore)) {
+      return { tracks: hit?.value ?? [], failed: true }
+    }
+    if (tracks.length > 0 || !hit?.value.length) put(key, tracks)
+    return { tracks, failed: false }
+  } catch {
+    return { tracks: hit?.value ?? [], failed: true }
+  }
+}
+
 /** In-flight searches by cache key, so two callers asking the same thing share one request. */
 const inflightSearches = new Map<string, Promise<Track[]>>()
 
 /** The cache key for a free-text lookup; size and target duration keep variants apart. */
-function searchCacheKey(query: string, limit: number, targetDuration = 0): string {
+function searchCacheKey(query: string, limit: number, targetDuration = 0, options: SearchOptions = {}): string {
   const durationPart = targetDuration > 0 ? `:${Math.round(targetDuration)}` : ''
-  return `search:${limit}${durationPart}:${query.trim().toLowerCase()}`
+  const flags = `${options.skipOracles ? ':fast' : ''}${options.skipMetadata ? ':yt' : ''}${options.category ? ':cat' : ''}`
+  return `search:${limit}${durationPart}${flags}:${query.trim().toLowerCase()}`
 }
 
 /**
@@ -1237,22 +1733,24 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
     if (shared) return shared
   }
 
-  const merged = Promise.all(
-    artistQueries(name).map((query) => providerTracks(query, ARTIST_QUERY_LIMIT, signal)),
-  ).then((groups) => {
-    const out: Track[] = []
-    const seenIds = new Set<string>()
-    for (const group of groups) {
-      for (const track of group) {
-        if (seenIds.has(track.id)) continue
-        if (out.some((kept) => isSameTrack(kept, track))) continue
-        seenIds.add(track.id)
-        out.push(track)
-        if (out.length >= limit) break
-      }
-      if (out.length >= limit) break
+  const providerPromises = artistQueries(name).map((query) => providerTracks(query, ARTIST_QUERY_LIMIT, signal))
+  const metadataPromise = metadataCatalogSearch(name, ARTIST_QUERY_LIMIT, signal)
+  const merged = Promise.allSettled([...providerPromises, metadataPromise]).then((settled) => {
+    const providerRows: Track[] = []
+    for (const result of settled.slice(0, providerPromises.length)) {
+      if (result.status === 'fulfilled') providerRows.push(...result.value)
     }
-    return normalizeResults(out, limit, name)
+    const metadataResult = settled[settled.length - 1]
+    const metadataRows = metadataResult?.status === 'fulfilled' ? metadataResult.value : []
+    // Strict artist ownership: only rows actually credited to the opened artist survive, so an
+    // unrelated upload can never ride along on an artist page.
+    const ownedProvider = providerRows
+      .map(sanitizeTrack)
+      .filter((track): track is Track => track !== null && artistMatchesExpected(track.artist, name))
+    const ownedMetadata = metadataRows
+      .map(sanitizeTrack)
+      .filter((track): track is Track => track !== null && artistMatchesExpected(track.artist, name))
+    return normalizeResults(mergeMetadataWithProvider(ownedMetadata, ownedProvider), limit, name)
   })
 
   let request = merged.then((tracks) => {
@@ -1285,12 +1783,13 @@ async function providerTracks(
   limit: number,
   signal?: AbortSignal,
   targetDuration = 0,
+  category = false,
 ): Promise<Track[]> {
   if (signal?.aborted) return []
   // Only ask the local extractor when its health probe says it is there: a static deploy otherwise
   // waits out the whole backend timeout on every single search.
   if (await backendAvailable()) {
-    const fromBackend = backendSearch(query, limit, signal, targetDuration)
+    const fromBackend = backendSearch(query, limit, signal, targetDuration, category)
     // Short head start for the local extractor; when it is slow, the public providers start in
     // parallel and the first non-empty answer wins, so one slow provider cannot stall the search.
     const quick = await withDeadline(fromBackend, BACKEND_HEAD_START_MS, null as Track[] | null)
@@ -1299,11 +1798,11 @@ async function providerTracks(
       withDeadline(fromBackend, BACKEND_TIMEOUT_MS - BACKEND_HEAD_START_MS, null as Track[] | null).then(
         (tracks) => tracks ?? [],
       ),
-      youtubeSearch(query, limit, signal, targetDuration),
+      youtubeSearch(query, limit, signal, targetDuration, category),
     ])
     if (raced.length > 0) return raced
   } else {
-    const youtube = await youtubeSearch(query, limit, signal, targetDuration)
+    const youtube = await youtubeSearch(query, limit, signal, targetDuration, category)
     if (youtube.length > 0) return youtube
   }
   const audius = await audiusSearch(query, limit, signal)
@@ -1317,7 +1816,12 @@ async function providerTracks(
   return [...deezer, ...itunes]
 }
 
-/** The actual search pipeline behind the cache: provider fallbacks, oracle promotion, normalisation. */
+/**
+ * The search pipeline behind the cache. The free Deezer / iTunes metadata catalogues and the
+ * YouTube provider chain run together through `Promise.allSettled`, so each can fail or time out
+ * without blocking the other. Clean canonical metadata rows lead the result list; verified
+ * full-length YouTube rows fill in and pair with matching metadata rows.
+ */
 async function runSearch(
   query: string,
   limit: number,
@@ -1327,41 +1831,23 @@ async function runSearch(
 ): Promise<Track[]> {
   if (signal?.aborted) return []
   // Discovery mixes skip the catalogues: their provider pool is already relevance-ranked, and
-  // waiting on the oracle deadline or a promotion lookup delays playback start for no gain.
+  // waiting on metadata delays playback start for no gain.
   if (options.skipOracles) {
-    const tracks = await providerTracks(query, limit, signal, targetDuration)
+    const tracks = await providerTracks(query, limit, signal, targetDuration, options.category)
     return normalizeResults(tracks, limit, query)
   }
-  // The Deezer / iTunes catalogues run in parallel with the provider chain as the "what song did the
-  // user mean" oracles, but on a short, cancellable deadline: a slow catalogue must never hold up an
-  // answer the providers have already produced (see `withDeadline`).
-  const startedAt = Date.now()
-  const catalog = new AbortController()
-  const onAbort = () => catalog.abort()
-  signal?.addEventListener('abort', onAbort)
-  const oracles = Promise.all([deezerTopMatch(query, catalog.signal), itunesMatches(query, catalog.signal)])
-  try {
-    const tracks = await providerTracks(query, limit, signal, targetDuration)
-    // The oracle budget counts from the start of the search, not from when the provider chain
-    // happened to finish, so slow catalogues get only whatever time is left.
-    const [deezer, itunes] = await withDeadline(
-      oracles,
-      CATALOG_TIMEOUT_MS - (Date.now() - startedAt),
-      [null, []] as [{ artist: string; title: string } | null, { artist: string; title: string }[]],
-    )
-    const canonical = pickCanonical([deezer, ...itunes], tracks)
-    const ranked = canonical
-      ? await withDeadline(
-          promoteCanonical(tracks, canonical, limit, signal),
-          PROMOTE_TIMEOUT_MS - (Date.now() - startedAt),
-          tracks,
-        )
-      : tracks
-    return normalizeResults(ranked, limit, query)
-  } finally {
-    catalog.abort()
-    signal?.removeEventListener('abort', onAbort)
-  }
+  // Category queries describe a section, not a song, so the literal metadata term filter would
+  // reject every real track; skip it and use the provider chain in category mode.
+  const metadataPromise = options.skipMetadata || options.category
+    ? Promise.resolve<Track[]>([])
+    : metadataCatalogSearch(query, METADATA_SEARCH_LIMIT, signal)
+  const providerPromise = providerTracks(query, limit, signal, targetDuration, options.category)
+  const [providerResult, metadataResult] = await Promise.allSettled([providerPromise, metadataPromise])
+  const providerRaw = providerResult.status === 'fulfilled' ? providerResult.value : []
+  const metadataRaw = metadataResult.status === 'fulfilled' ? metadataResult.value : []
+  const provider = providerRaw.map(sanitizeTrack).filter((track): track is Track => track !== null)
+  const metadata = metadataRaw.map(sanitizeTrack).filter((track): track is Track => track !== null)
+  return normalizeResults(mergeMetadataWithProvider(metadata, provider), limit, query)
 }
 
 /**
@@ -1371,101 +1857,58 @@ async function runSearch(
  * recording) so the same song cannot appear twice under two noisy uploads. A derivative edit is only
  * kept distinct when the query explicitly asked for one ("… remix"), never to shadow the original.
  */
+/** Whether two rows are the same song, including noisy or shortened variants with a different length. */
+function variantsCollide(a: Track, b: Track, key: string, keepDerivative: boolean): boolean {
+  if (trackIdentityKey(a.artist, a.title, keepDerivative) !== key) return false
+  const da = a.duration ?? 0
+  const db = b.duration ?? 0
+  if (!da || !db || Math.abs(da - db) <= DUPLICATE_WINDOW_SECONDS) return true
+  const noiseA = qualityMeta.get(a)?.noise ?? 0
+  const noiseB = qualityMeta.get(b)?.noise ?? 0
+  if (noiseA >= NOISE_MERGE_THRESHOLD || noiseB >= NOISE_MERGE_THRESHOLD) return true
+  const shorter = Math.min(da, db)
+  const longer = Math.max(da, db)
+  return shorter < 60 || shorter / longer < 0.75
+}
+
+/**
+ * The last pass every search result runs through before it is returned: clean each track's
+ * metadata, drop the rows the sanitiser leaves empty or generic, and collapse duplicates by the
+ * canonical `normalizeArtist(artist)::normalizeCoreTitle(title)` key. Within a duplicate group the
+ * cleanest / official / standard-length row wins: noisy, lyric/clip, prefixed or shortened variants
+ * are folded into it (or discarded when it already came first), whatever their duration. A
+ * derivative edit is only kept distinct when the query explicitly asked for one.
+ */
 function normalizeResults(tracks: Track[], limit: number, query: string): Track[] {
   const keepDerivative = hasDerivativeEdit(query)
   const out: Track[] = []
   for (const track of tracks) {
     const clean = sanitizeTrack(track)
     if (!clean) continue
-    if (out.some((kept) => isSameTrack(kept, clean, keepDerivative))) continue
-    out.push(clean)
-    if (out.length >= limit) break
+    const key = trackIdentityKey(clean.artist, clean.title, keepDerivative)
+    let duplicateIndex = -1
+    for (let i = 0; i < out.length; i++) {
+      if (variantsCollide(out[i], clean, key, keepDerivative)) {
+        duplicateIndex = i
+        break
+      }
+    }
+    if (duplicateIndex === -1) {
+      out.push(clean)
+      continue
+    }
+    if (qualityScore(clean, keepDerivative) > qualityScore(out[duplicateIndex], keepDerivative)) {
+      out[duplicateIndex] = clean
+    }
   }
-  return out
-}
-
-/** The canonical "Artist" + "Title" a free-text search most likely means, from Deezer's top hit. */
-async function deezerTopMatch(query: string, signal?: AbortSignal): Promise<{ artist: string; title: string } | null> {
-  const data = await getJson<DeezerTrackList>(
-    `${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=1`,
-    TIMEOUT_MS,
-    signal,
-  )
-  const dz = data?.data?.[0]
-  if (!dz?.title || !dz.artist?.name) return null
-  return { artist: dz.artist.name, title: dz.title }
-}
-
-/** Canonical candidates from iTunes Search — up to three hits, best first. */
-async function itunesMatches(query: string, signal?: AbortSignal): Promise<{ artist: string; title: string }[]> {
-  const url = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=song&limit=3`
-  const data = await getJson<ItunesResponse>(url, TIMEOUT_MS, signal)
-  return (data?.results ?? [])
-    .filter((hit) => Boolean(hit.artistName && hit.trackName))
-    .map((hit) => ({ artist: hit.artistName as string, title: hit.trackName as string }))
-}
-
-/**
- * Pick the canonical song to promote. The first oracle hit a provider result actually contains wins,
- * so the promotion only ever lifts a track the user can really play; when no hit lines up, the best
- * oracle suggestion (Deezer, then iTunes) is used to re-resolve the original by name.
- */
-function pickCanonical(
-  candidates: Array<{ artist: string; title: string } | null>,
-  tracks: Track[],
-): { artist: string; title: string } | null {
-  const hits = candidates.filter((c): c is { artist: string; title: string } => c !== null)
-  return hits.find((candidate) => tracks.some((track) => sameSong(track, candidate))) ?? hits[0] ?? null
-}
-
-/** Loose "is this the same song?" test: title and artist must line up once punctuation is ignored. */
-function sameSong(track: Track, canonical: { artist: string; title: string }): boolean {
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-  const title = norm(track.title)
-  const artist = norm(track.artist)
-  const wantTitle = norm(canonical.title)
-  const wantArtist = norm(canonical.artist)
-  if (!title || !artist || !wantTitle || !wantArtist) return false
-  const titleMatches = title.includes(wantTitle) || wantTitle.includes(title)
-  const artistMatches = artist.includes(wantArtist) || wantArtist.includes(artist)
-  return titleMatches && artistMatches
-}
-
-/**
- * Put the canonical song first. If it is already among the results it is moved to the top; if the
- * provider missed it (a remix-heavy result set, say), it is re-resolved by "artist title" against
- * the backend — or the public YouTube search when the backend is absent — so the user still gets a
- * playable original at #1.
- */
-async function promoteCanonical(
-  tracks: Track[],
-  canonical: { artist: string; title: string },
-  limit: number,
-  signal?: AbortSignal,
-): Promise<Track[]> {
-  const index = tracks.findIndex((track) => sameSong(track, canonical))
-  if (index >= 0) {
-    const [match] = tracks.splice(index, 1)
-    return [match, ...tracks].slice(0, limit)
-  }
-
-  const term = `${canonical.artist} ${canonical.title}`
-  let extra = await backendSearch(term, 5, signal)
-  if (!extra || extra.length === 0) extra = await youtubeSearch(term, 5, signal)
-  const top = extra.find((track) => sameSong(track, canonical)) ?? extra[0]
-  if (!top) return tracks
-  return [top, ...tracks.filter((track) => track.id !== top.id)].slice(0, limit)
+  return out.slice(0, limit)
 }
 
 async function playlistTracks(id: string): Promise<ImportResult | null> {
   const data = await getJson<DeezerPlaylist>(`${DEEZER_API}/playlist/${id}`)
   if (!data) return null
-  return { name: data.title ?? 'Playlist', tracks: mapAll(data.tracks?.data) }
+  const rows = mapAll(data.tracks?.data)
+  return { name: data.title ?? 'Playlist', tracks: normalizeResults(rows, rows.length, '') }
 }
 
 async function albumTracks(id: string): Promise<ImportResult | null> {
@@ -1503,7 +1946,7 @@ function isDirectAudioUrl(input: string): boolean {
  * YouTube stream), so it is kept verbatim and survives a reload (see `store/onlineTracks.ts`).
  */
 function directAudioTrack(url: string): Track {
-  let title = 'Audio link'
+  let title = t('fallback.audioLink')
   try {
     const last = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() ?? '')
     title = last.replace(/\.[^.]+$/, '') || title
@@ -1513,7 +1956,7 @@ function directAudioTrack(url: string): Track {
   let hash = 5381
   for (let i = 0; i < url.length; i++) hash = ((hash << 5) + hash + url.charCodeAt(i)) >>> 0
   const id = `web-${hash.toString(36)}`
-  return { id, title, artist: 'Direct link', src: url, artwork: defaultCover(id), online: true }
+  return { id, title, artist: t('fallback.directLink'), src: url, artwork: defaultCover(id), online: true }
 }
 
 /**

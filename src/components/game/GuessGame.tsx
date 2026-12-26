@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { randomIndex, shuffled } from '@/audio/queue'
 import { CloseIcon, PlayIcon } from '@/components/icons'
 import { CheckIcon, GamepadIcon, ResetIcon } from '@/components/icons-extra'
@@ -180,6 +181,8 @@ export function GuessGame() {
   // True when the browser blocked autoplay: the round is armed and waiting for a user tap.
   const [needsTap, setNeedsTap] = useState(false)
 
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, dialogRef)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const ringRef = useRef<SVGCircleElement | null>(null)
   const rafRef = useRef(0)
@@ -486,6 +489,7 @@ export function GuessGame() {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('game.title')}

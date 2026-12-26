@@ -19,6 +19,8 @@ function sourceLabel(
       return translate('nowPlaying.liked')
     case 'saved':
       return translate('nowPlaying.saved')
+    case 'imported':
+      return translate('nowPlaying.imported')
     case 'search':
       return translate('nowPlaying.search', { query: ctx.query })
     case 'album':
@@ -31,9 +33,19 @@ function sourceLabel(
       })
     case 'artist':
       return translate('nowPlaying.artist', { name: ctx.name })
+    case 'hub':
+      return translate('nowPlaying.hub', { name: hubCategoryLabel(ctx.category) })
     case 'autoplay':
       return translate('nowPlaying.autoplay')
   }
+}
+
+/** Localized name of a hub tab, shared by the long and short source labels. */
+function hubCategoryLabel(category: 'all' | 'podcasts' | 'audiobooks' | 'cartoons'): string {
+  if (category === 'podcasts') return translate('hub.tab.podcasts')
+  if (category === 'audiobooks') return translate('hub.tab.audiobooks')
+  if (category === 'cartoons') return translate('hub.tab.cartoons')
+  return translate('hub.tab.all')
 }
 
 /** True when the queue is pinned to a subset and can be dismissed back to the library. */
@@ -58,6 +70,8 @@ function sourceShortLabel(
       return translate('nowPlaying.likedShort')
     case 'saved':
       return translate('nowPlaying.savedShort')
+    case 'imported':
+      return translate('nowPlaying.importedShort')
     case 'search':
       return translate('nowPlaying.searchShort', { query: ctx.query })
     case 'album':
@@ -70,6 +84,8 @@ function sourceShortLabel(
       })
     case 'artist':
       return translate('nowPlaying.artistShort', { name: ctx.name })
+    case 'hub':
+      return translate('nowPlaying.hubShort', { name: hubCategoryLabel(ctx.category) })
     case 'autoplay':
       return translate('nowPlaying.autoplayShort')
   }

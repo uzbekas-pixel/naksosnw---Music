@@ -30,10 +30,16 @@ interface TelegramUpdate {
 export async function handleTelegramWebhook(req: IncomingMessage): Promise<{ status: number; body: unknown }> {
   if (req.method !== 'POST') return { status: 405, body: { ok: false, error: 'Method not allowed' } }
 
-  // Optional but recommended: set the same secret when calling setWebhook, then Telegram sends it
-  // in this header so only Telegram can post updates to this endpoint.
+  // Set the same secret when calling setWebhook; Telegram then sends it in this header so only
+  // Telegram can post updates to this endpoint. Production fails closed when it is missing.
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim()
-  if (secret) {
+  const isProduction = process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production'
+  if (!secret) {
+    if (isProduction) {
+      console.error('[telegram] TELEGRAM_WEBHOOK_SECRET is not configured; webhook rejected')
+      return { status: 503, body: { ok: false, error: 'Webhook secret is not configured' } }
+    }
+  } else {
     const got = readHeader(req.headers, 'x-telegram-bot-api-secret-token')
     if (got !== secret) return { status: 401, body: { ok: false, error: 'Unauthorized' } }
   }
@@ -54,7 +60,7 @@ export async function handleTelegramWebhook(req: IncomingMessage): Promise<{ sta
   }
 
   const replyTo = message.reply_to_message?.message_id
-  const text = message.text.trim()
+  const text = message.text.trim().slice(0, 4000)
   if (!replyTo || !text) return { status: 200, body: { ok: true, ignored: true } }
 
   const config = storeConfig()

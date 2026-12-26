@@ -114,17 +114,17 @@ export function Slider({
       onPointerCancel={(e) => finish(e, false)}
       onKeyDown={onKeyDown}
     >
-      <div className="relative h-[3px] w-full bg-line-strong transition-[height] duration-100 group-hover:h-1 group-data-[drag=true]:h-1">
+      <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-line-strong transition-[height] duration-150 group-hover:h-1 group-focus-visible:h-1 group-data-[drag=true]:h-1 motion-reduce:transition-none">
         <div className="absolute inset-y-0 left-0 bg-fg/15" style={{ width: `${clamp01(buffered) * 100}%` }} />
         <div
-          className="absolute inset-y-0 left-0 bg-fg group-hover:bg-accent group-data-[drag=true]:bg-accent"
+          className="absolute inset-y-0 left-0 bg-fg transition-[background-color,box-shadow] duration-150 group-hover:bg-accent group-focus-visible:bg-accent group-data-[drag=true]:bg-accent group-hover:shadow-[0_0_10px_var(--color-accent)] group-data-[drag=true]:shadow-[0_0_10px_var(--color-accent)] motion-reduce:transition-none"
           style={{ width: `${pct}%` }}
         />
       </div>
-      {/* fader cap */}
+      {/* Round fader thumb: appears on hover, focus or drag and grows slightly while dragging. */}
       <div
-        className={`pointer-events-none absolute top-1/2 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-[1px] bg-accent opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[drag=true]:opacity-100 ${
-          compact ? 'h-3' : 'h-3.5'
+        className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent opacity-0 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_22%,transparent)] transition-[opacity,transform] duration-150 group-hover:scale-100 group-hover:opacity-100 group-focus-visible:scale-100 group-focus-visible:opacity-100 group-data-[drag=true]:scale-110 group-data-[drag=true]:opacity-100 scale-75 motion-reduce:transition-none ${
+          compact ? 'h-3 w-3' : 'h-3.5 w-3.5'
         }`}
         style={{ left: `${pct}%` }}
       />

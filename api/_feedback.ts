@@ -26,11 +26,14 @@ import {
   getOrCreateThread,
   getThreadForIdentity,
   headerAccessToken,
+  isAdminUser,
+  listAllFeedbackThreads,
   listFeedbackMessages,
   markFeedbackRead,
   patchFeedbackMessage,
   resolveUserId,
   setTelegramMessageId,
+  setThreadStatus,
   storeConfig,
   storeEnvIssue,
   telegramConfig,
@@ -98,25 +101,107 @@ export interface FeedbackInput {
   attachment?: FeedbackAttachment
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  'Cache-Control': 'no-store',
+/**
+ * CORS origin decision for one request. Explicitly configured origins
+ * (`FEEDBACK_ALLOWED_ORIGINS`, comma separated) and localhost/127.0.0.1 dev origins are allowed;
+ * same-origin / non-browser requests (no Origin header) need no CORS header. Any other origin is
+ * rejected instead of being echoed with a wildcard.
+ */
+function corsOrigin(req: IncomingMessage | undefined): string | null | undefined {
+  const origin = req?.headers?.origin
+  if (!origin) return undefined
+  if (typeof origin === 'string') {
+    // Same-origin browser requests (e.g. a POST from the app's own page) send an Origin header.
+    try {
+      const host = req?.headers?.host
+      if (host && new URL(origin).host === host) return origin
+    } catch {
+      // Malformed Origin header: fall through to the explicit allow lists below.
+    }
+    const configured = (process.env.FEEDBACK_ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean)
+    if (configured.includes(origin)) return origin
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin)) return origin
+  }
+  return null
+}
+
+function corsHeaders(req?: IncomingMessage): Record<string, string> {
+  const origin = corsOrigin(req)
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+  }
+  if (typeof origin === 'string') headers['Access-Control-Allow-Origin'] = origin
+  return headers
+}
+
+/** True when the request's Origin header is allowed (missing Origin is always allowed). */
+export function feedbackOriginAllowed(req: IncomingMessage): boolean {
+  return corsOrigin(req) !== null
 }
 
 /** Write a JSON body with the shared CORS / no-store headers. */
-export function sendFeedbackJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS })
+export function sendFeedbackJson(req: IncomingMessage, res: ServerResponse, status: number, body: unknown): void {
+  if (res.writableEnded) return
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(req) })
   res.end(JSON.stringify(body))
 }
 
 /** Answer a CORS preflight; returns true when the request was an OPTIONS and is already answered. */
-export function feedbackPreflight(req: { method?: string }, res: ServerResponse): boolean {
+export function feedbackPreflight(req: IncomingMessage, res: ServerResponse): boolean {
   if (req.method !== 'OPTIONS') return false
-  res.writeHead(204, CORS_HEADERS)
+  const headers = corsHeaders(req)
+  if (!feedbackOriginAllowed(req)) {
+    res.writeHead(403, headers)
+    res.end()
+    return true
+  }
+  res.writeHead(204, headers)
   res.end()
   return true
+}
+
+/** Simple in-memory per-IP rate limiter (per server instance) for the feedback API. */
+const RATE_WINDOW_MS = 60_000
+const RATE_LIMITS = {
+  GET: { max: 180, windowMs: RATE_WINDOW_MS },
+  POST: { max: 60, windowMs: RATE_WINDOW_MS },
+} as const
+const rateBuckets = new Map<string, number[]>()
+
+function clientIp(req: IncomingMessage): string {
+  const forwarded = req.headers['x-forwarded-for']
+  const first = Array.isArray(forwarded) ? forwarded[0] : forwarded
+  const fromHeader = typeof first === 'string' ? first.split(',')[0].trim() : ''
+  const ip = fromHeader || req.socket?.remoteAddress || 'unknown'
+  return ip.slice(0, 100)
+}
+
+/** Returns true when this client has exceeded the limit for its method. */
+function isRateLimited(req: IncomingMessage): boolean {
+  const method = req.method === 'POST' ? 'POST' : 'GET'
+  const limit = RATE_LIMITS[method]
+  const key = `${method}:${clientIp(req)}`
+  const now = Date.now()
+  const cutoff = now - limit.windowMs
+  const hits = (rateBuckets.get(key) ?? []).filter((time) => time > cutoff)
+  if (hits.length >= limit.max) {
+    rateBuckets.set(key, hits)
+    return true
+  }
+  hits.push(now)
+  rateBuckets.set(key, hits)
+  if (rateBuckets.size > 2000) {
+    for (const [bucketKey, stamps] of rateBuckets) {
+      if (!stamps.some((time) => time > cutoff)) rateBuckets.delete(bucketKey)
+    }
+  }
+  return false
 }
 
 /** Trim + clamp a free-text field; `undefined` when it is absent, blank or not a string. */
@@ -690,7 +775,13 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
 
   const config = storeConfig()
   const text = formatFeedback(input)
-  console.log(text)
+  // Log only safe metadata: never the message contents, name, page or any other user text.
+  console.info('[feedback] new message', {
+    length: input.message.length,
+    hasExpected: Boolean(input.expected),
+    hasAttachment: Boolean(input.attachment),
+    lang: input.lang ?? null,
+  })
 
   if (!config) {
     console.error(`[feedback] Supabase env vars are missing (${storeEnvIssue()}); message was not stored`)
@@ -793,14 +884,126 @@ async function handleSend(req: IncomingMessage, raw: unknown): Promise<{ status:
   }
 }
 
+/** Verify the request comes from a signed-in admin (`profiles.role = 'admin'`). */
+async function authorizeAdmin(
+  req: IncomingMessage,
+  body: Record<string, unknown>,
+): Promise<{ config: ReturnType<typeof storeConfig>; error?: { status: number; body: unknown } }> {
+  const config = storeConfig()
+  if (!config) return { config, error: { status: 503, body: { error: 'Cloud storage is not configured' } } }
+  const accessToken = accessTokenFrom(req, body)
+  if (!accessToken) return { config, error: { status: 401, body: { error: 'Admin sign-in is required' } } }
+  const userId = await resolveUserId(req, config, accessToken)
+  if (!userId) return { config, error: { status: 401, body: { error: 'Invalid session' } } }
+  if (!(await isAdminUser(config, userId))) {
+    return { config, error: { status: 403, body: { error: 'Admin access required' } } }
+  }
+  return { config }
+}
+
+function normalizeThreadStatus(value: unknown): 'open' | 'closed' {
+  return value === 'closed' ? 'closed' : 'open'
+}
+
+async function handleAdminList(
+  req: IncomingMessage,
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: unknown }> {
+  const auth = await authorizeAdmin(req, body)
+  if (auth.error || !auth.config) return auth.error ?? { status: 500, body: { error: 'Could not load feedback' } }
+  try {
+    const threads = await listAllFeedbackThreads(auth.config)
+    const withMessages = await Promise.all(
+      threads.map(async (thread) => {
+        try {
+          const messages = await listFeedbackMessages(auth.config!, thread.id)
+          return { ...thread, status: normalizeThreadStatus(thread.status), messages }
+        } catch (err) {
+          console.error('[feedback] could not load messages for thread:', err instanceof Error ? err.message : err)
+          return { ...thread, status: normalizeThreadStatus(thread.status), messages: [] }
+        }
+      }),
+    )
+    return { status: 200, body: { ok: true, threads: withMessages } }
+  } catch (err) {
+    console.error('[feedback] admin list failed:', err instanceof Error ? err.message : err)
+    return { status: 500, body: { error: 'Could not load feedback threads' } }
+  }
+}
+
+async function handleAdminReply(
+  req: IncomingMessage,
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: unknown }> {
+  const threadId = messageId(body.threadId)
+  const message = field(body.message, MAX_MESSAGE)
+  if (!threadId || !message) return { status: 400, body: { error: 'A thread and a message are required' } }
+  const auth = await authorizeAdmin(req, body)
+  if (auth.error || !auth.config) return auth.error ?? { status: 500, body: { error: 'Could not send reply' } }
+  try {
+    const saved = await appendFeedbackMessage(auth.config, {
+      threadId,
+      senderRole: 'developer',
+      body: message,
+      readByUser: false,
+    })
+    if (!saved) return { status: 500, body: { error: 'Could not save the reply' } }
+    const telegramId = await sendTelegramMessage(`💬 *Reply to feedback*\n\n${escapeMarkdown(message)}`)
+    return {
+      status: 200,
+      body: { ok: true, message: saved, telegramDelivered: telegramId !== null },
+    }
+  } catch (err) {
+    console.error('[feedback] admin reply failed:', err instanceof Error ? err.message : err)
+    return { status: 500, body: { error: 'Could not send the reply' } }
+  }
+}
+
+async function handleAdminStatus(
+  req: IncomingMessage,
+  body: Record<string, unknown>,
+): Promise<{ status: number; body: unknown }> {
+  const threadId = messageId(body.threadId)
+  const status = body.status === 'closed' ? 'closed' : body.status === 'open' ? 'open' : null
+  if (!threadId || !status) return { status: 400, body: { error: 'A thread and a valid status are required' } }
+  const auth = await authorizeAdmin(req, body)
+  if (auth.error || !auth.config) return auth.error ?? { status: 500, body: { error: 'Could not update the thread' } }
+  try {
+    const updated = await setThreadStatus(auth.config, threadId, status)
+    return { status: 200, body: { ok: true, status: normalizeThreadStatus(updated?.status ?? status) } }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (/status/i.test(message) && /PGRST204|schema cache|column|does not exist/i.test(message)) {
+      return {
+        status: 409,
+        body: {
+          error: 'Thread status is not available yet. Run supabase/migrations/20261221000000_feedback_admin_inbox.sql.',
+          code: 'STATUS_COLUMN_MISSING',
+        },
+      }
+    }
+    console.error('[feedback] admin status failed:', message)
+    return { status: 500, body: { error: 'Could not update the thread' } }
+  }
+}
+
 /**
  * Handle a feedback request end-to-end — method check, validation, storage and delivery — and
  * return the HTTP status + body the transport should answer with, so both hosts stay in lock-step.
  */
 export async function handleFeedbackRequest(req: IncomingMessage): Promise<{ status: number; body: unknown }> {
   if (req.method === 'OPTIONS') return { status: 204, body: null }
+  if (!feedbackOriginAllowed(req)) return { status: 403, body: { error: 'Origin not allowed' } }
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return { status: 405, body: { error: 'Method not allowed' } }
+  }
+  if (isRateLimited(req)) {
+    return {
+      status: 429,
+      body: { error: 'Too many requests. Please wait a moment and try again.', code: 'RATE_LIMITED' },
+    }
+  }
   if (req.method === 'GET') return handleLoad(req)
-  if (req.method !== 'POST') return { status: 405, body: { error: 'Method not allowed' } }
 
   const parsed = await readJsonBodyResult(req)
   if (!parsed.ok) {
@@ -820,6 +1023,9 @@ export async function handleFeedbackRequest(req: IncomingMessage): Promise<{ sta
   if (action === 'edit') return handleEdit(req, rawObj as Record<string, unknown>)
   if (action === 'delete') return handleDelete(req, rawObj as Record<string, unknown>)
   if (action === 'react') return handleReact(req, rawObj as Record<string, unknown>)
+  if (action === 'adminList') return handleAdminList(req, rawObj as Record<string, unknown>)
+  if (action === 'adminReply') return handleAdminReply(req, rawObj as Record<string, unknown>)
+  if (action === 'adminStatus') return handleAdminStatus(req, rawObj as Record<string, unknown>)
   return handleSend(req, raw)
 }
 

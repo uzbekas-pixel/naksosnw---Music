@@ -1,10 +1,12 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useHistory } from '@/store/history'
 import { usePlayer } from '@/store/player'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
-import { ChevronDownIcon, PauseIcon, PlayIcon, RadioIcon } from '@/components/icons'
+import { ChevronDownIcon, ChevronUpIcon, CloseIcon, PauseIcon, PlayIcon, RadioIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
+import { Switch } from '@/components/ui/Switch'
 import { Artwork } from './Artwork'
 import type { Track } from '@/data/types'
 
@@ -16,8 +18,13 @@ interface QueueSheetProps {
 export function QueueSheet({ open, onClose }: QueueSheetProps) {
   const t = useT()
   const current = usePlayer((s) => s.current)
+  const queue = usePlayer((s) => s.queue)
+  const order = usePlayer((s) => s.order)
+  const pos = usePlayer((s) => s.pos)
   const status = usePlayer((s) => s.status)
   const smartAutoplay = usePlayer((s) => s.smartAutoplay)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, sheetRef)
   const autoplayLoading = usePlayer((s) => s.autoplayLoading)
   const toggleSmartAutoplay = usePlayer((s) => s.toggleSmartAutoplay)
   const entries = useHistory((s) => s.entries)
@@ -27,15 +34,34 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
     usePlayer.getState().playQueue([track], 0, { type: 'library' })
   }, [])
 
+  // Upcoming tracks in play order. Each entry carries its exact position in `order`, so the
+  // store actions can jump, move, or remove it without index confusion while shuffled.
+  const upcoming = useMemo(() => {
+    if (pos < 0) return []
+    const out: { track: Track; orderPos: number }[] = []
+    for (let i = pos + 1; i < order.length; i++) {
+      const track = queue[order[i]]
+      if (track) out.push({ track, orderPos: i })
+    }
+    return out
+  }, [queue, order, pos])
+
   // Session history, newest first, dropping the entry for the track playing right now.
   const history = useMemo(() => {
     const list = [...entries].reverse()
-    if (current && list[0]?.id === current.id) list.shift()
+    if (current && list[0]?.track.id === current.id) list.shift()
     return list
   }, [entries, current])
 
   return (
-    <div className={`fixed inset-0 z-[60] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    <div
+      ref={sheetRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('queue.title')}
+      className={`fixed inset-0 z-[60] overflow-hidden ${open ? '' : 'pointer-events-none'}`}
+      inert={!open}
+    >
       {/* Backdrop fades with the sheet. */}
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
@@ -70,23 +96,12 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={smartAutoplay}
-            aria-label={t('autoplay.title')}
-            onClick={toggleSmartAutoplay}
-            className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors ${
-              smartAutoplay ? 'border-accent/60 bg-accent/30' : 'border-line bg-raised-2'
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={`absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-all duration-200 motion-reduce:transition-none ${
-                smartAutoplay ? 'left-[20px] bg-accent' : 'left-[2px] bg-dim'
-              }`}
-            />
-          </button>
+          <Switch
+            checked={smartAutoplay}
+            onChange={toggleSmartAutoplay}
+            label={t('autoplay.title')}
+            className="focus-visible:ring-offset-raised"
+          />
         </div>
 
         {/* Content */}
@@ -110,6 +125,31 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                 </div>
               )}
 
+              {/* Upcoming tracks: the next items in the play order. */}
+              {current && (
+                <div className="border-b border-line">
+                  <div className="px-4 py-2 text-xs font-medium uppercase tracking-wider text-dim">
+                    {t('queue.upNext', { n: upcoming.length })}
+                  </div>
+                  {upcoming.length === 0 ? (
+                    <p className="px-4 pb-3 text-xs text-dim">{t('queue.upNextEmpty')}</p>
+                  ) : (
+                    upcoming.map(({ track, orderPos }, i) => (
+                      <UpcomingTrackItem
+                        key={`${track.id}-${orderPos}`}
+                        track={track}
+                        canMoveUp={i > 0}
+                        canMoveDown={i < upcoming.length - 1}
+                        onPlay={() => usePlayer.getState().jumpToQueue(orderPos)}
+                        onMoveUp={() => usePlayer.getState().moveInQueue(orderPos, -1)}
+                        onMoveDown={() => usePlayer.getState().moveInQueue(orderPos, 1)}
+                        onRemove={() => usePlayer.getState().removeFromQueue(orderPos)}
+                      />
+                    ))
+                  )}
+                </div>
+              )}
+
               {/* Session history: tracks heard since the app was opened. */}
               {history.length > 0 && (
                 <div>
@@ -125,8 +165,12 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                       {t('action.clear')}
                     </button>
                   </div>
-                  {history.map((track, i) => (
-                    <QueueTrackItem key={`${track.id}-${i}`} track={track} onClick={() => playTrack(track)} />
+                  {history.map((entry, i) => (
+                    <QueueTrackItem
+                      key={`${entry.track.id}-${entry.playedAt}-${i}`}
+                      track={entry.track}
+                      onClick={() => playTrack(entry.track)}
+                    />
                   ))}
                 </div>
               )}
@@ -134,6 +178,74 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+interface UpcomingTrackItemProps {
+  track: Track
+  canMoveUp: boolean
+  canMoveDown: boolean
+  onPlay: () => void
+  onMoveUp: () => void
+  onMoveDown: () => void
+  onRemove: () => void
+}
+
+/** One upcoming queue row: tap to play now, plus move / remove controls. */
+function UpcomingTrackItem({ track, canMoveUp, canMoveDown, onPlay, onMoveUp, onMoveDown, onRemove }: UpcomingTrackItemProps) {
+  const t = useT()
+  const action =
+    'grid h-8 w-7 shrink-0 place-items-center rounded-sm text-dim transition-colors hover:text-fg disabled:opacity-25 disabled:hover:text-dim'
+  return (
+    <div className="group flex w-full items-center gap-1 px-3 py-1.5 transition-all duration-300 ease-out hover:bg-fg/[0.06]">
+      <button
+        type="button"
+        onClick={onPlay}
+        aria-label={t('queue.playNow', { title: track.title })}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-sm px-1 py-1 text-left"
+      >
+        <span className="relative h-9 w-9 shrink-0">
+          <Artwork track={track} className="h-9 w-9" />
+          <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-sm bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
+            <PlayIcon size={14} className="text-white" />
+          </span>
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm text-fg">{track.title}</span>
+          <span className="block truncate text-xs text-dim">{track.artist}</span>
+        </span>
+        {track.duration ? <span className="tnum shrink-0 text-xs text-dim">{formatTime(track.duration)}</span> : null}
+      </button>
+      <button
+        type="button"
+        onClick={onMoveUp}
+        disabled={!canMoveUp}
+        aria-label={t('queue.moveUp')}
+        title={t('queue.moveUp')}
+        className={action}
+      >
+        <ChevronUpIcon size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={onMoveDown}
+        disabled={!canMoveDown}
+        aria-label={t('queue.moveDown')}
+        title={t('queue.moveDown')}
+        className={action}
+      >
+        <ChevronDownIcon size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={t('queue.remove')}
+        title={t('queue.remove')}
+        className={action}
+      >
+        <CloseIcon size={15} />
+      </button>
     </div>
   )
 }

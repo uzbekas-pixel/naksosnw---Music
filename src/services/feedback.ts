@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { recordMonitorEvent } from '@/services/monitoring'
 import { useAuth } from '@/store/auth'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
@@ -290,13 +291,19 @@ export async function sendFeedback(input: FeedbackInput): Promise<SendFeedbackRe
     const userName = useAuth.getState().name?.trim() || 'Guest'
 
     // Usage time: how long the user has been around, measured from the first visit we ever recorded.
-    let firstVisit = localStorage.getItem('naksosnw_first_visit')
-    if (!firstVisit) {
-      firstVisit = new Date().toISOString()
-      localStorage.setItem('naksosnw_first_visit', firstVisit)
+    // Blocked or full storage must never stop a feedback message from being sent.
+    let usage: string | undefined
+    try {
+      let firstVisit = localStorage.getItem('naksosnw_first_visit')
+      if (!firstVisit) {
+        firstVisit = new Date().toISOString()
+        localStorage.setItem('naksosnw_first_visit', firstVisit)
+      }
+      const daysUsed = Math.floor((Date.now() - new Date(firstVisit).getTime()) / (1000 * 60 * 60 * 24))
+      usage = daysUsed <= 0 ? 'Bugun qo‘shilgan' : `${daysUsed} kundan beri`
+    } catch {
+      usage = undefined
     }
-    const daysUsed = Math.floor((Date.now() - new Date(firstVisit).getTime()) / (1000 * 60 * 60 * 24))
-    const usage = daysUsed <= 0 ? 'Bugun qo‘shilgan' : `${daysUsed} kundan beri`
 
     const context = input.context ?? captureFeedbackContext()
     const { accessToken, userId } = await authContext()
@@ -310,7 +317,7 @@ export async function sendFeedback(input: FeedbackInput): Promise<SendFeedbackRe
           ...(accessToken ? { accessToken } : {}),
           ...(userId ? {} : { deviceId: readDeviceId() }),
           userName,
-          usage,
+          ...(usage ? { usage } : {}),
           lang: useSettings.getState().language,
           page: window.location.pathname,
           ...(context ? { context } : {}),
@@ -328,6 +335,12 @@ export async function sendFeedback(input: FeedbackInput): Promise<SendFeedbackRe
         hasAttachment: Boolean(input.attachment),
         attachmentChars: input.attachment?.dataUrl?.length,
       })
+      if (input.attachment) {
+        recordMonitorEvent({
+          type: 'image_upload',
+          message: `feedback attachment: ${body?.code ?? body?.error ?? `HTTP ${res.status}`}`,
+        })
+      }
       return { ok: false, status: res.status, error: body?.error, code: body?.code }
     }
     const data = (await res.json().catch(() => null)) as
@@ -372,6 +385,9 @@ export async function sendFeedback(input: FeedbackInput): Promise<SendFeedbackRe
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error('[feedback] send request failed', message, { hasAttachment: Boolean(input.attachment) })
+    if (input.attachment) {
+      recordMonitorEvent({ type: 'image_upload', message: `feedback attachment: ${message}` })
+    }
     return { ok: false, error: message }
   }
 }

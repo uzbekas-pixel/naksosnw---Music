@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
 import { CheckIcon, ImageIcon, PencilIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
+import { recordMonitorEvent } from '@/services/monitoring'
 import {
   FEEDBACK_IMAGE_MAX_BYTES,
   FEEDBACK_IMAGE_TYPES,
@@ -796,6 +797,10 @@ function FeedbackChatSession() {
       restoreAfterLayout(snapshot)
     } catch (err) {
       console.warn('[feedback] could not prepare image', err instanceof Error ? err.message : err)
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `${t('admin.monitor.type.image')}: ${err instanceof Error ? err.message : String(err)}`,
+      })
       setError(t('help.feedback.imageTooLarge'))
       restoreAfterLayout(snapshot)
     }

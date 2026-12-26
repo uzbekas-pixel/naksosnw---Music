@@ -3,9 +3,15 @@ import { persist } from 'zustand/middleware'
 import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import type { Track } from '@/data/types'
 
+export interface HistoryEntry {
+  track: Track
+  /** Epoch ms when this play started, used to group history by date. */
+  playedAt: number
+}
+
 interface HistoryState {
   /** Tracks heard during this session, oldest first. */
-  entries: Track[]
+  entries: HistoryEntry[]
   /** Append a track that just started playing. */
   push: (track: Track) => void
   /** Wipe the session history. */
@@ -27,8 +33,8 @@ export const useHistory = create<HistoryState>()(
       push: (track) =>
         set((s) => {
           // Collapse consecutive repeats (repeat-one, re-selecting the same track).
-          if (s.entries[s.entries.length - 1]?.id === track.id) return s
-          const entries = [...s.entries, track]
+          if (s.entries[s.entries.length - 1]?.track.id === track.id) return s
+          const entries = [...s.entries, { track, playedAt: Date.now() }]
           return { entries: entries.length > MAX_ENTRIES ? entries.slice(entries.length - MAX_ENTRIES) : entries }
         }),
 
@@ -37,7 +43,9 @@ export const useHistory = create<HistoryState>()(
     {
       name: 'monolith:history',
       storage: createScopedStorage(() => sessionStorage),
-      version: 1,
+      version: 2,
+      // Version 1 stored bare tracks without timestamps; a session-only list can reset cleanly.
+      migrate: () => ({ entries: [] }) as unknown as HistoryState,
     },
   ),
 )

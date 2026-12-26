@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ChevronDownIcon,
   ListIcon,
@@ -11,6 +11,9 @@ import {
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
+import { useArtworkPalette } from '@/hooks/useArtworkPalette'
+import { useTrackVideoSupport } from '@/hooks/useTrackMediaSupport'
 import { useT } from '@/lib/i18n'
 import { resolveArtwork } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
@@ -19,13 +22,22 @@ import { useSettings } from '@/store/settings'
 import { useUi } from '@/store/ui'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
-import { LyricsView } from './LyricsView'
+// The lyrics panel (parser, sync engine, share card) loads on demand, so it stays out of the
+// initial bundle and is only fetched when the user opens lyrics.
+const LyricsView = lazy(() => import('./LyricsView').then((m) => ({ default: m.LyricsView })))
+
+function LyricsFallback() {
+  return <div className="h-full w-full" aria-hidden="true" />
+}
 import { MeshAura } from './MeshAura'
 import { PlayerCoverTools, PlayerToolRow } from './PlayerTools'
+import { LyricsOffsetControl } from './LyricsOffsetControl'
 import { ProgressBar } from './ProgressBar'
 import { SourceBanner } from './SourceBanner'
 import { TransportControls } from './TransportControls'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
+import { AmbientVideoBackdrop } from '@/components/player/AmbientVideoBackdrop'
+import { useAmbientVideoEnabled } from '@/hooks/useAmbientVideoSetting'
 
 const LYRICS_PANEL_TRANSITION_MS = 220
 
@@ -73,12 +85,21 @@ export function NowPlayingModal({
   const albums = useLibrary((s) => s.albumsById)
   const accent = useSettings((s) => s.accent)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open && current !== null, dialogRef)
   // Lives in the UI store so the "L" shortcut and the sheet's own button share one source of truth.
   const lyricsOpen = useUi((s) => s.lyricsOpen)
   const toggleLyrics = useUi((s) => s.toggleLyrics)
+  const [videoEnabled, setVideoEnabled] = useAmbientVideoEnabled()
+  // Only show the video toggle when the current track actually has a usable ambient video.
+  const hasVideo = useTrackVideoSupport(current, open)
   // Mobile lyrics mode keeps only a slim bottom bar; extra tools unfold on demand. Reset the
   // expanded state during render whenever the track or lyrics mode changes, so no effect fires.
   const [lyricsControlsExpanded, setLyricsControlsExpanded] = useState(false)
+  // Track id for which the artwork overlay was opened by tap/click (touch has no hover). It closes
+  // lazily on a track change because the flag is compared against the current track id.
+  const [coverToolsFor, setCoverToolsFor] = useState<string | null>(null)
+  const coverToolsOpen = current !== null && coverToolsFor === current.id
   const lyricsDockKey = `${current?.id ?? ''}:${lyricsOpen}`
   const [prevLyricsDockKey, setPrevLyricsDockKey] = useState(lyricsDockKey)
   if (prevLyricsDockKey !== lyricsDockKey) {
@@ -153,17 +174,20 @@ export function NowPlayingModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  if (!current) return null
-
-  // Cover art (track or its album), used to seed the mesh aura's palette. A generated cover is
-  // re-rendered in the live accent so the aura never keeps the colour it was stored with.
+  // Cover art (track or its album), used to seed the mesh aura and tint the player surfaces. A
+  // generated cover is re-rendered in the live accent so the aura keeps the right colour.
   const artworkSrc = resolveArtwork(
-    current.artwork ?? (current.albumId ? albums[current.albumId]?.artwork : undefined),
+    current?.artwork ?? (current?.albumId ? albums[current.albumId]?.artwork : undefined),
     accent,
   )
+  const artSeed = current ? `${current.albumId ?? current.title}|${current.artist}` : 'monolith'
+  const palette = useArtworkPalette(artworkSrc, artSeed, accent)
+
+  if (!current) return null
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('nowPlaying.title')}
@@ -174,16 +198,28 @@ export function NowPlayingModal({
       <div
         onTouchStart={sheetSwipe.onTouchStart}
         onTouchEnd={sheetSwipe.onTouchEnd}
+        style={{ '--art-a': palette[0], '--art-b': palette[2] } as CSSProperties}
         className={`backdrop-glass absolute inset-x-0 top-0 flex h-[100dvh] w-full touch-pan-y flex-col overflow-x-hidden bg-base text-fg transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
           open ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
         {/* Dynamic mesh aura: dominant colors from the cover, breathing with the audio. */}
         <div className="pointer-events-none absolute inset-0 -z-10">
-          <MeshAura src={artworkSrc} active={open && status === 'playing'} />
+          <MeshAura src={artworkSrc} seed={artSeed} active={open && status === 'playing'} />
         </div>
+        {/* Subtle artwork-colour wash behind the top controls and title; text stays on the base
+            surface so contrast is unchanged. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-56 opacity-60"
+          style={{ background: 'radial-gradient(120% 100% at 50% 0%, var(--art-a), transparent 72%)' }}
+        />
 
-        <div className="shrink-0 pt-[env(safe-area-inset-top)]">
+        {/* Ambient music video: full-sheet background at the lowest layer, mounted only while the
+            Lyrics View is open and the toggle is on. Every foreground layer sits at z-10+. */}
+        {open && lyricsOpen && videoEnabled && <AmbientVideoBackdrop key={current.id} track={current} />}
+
+        <div className="relative z-10 shrink-0 pt-[env(safe-area-inset-top)]">
           <div className="flex h-14 items-center justify-between px-4">
             <IconButton label={t('action.close')} onClick={onClose}>
               <ChevronDownIcon size={24} />
@@ -199,7 +235,7 @@ export function NowPlayingModal({
 
         <div
           ref={scrollRef}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6"
+          className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6"
         >
           {/* Hero and tools are grouped and centred together, so on tall phones they sit in the
               middle of the sheet instead of stretching apart. The group scrolls when short. When
@@ -242,18 +278,35 @@ export function NowPlayingModal({
                   <div
                     onTouchStart={coverSwipe.onTouchStart}
                     onTouchEnd={coverSwipe.onTouchEnd}
-                    className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y md:mx-0 md:max-w-none ${
+                    onClick={() => setCoverToolsFor((open) => (open === current.id ? null : current.id))}
+                    style={{ boxShadow: `0 25px 60px -26px ${palette[0]}, 0 12px 30px -18px ${palette[2]}` }}
+                    className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y rounded-sm md:mx-0 md:max-w-none ${
                       lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
                     }`}
                   >
                     <div className="absolute inset-0">
                       <Artwork track={current} className="h-full w-full" />
                     </div>
-                    {/* Desktop: hovering the cover barely dims and softly blurs it, then reveals the
-                        secondary audio tools — the artwork stays clearly recognisable underneath.
-                        Focus within opens it too, so the tools stay reachable by keyboard. */}
-                    <div className="absolute inset-0 hidden items-center justify-center rounded-sm bg-black/35 opacity-0 backdrop-blur-sm transition-opacity duration-300 ease-out group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none md:flex">
+                    {/* Hovering the cover barely dims and softly blurs it, then reveals the video
+                        toggle, timing-offset control and secondary audio tools — the artwork stays
+                        recognisable underneath. Focus within opens it for keyboard users; on touch
+                        a tap on the artwork opens the same overlay, and a tap on its backdrop closes
+                        it, so nothing is hover-only or stays hidden. */}
+                    <div
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        if (event.target === event.currentTarget) setCoverToolsFor(null)
+                      }}
+                      className={`absolute inset-0 flex items-center justify-center rounded-sm bg-black/35 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
+                        coverToolsOpen
+                          ? 'pointer-events-auto opacity-100'
+                          : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
+                      }`}
+                    >
                       <PlayerCoverTools
+                        videoEnabled={videoEnabled}
+                        onToggleVideo={() => setVideoEnabled(!videoEnabled)}
+                        showVideo={hasVideo}
                         onOpenEq={onOpenEq}
                         onOpenQuality={onOpenQuality}
                         onOpenSleep={onOpenSleep}
@@ -273,9 +326,9 @@ export function NowPlayingModal({
                         <ArtistLink artist={current.artist} />
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        {/* Desktop: the lyrics toggle stays visible next to the title, so it never
-                            depends on hovering the cover. Mobile keeps it in the bottom tool bar. */}
-                        <div className="hidden md:block">
+                        {/* Desktop: only the lyrics toggle stays next to the title. The video toggle
+                            and timing offset live in the artwork hover overlay. */}
+                        <div className="hidden items-center gap-1 md:flex">
                           <IconButton
                             label={t('lyrics.toggle')}
                             active={lyricsOpen}
@@ -308,11 +361,13 @@ export function NowPlayingModal({
                         lyricsClosing ? 'animate-lyrics-panel-out' : 'animate-lyrics-panel'
                       }`}
                     >
-                      <LyricsView
-                        key={current.id}
-                        track={current}
-                        onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
-                      />
+                      <Suspense fallback={<LyricsFallback />}>
+                        <LyricsView
+                          key={current.id}
+                          track={current}
+                          onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
+                        />
+                      </Suspense>
                     </div>
                   </div>
                 )}
@@ -334,6 +389,7 @@ export function NowPlayingModal({
                     onOpenSpeed={onOpenSpeed}
                     lyricsOpen={lyricsOpen}
                     onToggleLyrics={toggleLyrics}
+                    showVideo={hasVideo}
                   />
                 </div>
               </div>
@@ -349,7 +405,9 @@ export function NowPlayingModal({
               >
                 {lyricsOpen && (
                   <div className="flex h-[min(42rem,80vh)] w-full flex-col overflow-hidden">
-                    <LyricsView key={current.id} track={current} />
+                    <Suspense fallback={<LyricsFallback />}>
+                      <LyricsView key={current.id} track={current} />
+                    </Suspense>
                   </div>
                 )}
               </div>
@@ -363,7 +421,7 @@ export function NowPlayingModal({
         {lyricsPanelMounted && (
           <div
             inert={!lyricsOpen}
-            className="shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden"
+            className="relative z-10 shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden"
           >
             <div className="backdrop-glass overflow-hidden rounded-[1.5rem] border border-white/10 bg-base/85 shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
               <div
@@ -385,7 +443,9 @@ export function NowPlayingModal({
                       onOpenSpeed={onOpenSpeed}
                       lyricsOpen={lyricsOpen}
                       onToggleLyrics={toggleLyrics}
+                      showVideo={hasVideo}
                     />
+                    <LyricsOffsetControl className="px-2 pb-2" />
                   </div>
                 </div>
               </div>

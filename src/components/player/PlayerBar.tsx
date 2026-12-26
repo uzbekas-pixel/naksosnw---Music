@@ -81,8 +81,8 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         aria-busy={loading || undefined}
         aria-hidden={hidden || undefined}
         inert={hidden}
-        className={`backdrop-glass bg-raised pb-safe fixed inset-x-0 bottom-0 z-30 overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
-          hidden ? 'pointer-events-none translate-y-full' : 'translate-y-0'
+        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)] z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[0_10px_30px_-14px_rgba(0,0,0,0.75)] transition-[transform,left] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
+          hidden ? 'pointer-events-none translate-y-[calc(100%+1rem)]' : 'translate-y-0'
         }`}
       >
         {/* Error / retry state: keeps a stalled or dead stream actionable instead of just skipping. */}
@@ -109,7 +109,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
           onTouchEnd={swipe.onTouchEnd}
         >
           <ProgressLine />
-          <div className="flex items-center gap-1 px-3 py-2.5">
+          <div className="flex items-center gap-1.5 px-3.5 py-2.5">
             <button
               type="button"
               onClick={() => {
@@ -128,28 +128,32 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         </div>
 
         {/* Desktop: info | scrubber + transport + quick seek | volume + lyrics + queue. */}
-        <div className="hidden grid-cols-[1fr_auto_1fr] items-center gap-6 px-6 py-1.5 md:grid">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="player-dock hidden grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-6 px-6 py-1.5 md:grid">
+          <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               onClick={openNowPlaying}
               aria-label={t('player.openNowPlaying')}
-              className="flex min-w-0 items-center gap-2.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              className="player-track flex min-w-0 items-center gap-3 rounded-md p-1.5 -m-1.5 text-left transition-colors duration-150 hover:bg-fg/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
             >
-              <Artwork track={current} className="h-10 w-10 shrink-0" />
+              <Artwork
+                track={current}
+                className="h-10 w-10 shrink-0 rounded-md shadow-[0_6px_18px_-8px_rgba(0,0,0,0.9)] ring-1 ring-fg/10"
+              />
               <TrackText track={current} />
             </button>
             <LikeButton trackId={current.id} size="sm" />
           </div>
           <div className="flex flex-col items-center justify-center gap-1">
-            <div className="w-[300px] lg:w-[420px]">
+            <div className="w-[320px] lg:w-[440px]">
               <ProgressBar compact />
             </div>
             <TransportControls size="sm" showSeek />
           </div>
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-1">
             <SleepTimerBadge />
             <VolumeControl />
+            <span aria-hidden="true" className="mx-1.5 h-5 w-px shrink-0 bg-fg/10" />
             <IconButton
               size="sm"
               label={t('lyrics.toggle')}
@@ -159,7 +163,13 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
             >
               <LyricsIcon size={18} />
             </IconButton>
-            <IconButton size="sm" label={t('queue.open')} onClick={() => useUi.getState().openQueue()}>
+            <IconButton
+              size="sm"
+              label={t('queue.open')}
+              active={queueOpen}
+              aria-pressed={queueOpen}
+              onClick={() => useUi.getState().openQueue()}
+            >
               <ListIcon size={18} />
             </IconButton>
           </div>

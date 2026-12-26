@@ -12,5 +12,5 @@ import { handleTelegramWebhook } from './_telegramWebhook.ts'
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const { status, body } = await handleTelegramWebhook(req)
-  sendFeedbackJson(res, status, body)
+  sendFeedbackJson(req, res, status, body)
 }

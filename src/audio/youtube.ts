@@ -226,6 +226,11 @@ class YouTubeAudio {
     }
   }
 
+  /** Re-arm the silent loop after a background/lock-screen transition while the iframe is playing. */
+  refreshKeepAlive(): void {
+    if (this.videoId && !this.paused) this.startKeepAlive()
+  }
+
   pause(): void {
     try {
       this.player?.pauseVideo()

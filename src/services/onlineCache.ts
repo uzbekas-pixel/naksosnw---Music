@@ -128,6 +128,17 @@ export function put<T>(key: string, value: T): void {
   }
 }
 
+/** Drop one entry from both tiers, so a known-bad value is not served again later. */
+export function forget(key: string): void {
+  const fullKey = scopedStorageKey(key)
+  memory.delete(fullKey)
+  try {
+    sessionStorage.removeItem(fullKey)
+  } catch {
+    /* disabled storage: nothing persisted to clear */
+  }
+}
+
 // A cache entry is namespaced by scope already; drop the in-memory copy on an account switch so the
 // previous account's cached queries are not even kept in memory.
 onScopeChange(() => {

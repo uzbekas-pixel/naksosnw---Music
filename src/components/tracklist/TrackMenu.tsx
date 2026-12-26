@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, ShareIcon, TrashIcon } from '@/components/icons-extra'
+import { TrackEditDialog } from '@/components/admin/TrackEditDialog'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { ShareSheet } from '@/components/share/ShareSheet'
 import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
+import { NextIcon } from '@/components/icons'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useT } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
 import { useLibrary } from '@/store/library'
+import { usePlayer } from '@/store/player'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useOnlineTracks } from '@/store/onlineTracks'
@@ -40,13 +44,18 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('main')
   const [editing, setEditing] = useState(false)
+  const [adminEditing, setAdminEditing] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const isAdmin = useIsAdmin()
   const [desktop, setDesktop] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const playlists = useUserPlaylists((s) => s.playlists)
   const tracksById = useLibrary((s) => s.tracksById)
+  // Only a track that is actually saved in the library can be removed from it; a plain search
+  // result row carries `online: true` too, so check the saved list instead of the flag alone.
+  const savedOnline = useOnlineTracks((s) => s.tracks.some((t) => t.id === track.id))
   const plays = useStats((s) => s.tracks[track.id]?.plays ?? 0)
 
   const close = useCallback(() => {
@@ -156,8 +165,35 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     type="button"
                     className={ITEM}
                     onClick={() => {
+                      usePlayer.getState().playNext(track)
+                      close()
+                    }}
+                  >
+                    <NextIcon size={16} className="text-dim" />
+                    {t('menu.playNext')}
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => {
+                      usePlayer.getState().addToQueue(track)
+                      close()
+                    }}
+                  >
+                    <PlusIcon size={16} className="text-dim" />
+                    {t('menu.addToQueue')}
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => {
                       setOpen(false)
-                      setEditing(true)
+                      // Admins get the shared metadata editor, which works by track id even when
+                      // the track is not saved in this library (a catalog / search result row).
+                      if (isAdmin) setAdminEditing(true)
+                      else setEditing(true)
                     }}
                   >
                     <PencilIcon size={16} className="text-dim" />
@@ -175,7 +211,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     <ShareIcon size={16} className="text-dim" />
                     {t('menu.share')}
                   </button>
-                  {track.online && (
+                  {track.online && savedOnline && (
                     <button
                       role="menuitem"
                       type="button"
@@ -273,6 +309,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
         )}
 
       {editing && <TrackInfoEditor track={track} onClose={() => setEditing(false)} />}
+      {adminEditing && <TrackEditDialog track={track} onClose={() => setAdminEditing(false)} />}
       {sharing && <ShareSheet track={track} onClose={() => setSharing(false)} />}
     </>
   )

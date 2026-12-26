@@ -17,7 +17,7 @@ import { t } from '@/lib/i18n'
 import { isGeneratedCover } from '@/services/defaultCovers'
 import { useHistory } from '@/store/history'
 import { useLocalTracks } from '@/store/localTracks'
-import { engineHandlers, usePlayer, youtubeHandlers } from '@/store/player'
+import { capturePlaybackPosition, engineHandlers, usePlayer, youtubeHandlers } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
 import type { QueueContext, Track } from '@/data/types'
@@ -71,7 +71,9 @@ export function initAudio() {
   const progress = useProgress.getState()
 
   // Keep the OS lock-screen scrubber tracking whichever source is live (element or hidden iframe).
+  let lastPositionSync = 0
   const syncPosition = () => {
+    lastPositionSync = Date.now()
     if (youtubeAudio.activeVideoId !== null) {
       updatePosition(youtubeAudio.currentTime, youtubeAudio.duration, youtubeAudio.playbackRate)
     } else {
@@ -101,7 +103,12 @@ export function initAudio() {
     }, STALL_RECOVERY_MS)
   }
 
-  engine.on('timeupdate', () => progress.setTime(engine.currentTime))
+  engine.on('timeupdate', () => {
+    progress.setTime(engine.currentTime)
+    // The lock-screen scrubber needs periodic updates while playing in the background, not only on
+    // state changes (some browsers pause timeupdate delivery to hidden pages).
+    if (Date.now() - lastPositionSync >= 1000) syncPosition()
+  })
   engine.on('seeked', () => progress.setTime(engine.currentTime))
   engine.on('loadedmetadata', () => progress.setDuration(engine.duration))
   engine.on('durationchange', () => progress.setDuration(engine.duration))
@@ -185,8 +192,11 @@ export function initAudio() {
   youtubeAudio.on('ended', clearRecovery)
   youtubeAudio.on('error', clearRecovery)
 
-  // 7. Returning from background: timers may have been throttled, so re-sync from the active source.
+  // 7. Background transitions: keep the hidden iframe's silent audio session armed, and when the
+  //    page returns to the foreground recover an unexpected pause that the OS applied while hidden.
+  //    A pause requested by the user (status 'paused') is never overridden.
   document.addEventListener('visibilitychange', () => {
+    if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
     if (document.visibilityState !== 'visible') return
     const player = usePlayer.getState()
     // The hidden IFrame is the source: the engine's fields are stale, so read from the iframe and
@@ -195,7 +205,12 @@ export function initAudio() {
       progress.setTime(youtubeAudio.currentTime)
       progress.setDuration(youtubeAudio.duration)
       if (player.current && !youtubeAudio.hasFailed) {
+        const shouldPlay = player.status === 'playing' && youtubeAudio.paused
         usePlayer.setState({ status: youtubeAudio.paused ? 'paused' : 'playing' })
+        if (shouldPlay) {
+          youtubeAudio.resume()
+          usePlayer.setState({ status: 'playing' })
+        }
       }
       syncPosition()
       return
@@ -204,7 +219,15 @@ export function initAudio() {
     progress.setDuration(engine.duration)
     progress.setBuffered(engine.bufferedEnd)
     if (player.current && !engine.isSwitching && !engine.ended) {
+      const shouldResume = player.status === 'playing' && engine.paused && !engine.failed
       usePlayer.setState({ status: engine.paused ? 'paused' : 'playing' })
+      if (shouldResume) {
+        // Resume through the same element (keeps mobile background-playback permission) after an
+        // OS/network interruption paused an online stream in the background.
+        void engine.play().then((result) => {
+          if (result === 'blocked') usePlayer.setState({ status: 'paused', loading: false })
+        })
+      }
     }
     syncPosition()
   })
@@ -226,6 +249,26 @@ export function initAudio() {
   usePlayer.subscribe((state, prev) => {
     if (state.current && state.current !== prev.current) useHistory.getState().push(state.current)
   })
+
+  // 11b. Persist the active queue + playback position for the next visit. Writes are throttled so a
+  //      long track does not hammer localStorage, and flushed when the page is hidden or closed.
+  let lastPositionSave = 0
+  const savePosition = () => capturePlaybackPosition()
+  const saveThrottled = () => {
+    const now = Date.now()
+    if (now - lastPositionSave < 5000) return
+    lastPositionSave = now
+    savePosition()
+  }
+  engine.on('timeupdate', saveThrottled)
+  youtubeAudio.on('timeupdate', saveThrottled)
+  engine.on('seeked', savePosition)
+  engine.on('pause', savePosition)
+  engine.on('ended', savePosition)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') savePosition()
+  })
+  window.addEventListener('pagehide', savePosition)
 
   // 12. Playback failures: turn a dead source into a visible toast instead of a silent skip. The
   //     player store already caps how many times it auto-skips; `errorSeq` bumps on every handled

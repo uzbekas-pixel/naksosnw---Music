@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
+import { cleanTrackMetadata } from '@/services/trackMetadata'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
 const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL || '/library.json'
@@ -75,7 +76,10 @@ function parseLibrary(raw: unknown): Library {
   }
   const tracks = r.tracks
     .filter((t) => t && t.id && t.title && t.src)
-    .map((t) => ({ ...t, artist: t.artist ?? 'Unknown artist' }))
+    .map((t) => {
+      const cleaned = cleanTrackMetadata(t.title, t.artist ?? 'Unknown artist')
+      return { ...t, title: cleaned.title || t.title, artist: cleaned.artist || t.artist || 'Unknown artist' }
+    })
   return {
     version: 2,
     tracks,
@@ -197,13 +201,18 @@ export function useFilteredTracks(): Track[] {
 }
 
 /**
- * Your own collection: tracks imported on this device plus those saved from search. Backs the
- * pinned "Saved Tracks" system playlist, which stays separate from the built-in library catalog.
+ * Tracks saved to the library from search. Backs the pinned "Saved Tracks" system playlist,
+ * separate from imported audio files and from the built-in library catalog.
  */
 export function useSavedTracks(): Track[] {
-  const local = useLibrary((s) => s.localTracks)
   const online = useLibrary((s) => s.onlineTracks)
-  return useMemo(() => [...local, ...online], [local, online])
+  return useMemo(() => [...online], [online])
+}
+
+/** Audio files imported on this device. Backs the dedicated "Imported" system playlist. */
+export function useImportedTracks(): Track[] {
+  const local = useLibrary((s) => s.localTracks)
+  return useMemo(() => [...local], [local])
 }
 
 /** Album title + artwork fallback for a track (used by Media Session and UI). */

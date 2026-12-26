@@ -1,4 +1,4 @@
-import { EmptyState } from '@/components/tracklist/EmptyState'
+import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { useLikedTracks } from '@/store/likes'
@@ -16,7 +16,7 @@ export function LikedView() {
   if (status !== 'ready') {
     return (
       <section className="pt-5">
-        <EmptyState title={t('library.loading')} />
+        <LibraryPending status={status} />
       </section>
     )
   }

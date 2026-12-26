@@ -15,6 +15,7 @@ export interface FeedbackThreadRow {
   user_id: string | null
   device_id: string | null
   display_name: string | null
+  status?: string | null
   created_at: string
   updated_at?: string
   last_message_at?: string
@@ -167,6 +168,42 @@ function identityFilter(identity: { userId?: string | null; deviceId?: string | 
   if (identity.userId) return `user_id=eq.${encodeURIComponent(identity.userId)}`
   if (identity.deviceId) return `device_id=eq.${encodeURIComponent(identity.deviceId)}`
   return null
+}
+
+/** True when `userId` owns a profile with `role = 'admin'` (server-side check with the service key). */
+export async function isAdminUser(config: StoreConfig, userId: string): Promise<boolean> {
+  try {
+    const rows = await rest<{ id: string }[]>(
+      config,
+      `profiles?id=eq.${encodeURIComponent(userId)}&role=eq.admin&select=id&limit=1`,
+    )
+    return Boolean(rows?.[0]?.id)
+  } catch {
+    return false
+  }
+}
+
+/** List every feedback thread, newest activity first (Admin Panel inbox). */
+export async function listAllFeedbackThreads(config: StoreConfig): Promise<FeedbackThreadRow[]> {
+  const rows = await rest<FeedbackThreadRow[]>(
+    config,
+    'feedback_threads?select=*&order=last_message_at.desc&limit=100',
+  )
+  return rows ?? []
+}
+
+/** Update a thread's open/closed status and return the fresh row. */
+export async function setThreadStatus(
+  config: StoreConfig,
+  threadId: string,
+  status: 'open' | 'closed',
+): Promise<FeedbackThreadRow | null> {
+  const rows = await rest<FeedbackThreadRow[]>(
+    config,
+    `feedback_threads?id=eq.${encodeURIComponent(threadId)}`,
+    { method: 'PATCH', body: { status, updated_at: new Date().toISOString() }, prefer: 'return=representation' },
+  )
+  return rows?.[0] ?? null
 }
 
 /** Find the caller's existing thread, or `null` when they have not written yet. */

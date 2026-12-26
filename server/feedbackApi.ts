@@ -25,10 +25,10 @@ export function feedbackApi(): Plugin {
         try {
           if (feedbackPreflight(req, res)) return
           const { status, body } = await handleFeedbackRequest(req)
-          sendFeedbackJson(res, status, body)
+          sendFeedbackJson(req, res, status, body)
         } catch (error) {
           console.error('[feedback] unhandled request error:', error instanceof Error ? error.message : error)
-          if (!res.headersSent) sendFeedbackJson(res, 500, { error: 'Feedback failed' })
+          if (!res.headersSent) sendFeedbackJson(req, res, 500, { error: 'Feedback failed' })
           else res.end()
         }
       })()

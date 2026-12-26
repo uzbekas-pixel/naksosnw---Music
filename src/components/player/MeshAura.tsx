@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { readLevels } from '@/audio/graph'
-import { extractPalette } from '@/lib/dominantColors'
+import { useArtworkPalette } from '@/hooks/useArtworkPalette'
 import { useSettings } from '@/store/settings'
 
 function radial(color: string): string {
@@ -8,31 +8,20 @@ function radial(color: string): string {
 }
 
 /**
- * A slow-pulsing mesh gradient built from the active track's dominant cover colors, with the chosen
- * accent always present as the middle highlight. Sits behind the full-screen player and, where an
- * analyser is available, breathes gently with the audio level.
+ * A slow-pulsing mesh gradient built from the active track's dominant cover colors. Sits behind
+ * the full-screen player and the home page, and where an analyser is available, breathes gently
+ * with the audio level. When the cover palette cannot be read, a deterministic palette seeded by
+ * the track keeps the tint specific to the current track instead of a static accent.
  */
-export function MeshAura({ src, active }: { src?: string; active: boolean }) {
+export function MeshAura({ src, seed = '', active }: { src?: string; seed?: string; active: boolean }) {
   const accent = useSettings((s) => s.accent)
-  const [palette, setPalette] = useState<{ src: string; colors: string[] } | null>(null)
+  const palette = useArtworkPalette(src, seed, accent)
+  const colors = [
+    palette[0] ?? accent,
+    palette[1] ?? accent,
+    palette[2] ?? palette[1] ?? accent,
+  ]
   const ref = useRef<HTMLDivElement>(null)
-
-  // Cover colors when they are known, always with the accent as the middle highlight; else accent-only.
-  const colors =
-    src && palette?.src === src
-      ? [palette.colors[0] ?? accent, accent, palette.colors[2] ?? palette.colors[1] ?? accent]
-      : [accent, accent, accent]
-
-  useEffect(() => {
-    if (!src) return
-    let alive = true
-    void extractPalette(src).then((extracted) => {
-      if (alive && extracted.length > 0) setPalette({ src, colors: extracted })
-    })
-    return () => {
-      alive = false
-    }
-  }, [src])
 
   // Gently react to the audio level; only a CSS variable changes, so nothing reflows.
   useEffect(() => {
@@ -65,8 +54,8 @@ export function MeshAura({ src, active }: { src?: string; active: boolean }) {
   return (
     <div ref={ref} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
       <div className="aura-blob aura-blob-1" style={{ background: radial(colors[0]) }} />
-      <div className="aura-blob aura-blob-2" style={{ background: radial(colors[1] ?? colors[0]) }} />
-      <div className="aura-blob aura-blob-3" style={{ background: radial(colors[2] ?? colors[0]) }} />
+      <div className="aura-blob aura-blob-2" style={{ background: radial(colors[1]) }} />
+      <div className="aura-blob aura-blob-3" style={{ background: radial(colors[2]) }} />
     </div>
   )
 }

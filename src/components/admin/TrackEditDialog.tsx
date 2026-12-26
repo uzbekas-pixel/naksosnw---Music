@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { IconButton } from '@/components/ui/IconButton'
 import { Artwork } from '@/components/player/Artwork'
 import { useAdminAccess } from '@/lib/adminAccess'
 import { compressImage } from '@/lib/image'
 import { useT } from '@/lib/i18n'
 import { uploadArtistImage } from '@/services/artistOverrides'
+import { recordMonitorEvent } from '@/services/monitoring'
 import { formatOverrideError, publishTrackOverride } from '@/services/globalOverrides'
 import { readOverrides, replaceOverride, setGlobalTrackOverride, type TrackOverride } from '@/services/trackOverrides'
 import type { Track } from '@/data/types'
@@ -38,6 +40,8 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const objectUrlRef = useRef<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(true, dialogRef)
 
   // Escape closes the sheet, matching the backdrop tap.
   useEffect(() => {
@@ -66,7 +70,14 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
       setPendingImage(blob)
       setPreview(objectUrl)
       setError('')
-    } catch {
+    } catch (err) {
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `track cover: ${err instanceof Error ? err.message : String(err)}`,
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+      })
       setError(t('import.imageFailed'))
     } finally {
       setProcessing(false)
@@ -129,6 +140,7 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('admin.editTrack')}

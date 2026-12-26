@@ -23,8 +23,6 @@ export interface OnlineMetadataPatch {
  */
 
 const STORAGE_KEY = 'monolith:online-tracks-v1'
-/** Upper bound on the stored list; the oldest additions are dropped past this. */
-const CACHE_LIMIT = 300
 
 /**
  * Provider stream URLs that stay valid across sessions: the Deezer preview CDN and the Audius
@@ -36,6 +34,25 @@ const STABLE_SRC = [
   /^https:\/\/[^/]*\.dzcdn\.net\//,
   /^https:\/\/[^/]+\/v1\/tracks\/[\w-]+\/stream/,
 ]
+
+/**
+ * True for a well-formed http(s) URL. Saved tracks and cloud rows only ever hold remote audio
+ * over http(s); other schemes (`javascript:`, `data:`, `blob:` …) and unparsable strings are
+ * rejected so an edited storage entry can never become a stored script URL.
+ */
+export function isSafeOnlineUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (!/^https?:\/\//i.test(value)) return false
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** The id prefix given to a pasted direct audio link (see `services/discovery.ts`). */
+const DIRECT_LINK_PREFIX = 'web-'
 
 let started = false
 
@@ -53,21 +70,33 @@ function youtubeId(id: string): string | null {
  * Applied on every read and add, so a previously saved remote thumbnail is repaired on next launch.
  */
 function withCover(track: Track): Track {
-  // Keep a custom uploaded cover (inline data URL); only replace external / missing artwork.
-  if (typeof track.artwork === 'string' && track.artwork.startsWith('data:image/')) return track
+  // Keep a custom uploaded cover (inline data URL) or a metadata catalogue album cover (https);
+  // only replace missing artwork. A broken remote image falls back to the generated cover in Artwork.
+  if (typeof track.artwork === 'string' && (track.artwork.startsWith('data:image/') || track.artwork.startsWith('https://'))) {
+    return track
+  }
   return { ...track, artwork: defaultCover(track.id) }
 }
 
 /**
  * Drop or repair the persisted list so no dead track survives a reload. A YouTube track keeps its
  * row no matter what its stored `src` is: the stream URL is re-resolved at play time (see
- * `resolveStreamSrc`), so it still plays on a static deploy where the local backend is absent. Any
- * other `online` track whose `src` is not a known-stable endpoint is removed.
+ * `resolveStreamSrc`), so it still plays on a static deploy where the local backend is absent. A
+ * saved direct audio link (`web-…`) is kept when its `src` is a valid http(s) URL: the link is
+ * stable, so it still plays after a reload. Any other `online` track whose `src` is not a
+ * known-stable endpoint is removed.
  */
 function sanitize(tracks: Track[]): Track[] {
   const out: Track[] = []
   for (const track of tracks) {
-    if (track.online && !youtubeId(track.id) && !STABLE_SRC.some((re) => re.test(track.src))) continue
+    if (track.online && !youtubeId(track.id)) {
+      const directLink = typeof track.id === 'string' && track.id.startsWith(DIRECT_LINK_PREFIX)
+      if (directLink) {
+        if (!isSafeOnlineUrl(track.src)) continue
+      } else if (!STABLE_SRC.some((re) => re.test(track.src))) {
+        continue
+      }
+    }
     out.push(track)
   }
   return out.map(withCover)
@@ -80,7 +109,18 @@ function read(): Track[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
-    return sanitize(parsed.filter((t): t is Track => Boolean(t && t.id && t.title && t.src)))
+    return sanitize(
+      parsed.filter(
+        (t): t is Track =>
+          Boolean(t && typeof t === 'object') &&
+          typeof (t as Track).id === 'string' &&
+          typeof (t as Track).title === 'string' &&
+          typeof (t as Track).src === 'string' &&
+          (t as Track).id.length > 0 &&
+          (t as Track).title.length > 0 &&
+          (t as Track).src.length > 0,
+      ),
+    )
   } catch {
     return []
   }
@@ -152,11 +192,12 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
     }
     if (fresh.length === 0) return 0
 
+    // No size ceiling: every entry here is a track the user explicitly saved, so none is ever
+    // silently evicted. (Search/preview caches live elsewhere and keep their own limits.)
     const next = [...current, ...fresh]
-    const capped = next.length > CACHE_LIMIT ? next.slice(next.length - CACHE_LIMIT) : next
-    set({ tracks: capped })
-    write(capped)
-    publish(capped)
+    set({ tracks: next })
+    write(next)
+    publish(next)
     return fresh.length
   },
 
@@ -182,11 +223,11 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
       fresh.push(withCover(raw))
     }
     if (!changed && fresh.length === 0) return
+    // Keep every cloud-merged row: saved music must never be truncated.
     const merged = [...next, ...fresh]
-    const capped = merged.length > CACHE_LIMIT ? merged.slice(merged.length - CACHE_LIMIT) : merged
-    set({ tracks: capped })
-    write(capped)
-    publish(capped)
+    set({ tracks: merged })
+    write(merged)
+    publish(merged)
   },
 
   remove: (id) => {

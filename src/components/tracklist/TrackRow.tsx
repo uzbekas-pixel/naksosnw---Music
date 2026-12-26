@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { PauseIcon, PlayIcon } from '@/components/icons'
+import { ChevronDownIcon, ChevronUpIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { Artwork } from '@/components/player/Artwork'
 import { SwipeToDelete } from '@/components/ui/SwipeToDelete'
 import { formatTime } from '@/lib/format'
@@ -24,6 +24,10 @@ interface TrackRowProps {
   playlistId?: string // [5]
   /** Set inside user playlists: the row's swipe action removes the track from that playlist. */
   onRemove?: (trackId: string) => void
+  /** Set inside user playlists: shows move up / move down buttons for reordering. */
+  onMoveTrack?: (trackId: string, direction: -1 | 1) => void
+  canMoveUp?: boolean
+  canMoveDown?: boolean
 }
 
 function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean }) {
@@ -47,7 +51,18 @@ function TrackPlays({ plays }: { plays: number }) {
   )
 }
 
-export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen, onToggle, playlistId, onRemove }: TrackRowProps) {
+export const TrackRow = memo(function TrackRow({
+  track,
+  index,
+  isCurrent,
+  onOpen,
+  onToggle,
+  playlistId,
+  onRemove,
+  onMoveTrack,
+  canMoveUp,
+  canMoveDown,
+}: TrackRowProps) {
   const t = useT()
   // Only the active row reacts to play/pause so the rest stay memo-stable.
   const isPlaying = usePlayer((s) => isCurrent && s.status === 'playing')
@@ -59,10 +74,12 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen
   // just plays.
   const local = track.local === true
   const online = track.online === true
+  // Search results also carry `online: true`; only a track saved in the library can be removed.
+  const savedOnline = useOnlineTracks((s) => s.tracks.some((t) => t.id === track.id))
   let remove: ((id: string) => void) | undefined = onRemove
   if (!remove) {
     if (local) remove = (id) => void useLocalTracks.getState().remove(id)
-    else if (online) remove = (id) => useOnlineTracks.getState().remove(id)
+    else if (online && savedOnline) remove = (id) => useOnlineTracks.getState().remove(id)
   }
   const label = onRemove ? t('menu.removeFromPlaylist') : online ? t('menu.removeOnline') : t('menu.deleteLocal')
   const confirm = local && !onRemove ? () => window.confirm(t('menu.deleteConfirm', { title: track.title })) : undefined
@@ -79,8 +96,8 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen
           onOpen(index)
         }
       }}
-      // [5] one extra 2rem column at the end for the ⋯ menu
-      className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto_2rem] items-center gap-3 border-b border-line px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
+      // Last column holds the reorder buttons (user playlists only) and the ⋯ menu.
+      className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line px-2 py-2.5 transition-all duration-300 ease-out hover:bg-raised focus-visible:bg-raised ${
         isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
       }`}
     >
@@ -112,22 +129,46 @@ export const TrackRow = memo(function TrackRow({ track, index, isCurrent, onOpen
 
       <span className="min-w-0">
         <span className={`block truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>{track.title}</span>
-        <span className="block truncate text-xs text-dim">
-          {track.artist}
-          {track.local && (
-            <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">{t('badge.local')}</span>
-          )}
-          {track.online && (
-            <span className="ml-2 font-mono text-[10px] uppercase tracking-wider text-dim/70">{t('badge.online')}</span>
-          )}
-        </span>
+        <span className="block truncate text-xs text-dim">{track.artist}</span>
       </span>
 
       <span className="flex items-center justify-end gap-2.5">
         <TrackPlays plays={plays} />
         <TrackDuration track={track} isCurrent={isCurrent} />
       </span>
-      <TrackMenu track={track} playlistId={playlistId} />
+      <span className="flex items-center gap-0.5">
+        {onMoveTrack && (
+          <>
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              aria-label={t('playlist.moveUp')}
+              title={t('playlist.moveUp')}
+              onClick={(e) => {
+                e.stopPropagation()
+                onMoveTrack(track.id, -1)
+              }}
+              className="grid h-8 w-7 place-items-center rounded-sm text-dim transition-colors hover:text-fg disabled:opacity-25 disabled:hover:text-dim"
+            >
+              <ChevronUpIcon size={16} />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              aria-label={t('playlist.moveDown')}
+              title={t('playlist.moveDown')}
+              onClick={(e) => {
+                e.stopPropagation()
+                onMoveTrack(track.id, 1)
+              }}
+              className="grid h-8 w-7 place-items-center rounded-sm text-dim transition-colors hover:text-fg disabled:opacity-25 disabled:hover:text-dim"
+            >
+              <ChevronDownIcon size={16} />
+            </button>
+          </>
+        )}
+        <TrackMenu track={track} playlistId={playlistId} />
+      </span>
     </div>
   )
 

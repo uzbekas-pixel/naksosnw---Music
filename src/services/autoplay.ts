@@ -65,6 +65,10 @@ export interface AutoplayOptions {
   keywords?: readonly string[]
   /** The section's own search query, preferred over the seed artist query. */
   sectionQuery?: string
+  /** True for discovery/category sections: search in category mode, without literal term matching. */
+  category?: boolean
+  /** Lets the player cancel a live top-up (queue changed, timeout, or a newer continuation). */
+  signal?: AbortSignal
 }
 
 /** Same pool size the home discovery waves use, so the cached section pool is reused. */
@@ -185,8 +189,16 @@ export async function fetchAutoplayTracks(
 
   for (const query of autoplayQueries(last, options)) {
     if (out.length >= AUTOPLAY_MIN) break
+    if (options.signal?.aborted) break
     const poolLimit = sectionMode ? SECTION_POOL_LIMIT : AUTOPLAY_POOL
-    const raw = await searchOnline(withLanguageHint(query, filter), poolLimit)
+    const raw = await searchOnline(
+      withLanguageHint(query, filter),
+      poolLimit,
+      options.signal,
+      0,
+      options.category ? { category: true } : undefined,
+    )
+    if (options.signal?.aborted) break
     const ranked = raw
       .filter((track) => {
         if (excludeIds.has(track.id)) return false

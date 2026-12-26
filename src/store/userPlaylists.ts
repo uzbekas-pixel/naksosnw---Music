@@ -29,6 +29,8 @@ interface UserPlaylistsState {
   remove: (id: string) => void
   addTrack: (id: string, trackId: string) => void
   removeTrack: (id: string, trackId: string) => void
+  /** Move a track one slot up (-1) or down (1) inside a playlist; bumps `updatedAt` for sync. */
+  moveTrack: (id: string, trackId: string, direction: -1 | 1) => void
   /** Set a custom cover (data URL), or pass undefined to fall back to the derived cover. */
   setArtwork: (id: string, artwork: string | undefined) => void
   /**
@@ -136,6 +138,22 @@ export const useUserPlaylists = create<UserPlaylistsState>()(
             p.id !== id ? p : { ...p, trackIds: p.trackIds.filter((t) => t !== trackId), updatedAt: Date.now() },
           ),
         })),
+
+      moveTrack: (id, trackId, direction) =>
+        set((s) => {
+          const p = s.playlists.find((x) => x.id === id)
+          if (!p) return s
+          const from = p.trackIds.indexOf(trackId)
+          const to = from + direction
+          if (from < 0 || to < 0 || to >= p.trackIds.length) return s
+          const trackIds = [...p.trackIds]
+          const moved = trackIds[from]
+          trackIds[from] = trackIds[to]
+          trackIds[to] = moved
+          return {
+            playlists: s.playlists.map((x) => (x.id === id ? { ...x, trackIds, updatedAt: Date.now() } : x)),
+          }
+        }),
 
       setArtwork: (id, artwork) =>
         set((s) => ({

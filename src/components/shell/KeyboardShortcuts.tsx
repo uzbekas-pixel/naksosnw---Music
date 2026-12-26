@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { CloseIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
@@ -80,6 +81,8 @@ export function KeyboardShortcuts() {
   const cancelRebind = useShortcuts((s) => s.cancelRebind)
   const assign = useShortcuts((s) => s.assign)
   const reset = useShortcuts((s) => s.reset)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, dialogRef)
 
   useEffect(() => {
     if (!open) return
@@ -106,6 +109,7 @@ export function KeyboardShortcuts() {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('shortcuts.title')}

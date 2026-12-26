@@ -23,7 +23,15 @@ const MAX_SONG_SECONDS = 8 * 60
 
 /** Wording that marks a compilation / playlist / full-album upload rather than a single song. */
 const COMPILATION =
-  /\b(full album|full ep|mixtape|compilation|non[- ]?stop|mega ?mix|one hour|1 hour|\d+\s*hours|playlist|best of|top \d+|hits of|greatest hits|all songs|jukebox|radio show)\b/i
+  /\b(full album|full ep|mixtape|compilation|non[- ]?stop|nonstop|mega ?mix|one hour|1 hour|\d+\s*hours|playlist|best of|top \d+|hits of|greatest hits|all songs|jukebox|radio show)\b/i
+
+/**
+ * Noisy / non-song upload wording that never belongs in a curated discovery section: hashtag
+ * spam, shorts, reactions, karaoke, hour loops, mixes, podcasts, interviews, slowed/reverb edits,
+ * teasers and snippets. Word boundaries keep real song words ("Remix" is handled separately).
+ */
+const SECTION_NOISE =
+  /#\w+|\b(?:shorts?|reaction|reaksiya|реакция|karaoke|караоке|1\s*hour|one\s*hour|\d+\s*hours?|non[- ]?stop|nonstop|mix|podcast|interview|talk\s?show|slowed|reverb|nightcore|teaser|snippet|preview|loop|compilation|playlist|full\s+album)\b/i
 
 /** True when the track is a clean, playable single that fits the section filter. */
 export function isCuratedTrack(track: Track, filter: CurationFilter = {}): boolean {
@@ -35,7 +43,7 @@ export function isCuratedTrack(track: Track, filter: CurationFilter = {}): boole
   if (variantPenalty(title) >= 80) return false
   const query = filter.query ?? ''
   if (hasDerivativeEdit(title) && !hasDerivativeEdit(query)) return false
-  if (COMPILATION.test(title)) return false
+  if (COMPILATION.test(title) || SECTION_NOISE.test(title)) return false
   const duration = track.duration
   if (typeof duration === 'number' && duration > 0 && (duration < MIN_SONG_SECONDS || duration > MAX_SONG_SECONDS)) {
     return false

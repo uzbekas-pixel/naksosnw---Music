@@ -19,8 +19,8 @@ export function ImportToast() {
   if (!importing && !notice) return null
 
   const bottom = hasTrack
-    ? 'bottom-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+0.75rem)]'
-    : 'bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
+    ? 'bottom-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
+    : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
 
   return (
     <div role="status" aria-live="polite" className={`fixed inset-x-3 z-40 md:inset-x-auto md:right-6 md:w-80 ${bottom}`}>

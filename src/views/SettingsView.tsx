@@ -4,31 +4,28 @@ import { Link } from 'react-router-dom'
 import { ChevronRightIcon, CloseIcon } from '@/components/icons'
 import {
   BackIcon,
-  ArrowUpRightIcon,
   CheckIcon,
   FontIcon,
   GlobeIcon,
   ImageIcon,
-  KeyboardIcon,
   MoonIcon,
   PaletteIcon,
   PlusIcon,
   ResetIcon,
   StatsIcon,
-  TelegramIcon,
   TrashIcon,
+  UserIcon,
   VideoIcon,
 } from '@/components/icons-extra'
 import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
+import { Switch } from '@/components/ui/Switch'
 import { LANGUAGES, useT } from '@/lib/i18n'
+import { audioGraphAllowed } from '@/audio/graph'
 import { imageFileToDataUrl, isUsableBackdropUrl, videoFileToDataUrl, type BackdropFileError } from '@/services/backdropFiles'
-import { FeedbackChat } from '@/components/settings/FeedbackChat'
 import { usePlayer } from '@/store/player'
 import { ACCENTS, FONTS, THEMES, useSettings, type BackdropKind, type ThemeKey } from '@/store/settings'
-import { useUi } from '@/store/ui'
-
-const APP_VERSION = 'naksosnw - Music v1.0'
+import { useArtistOnboarding } from '@/store/artistOnboarding'
 
 /** Which setting the pop-up picker sheet is currently editing. */
 type PickerKind = 'language' | 'theme' | 'accent' | 'font' | 'backdrop'
@@ -63,7 +60,7 @@ function GroupHeader({ title }: { title: string }) {
  */
 function Card({ children }: { children: ReactNode }) {
   return (
-    <div className="backdrop-glass divide-y divide-line overflow-hidden rounded-2xl border border-line bg-raised text-fg">
+    <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] text-fg backdrop-blur-md">
       {children}
     </div>
   )
@@ -83,7 +80,7 @@ function Chip({ children }: { children: ReactNode }) {
  * link when `to` is given, otherwise a button that opens the matching picker via `onClick`.
  */
 function NavRow({ icon, label, value, to, onClick, className = '' }: { icon: ReactNode; label: string; value?: ReactNode; to?: string; onClick?: () => void; className?: string }) {
-  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors hover:bg-fg/[0.03] ${className}`
+  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors duration-150 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 motion-reduce:transition-none ${className}`
   const content = (
     <>
       <Chip>{icon}</Chip>
@@ -120,10 +117,15 @@ function ControlRow({ label, onClick, disabled, children }: { label: string; onC
       <span className="flex shrink-0 items-center gap-2 text-dim">{children}</span>
     </>
   )
-  const base = 'group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors'
+  const base = 'group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 motion-reduce:transition-none'
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} disabled={disabled} className={`${base} hover:bg-fg/[0.03] disabled:opacity-50`}>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className={`${base} hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 disabled:opacity-50`}
+      >
         {content}
       </button>
     )
@@ -149,7 +151,7 @@ function OptionRow({ label, active, leading, onClick }: { label: ReactNode; acti
       role="option"
       aria-selected={active}
       onClick={onClick}
-      className={`flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition-colors ${
+      className={`flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 motion-reduce:transition-none ${
         active ? 'bg-accent/10 font-medium text-accent' : 'text-fg hover:bg-raised-2'
       }`}
     >
@@ -201,33 +203,6 @@ function PickerSheet({ open, title, onClose, children }: { open: boolean; title:
       </div>
     </div>,
     document.body,
-  )
-}
-
-/**
- * One disclosure row of the help guide: the question stays a compact row, and tapping it reveals
- * the answer. Each item owns its open state so several answers can stay expanded at once.
- */
-function FaqItem({ q, a }: { q: string; a: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors hover:bg-fg/[0.03]"
-      >
-        <span className="min-w-0 flex-1 text-sm font-medium">{q}</span>
-        <ChevronRightIcon
-          size={16}
-          className={`shrink-0 text-dim transition-transform duration-200 group-hover:text-accent ${
-            open ? 'rotate-90' : ''
-          }`}
-        />
-      </button>
-      {open && <p className="animate-fade px-4 pb-4 text-sm leading-relaxed text-dim">{a}</p>}
-    </div>
   )
 }
 
@@ -431,6 +406,8 @@ export function SettingsView() {
   const theme = useSettings((s) => s.theme)
   const accent = useSettings((s) => s.accent)
   const crossfade = useSettings((s) => s.crossfade)
+  // Crossfade needs the desktop Web Audio graph (phones play directly for stable background audio).
+  const graphAllowed = audioGraphAllowed()
   const language = useSettings((s) => s.language)
   const fontFamily = useSettings((s) => s.fontFamily)
   const backdropKind = useSettings((s) => s.backdropKind)
@@ -439,12 +416,28 @@ export function SettingsView() {
   const setCrossfade = useSettings((s) => s.setCrossfade)
   const setLanguage = useSettings((s) => s.setLanguage)
   const setFontFamily = useSettings((s) => s.setFontFamily)
+  const seasonalSnow = useSettings((s) => s.seasonalSnow)
+  const setSeasonalSnow = useSettings((s) => s.setSeasonalSnow)
 
   const hasTrack = usePlayer((s) => s.current !== null)
-  const openShortcuts = useUi((s) => s.openShortcuts)
+  const selectedArtists = useArtistOnboarding((s) => s.selected)
+  const artistsLabel =
+    selectedArtists.length > 0
+      ? `${selectedArtists.slice(0, 2).join(', ')}${selectedArtists.length > 2 ? ` +${selectedArtists.length - 2}` : ''}`
+      : t('settings.favoriteArtistsNone')
   const [picker, setPicker] = useState<PickerKind | null>(null)
   const [cleaning, setCleaning] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  const [reducedMotion, setReducedMotion] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  )
+
+  useEffect(() => {
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onChange = () => setReducedMotion(motion.matches)
+    motion.addEventListener('change', onChange)
+    return () => motion.removeEventListener('change', onChange)
+  }, [])
 
   // The current selection shown on the right of each navigation row.
   const languageLabel = (LANGUAGES.find((item) => item.value === language) ?? LANGUAGES[0]).label
@@ -488,16 +481,20 @@ export function SettingsView() {
   }
 
   const bottom = hasTrack
-    ? 'bottom-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+0.75rem)]'
-    : 'bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
+    ? 'bottom-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
+    : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
 
   return (
     <section className="mx-auto max-w-2xl space-y-6 pb-6 pt-4">
-      <div className="flex items-center gap-3">
-        <Link to="/" aria-label={t('settings.back')} className="text-dim transition-colors hover:text-fg">
+      <div className="flex items-center gap-2">
+        <Link
+          to="/profile"
+          aria-label={t('settings.back')}
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 hover:bg-white/[0.05] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+        >
           <BackIcon size={18} />
         </Link>
-        <h2 className="text-xl font-semibold text-fg">{t('settings.title')}</h2>
+        <h2 className="text-xl font-semibold tracking-tight text-fg">{t('settings.title')}</h2>
       </div>
 
       {/* Each category is its own card, titled by an external group header — no merged table. */}
@@ -511,6 +508,19 @@ export function SettingsView() {
             label={t('settings.language')}
             value={<span className="min-w-0 truncate">{languageLabel}</span>}
             onClick={() => setPicker('language')}
+          />
+        </Card>
+      </div>
+
+      {/* Music taste: reopen Artist Onboarding later to change starter picks. */}
+      <div>
+        <GroupHeader title={t('settings.taste')} />
+        <Card>
+          <NavRow
+            icon={<UserIcon size={15} />}
+            label={t('settings.favoriteArtists')}
+            value={<span className="min-w-0 truncate">{artistsLabel}</span>}
+            onClick={() => useArtistOnboarding.getState().openOnboarding({ launch: false })}
           />
         </Card>
       </div>
@@ -548,6 +558,23 @@ export function SettingsView() {
             value={<span className="min-w-0 truncate">{backdropLabel}</span>}
             onClick={() => setPicker('backdrop')}
           />
+          <div className="flex w-full items-center gap-3 px-4 py-3.5 text-left">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-fg">{t('settings.seasonalSnow')}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-dim">
+                {reducedMotion ? t('settings.seasonalSnowReduced') : t('settings.seasonalSnowHint')}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-2 text-xs text-dim">
+              {seasonalSnow ? t('settings.on') : t('common.off')}
+              <Switch
+                checked={seasonalSnow}
+                onChange={setSeasonalSnow}
+                label={t('settings.seasonalSnow')}
+                className="focus-visible:ring-offset-transparent"
+              />
+            </span>
+          </div>
         </Card>
       </div>
 
@@ -562,12 +589,16 @@ export function SettingsView() {
               max={12}
               step={1}
               value={crossfade}
+              disabled={!graphAllowed}
               aria-label={t('settings.crossfadeAria')}
               onChange={(e) => setCrossfade(Number(e.target.value))}
-              className="w-28 accent-[var(--color-accent)] sm:w-32"
+              className="w-28 accent-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40 sm:w-32"
             />
             <span className="tnum w-8 text-right text-xs">{crossfade === 0 ? t('common.off') : `${crossfade}s`}</span>
           </ControlRow>
+          {!graphAllowed && (
+            <p className="px-4 py-3 text-xs leading-relaxed text-dim">{t('audio.desktopOnly')}</p>
+          )}
         </Card>
       </div>
 
@@ -583,53 +614,6 @@ export function SettingsView() {
               <TrashIcon size={15} />
             )}
           </ControlRow>
-        </Card>
-      </div>
-
-      {/* Help & FAQ: an expandable guide for the issues users hit most — lyrics matching, playback. */}
-      <div>
-        <GroupHeader title={t('settings.help')} />
-        <Card>
-          {/* Physical-keyboard only, so it is hidden on touch/mobile widths. */}
-          <NavRow
-            icon={<KeyboardIcon size={15} />}
-            label={t('settings.shortcuts')}
-            onClick={openShortcuts}
-            className="hidden md:flex"
-          />
-          <FaqItem q={t('help.lyrics.q')} a={t('help.lyrics.a')} />
-          <FaqItem q={t('help.playback.q')} a={t('help.playback.a')} />
-          <FaqItem q={t('help.offline.q')} a={t('help.offline.a')} />
-        </Card>
-      </div>
-
-      {/* About */}
-      <div>
-        <GroupHeader title={t('settings.about')} />
-        <Card>
-          <div className="flex w-full items-center gap-3 px-4 py-3.5">
-            <span className="min-w-0 flex-1 truncate text-sm text-fg">{APP_VERSION}</span>
-            <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{THEMES[theme].label}</span>
-          </div>
-          {/* Contact row: Telegram-branded hover like the other actions. */}
-          <a
-            href="https://t.me/naksosnw"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="group flex items-center gap-3 px-4 py-3.5 text-sm text-fg transition-colors hover:bg-fg/[0.03]"
-          >
-            <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
-            <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>
-            <ArrowUpRightIcon size={13} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
-          </a>
-        </Card>
-      </div>
-
-      {/* Feedback & Bug Reports: its own card, with the form's own padding for a clean composition. */}
-      <div>
-        <GroupHeader title={t('settings.feedback')} />
-        <Card>
-          <FeedbackChat />
         </Card>
       </div>
 

@@ -13,5 +13,5 @@ import { feedbackPreflight, handleFeedbackRequest, sendFeedbackJson } from './_f
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (feedbackPreflight(req, res)) return
   const { status, body } = await handleFeedbackRequest(req)
-  sendFeedbackJson(res, status, body)
+  sendFeedbackJson(req, res, status, body)
 }

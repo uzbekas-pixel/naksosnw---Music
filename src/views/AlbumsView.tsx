@@ -3,13 +3,11 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PlusIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
-import { SmartPlaylistCard } from '@/components/playlists/SmartPlaylistCard'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
 import { presentTrackIds } from '@/lib/playlists'
-import { SMART_PLAYLIST_IDS } from '@/lib/smartPlaylists'
 import { useLikedTracks } from '@/store/likes'
-import { useLibrary, useSavedTracks } from '@/store/library'
+import { useImportedTracks, useLibrary, useSavedTracks } from '@/store/library'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { QueueContext } from '@/data/types'
 import { tCount, useT } from '@/lib/i18n'
@@ -42,6 +40,7 @@ export function AlbumsView() {
   const tracksById = useLibrary((s) => s.tracksById)
   const playlists = useUserPlaylists((s) => s.playlists)
   const saved = useSavedTracks()
+  const imported = useImportedTracks()
   const liked = useLikedTracks()
   const navigate = useNavigate()
   const location = useLocation()
@@ -54,7 +53,19 @@ export function AlbumsView() {
         <div>
           <SectionHeading title={t('section.playlists')} />
           <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
-            {/* Pinned system playlist: everything saved from search or imported on this device. */}
+            {/* Pinned system playlist: audio files imported on this device. */}
+            <li>
+              <Link to="/imported" state={{ from: location.pathname }} className="group block">
+                <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
+                  <PlaylistCover trackIds={imported.map((track) => track.id)} name="imported" className="aspect-square w-full" />
+                  <span className="pointer-events-none absolute inset-0 rounded-sm border border-transparent transition-colors duration-300 group-hover:border-accent/60" />
+                </div>
+                <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{t('imported.title')}</p>
+                <p className="tnum font-mono text-xs text-dim">{tCount('count.track', imported.length)}</p>
+              </Link>
+            </li>
+
+            {/* Pinned system playlist: tracks saved to the library from search. */}
             <li>
               <Link to="/saved" state={{ from: location.pathname }} className="group block">
                 <div className="relative overflow-hidden rounded-sm transition-shadow duration-300 ease-out group-hover:shadow-[var(--shadow-float)]">
@@ -118,18 +129,6 @@ export function AlbumsView() {
             </ul>
           </div>
         )}
-
-        {/* Smart playlists — auto-generated from likes and play history, never user-edited. */}
-        <div>
-          <SectionHeading title={t('smart.section')} />
-          <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
-            {SMART_PLAYLIST_IDS.map((id) => (
-              <li key={id}>
-                <SmartPlaylistCard id={id} />
-              </li>
-            ))}
-          </ul>
-        </div>
 
         {/* Liked tracks — a short preview with a "See all" link into the dedicated view. */}
         <div>

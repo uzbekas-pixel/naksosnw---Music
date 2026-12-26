@@ -38,6 +38,10 @@ export function MyPlaylistView() {
     (trackId: string) => useUserPlaylists.getState().removeTrack(id, trackId),
     [id],
   )
+  const handleMoveTrack = useCallback(
+    (trackId: string, direction: -1 | 1) => useUserPlaylists.getState().moveTrack(id, trackId, direction),
+    [id],
+  )
 
   const tracks = useMemo(
     () => (playlist?.trackIds ?? []).map((tid) => tracksById[tid]).filter((t): t is Track => Boolean(t)),
@@ -206,7 +210,13 @@ export function MyPlaylistView() {
         ) : tracks.length === 0 ? (
           <EmptyState title={t('playlist.empty.title')} body={t('playlist.empty.body')} />
         ) : (
-          <TrackList tracks={tracks} context={context} playlistId={playlist.id} onRemoveTrack={handleRemoveTrack} />
+          <TrackList
+            tracks={tracks}
+            context={context}
+            playlistId={playlist.id}
+            onRemoveTrack={handleRemoveTrack}
+            onMoveTrack={handleMoveTrack}
+          />
         )}
       </div>
     </section>

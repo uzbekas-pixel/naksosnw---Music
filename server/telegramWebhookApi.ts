@@ -19,10 +19,10 @@ export function telegramWebhookApi(): Plugin {
       void (async () => {
         try {
           const { status, body } = await handleTelegramWebhook(req)
-          sendFeedbackJson(res, status, body)
+          sendFeedbackJson(req, res, status, body)
         } catch (error) {
           console.error('[telegram] unhandled webhook error:', error instanceof Error ? error.message : error)
-          if (!res.headersSent) sendFeedbackJson(res, 500, { ok: false })
+          if (!res.headersSent) sendFeedbackJson(req, res, 500, { ok: false })
           else res.end()
         }
       })()

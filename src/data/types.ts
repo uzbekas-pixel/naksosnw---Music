@@ -13,6 +13,8 @@ export interface Track {
   addedAt?: number
   /** Discovered track streamed from a public metadata API (its `src` is a remote preview URL). */
   online?: boolean
+  /** Provider release timestamp (epoch ms) when the catalogue supplies one; never invented. */
+  releaseDate?: number
   /**
    * Set on tracks queued deliberately as 30-second previews (the "30s Hits" mix). Only such a track
    * plays its `previewUrl` as-is; every other context resolves the full-length stream first (see
@@ -54,6 +56,7 @@ export type QueueContext =
   | { type: 'library' }
   | { type: 'liked' }
   | { type: 'saved' }
+  | { type: 'imported' }
   // `mixId` tags a queue started from a discovery/mood mix card: a stable, language-independent key
   // (e.g. `top.global`) that lets the card recognise its *own* queue regardless of the localized
   // title or the language hint baked into `query`. Two mixes can share a query, so the id — not the
@@ -66,11 +69,16 @@ export type QueueContext =
       lang?: 'all' | 'uz' | 'ru' | 'en' | 'other'
       /** Theme keywords of the curated section, kept when Smart Autoplay extends the queue. */
       keywords?: string[]
+      /** True when the queue came from a discovery/category card: continuation uses category search. */
+      category?: boolean
     }
   | { type: 'album'; id: string }
   | { type: 'playlist'; id: string }
   | { type: 'smart'; id: string }
   | { type: 'artist'; name: string }
+  // A queue started from the media hub (podcasts, audiobooks, cartoon songs). `category` names the
+  // active tab so the source banner can show it in the current language.
+  | { type: 'hub'; category: 'all' | 'podcasts' | 'audiobooks' | 'cartoons' }
   // A subset (liked / album / playlist / smart / search / artist) that ran out and flowed into the rest of
   // the library. Set automatically by the player store, never by a view.
   | { type: 'autoplay' }

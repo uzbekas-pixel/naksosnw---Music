@@ -13,10 +13,13 @@ import { filterTracks, useLibrary, useSavedTracks } from '@/store/library'
 
 const SAVED_CONTEXT: QueueContext = { type: 'saved' }
 
+// Kept across view remounts, so returning from a playlist/album does not clear the local filter.
+let lastSavedFilter = ''
+
 /**
- * The pinned "Saved Tracks" system playlist: everything imported on this device or saved from
- * search, with a local filter box so a growing collection stays easy to browse. Playback from here
- * uses the `saved` queue context, so the source pill reads "Playing from Saved Tracks".
+ * The pinned "Saved Tracks" system playlist: tracks saved to the library from search, with a local
+ * filter box so a growing collection stays easy to browse. Playback from here uses the `saved`
+ * queue context, so the source pill reads "Playing from Saved Tracks".
  */
 export function SavedTracksView() {
   const t = useT()
@@ -26,7 +29,11 @@ export function SavedTracksView() {
   const index = useLibrary((s) => s.searchIndex)
   const saved = useSavedTracks()
   // A view-local filter, kept out of the global library query so the online search is untouched.
-  const [query, setQuery] = useState('')
+  const [query, setQueryState] = useState(lastSavedFilter)
+  const setQuery = (next: string) => {
+    lastSavedFilter = next
+    setQueryState(next)
+  }
 
   const filtered = useMemo(() => filterTracks(saved, index, query), [saved, index, query])
   const trimmed = query.trim()

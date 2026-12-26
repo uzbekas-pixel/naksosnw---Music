@@ -23,8 +23,8 @@ export function AddTracksFab({ raised }: Props) {
       data-onboard="add-tracks"
       className={`fixed right-4 z-[35] transition-[bottom] duration-300 ease-out motion-reduce:transition-none sm:right-6 lg:right-8 ${
         raised
-          ? 'bottom-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+1rem)]'
-          : 'bottom-[calc(env(safe-area-inset-bottom)+1rem)]'
+          ? 'bottom-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+1rem)]'
+          : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+1rem)]'
       }`}
     >
       <AddMenu />

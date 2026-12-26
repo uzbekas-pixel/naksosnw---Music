@@ -23,6 +23,9 @@
 const EMOJI =
   /(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u{FE0E}|\u{FE0F}|\u200D|[\u{1F1E6}-\u{1F1FF}])/gu
 
+/** Hashtag tokens ("#spanish", "#slowed", "#remix") — SEO noise. Digit-only tags like "#2" are kept. */
+const HASHTAG = /(^|\s)#\p{L}[\p{L}\p{N}_]*/gu
+
 /** A bracketed group — (…), […], 【…】 or （…）. */
 const BRACKETS = /\([^()]*\)|\[[^[\]]*\]|【[^】]*】|（[^）]*）/g
 
@@ -45,8 +48,12 @@ const DERIVATIVE_EDIT =
 const DERIVATIVE_EDIT_GLOBAL =
   /\b(remix|cover|slowed|reverb|nightcore|sped[ -]?up|speed[ -]?up|8d|bass[ -]?boosted|karaoke|instrumental|live|mashup|medley|extended)\b/gi
 
-/** A "feat." / "ft." / "featuring" credit — bracketed or trailing. Identity noise, not a title. */
+/** A "feat." / "ft." / "featuring" credit — kept in the displayed title, dropped from identity keys. */
 const FEAT_CLAUSE = /[([]\s*(?:feat|ft|featuring)\b[^)\]]*[)\]]|\b(?:feat|ft|featuring)\b\.?\s+[^,|–—]*$/gi
+
+/** Bracketed featuring credits and explicit "(Remix)" versions kept in the displayed title. */
+const PRESERVE_BRACKET =
+  /[([]\s*(?:(?:feat(?:uring)?|ft)\b[^)\]]*|[^)\]]*\bremix\b[^)\]]*)[)\]]/gi
 
 /** A release year inside a bracket, e.g. "(2024)". */
 const BRACKETED_YEAR = /[([{【（]\s*(?:19|20)\d{2}\s*[)\]】）}]/g
@@ -96,21 +103,96 @@ function tidy(value: string): string {
 }
 
 /**
- * Strip release/SEO noise from a raw title: every bracketed tag, pipe and `//` tails, a trailing
- * " - subtitle / soundtrack / variant" clause, promo suffixes, a trailing release year, emojis and
- * doubled whitespace. A title is never emptied: when stripping would leave nothing, the original
- * text is kept so a caller always has something to show.
+ * Upload / portal / label prefixes that announce a source rather than name the artist or song:
+ * "МУЗ.ЛИТ: Navai", "МУЗОН: …", "MP3: …", "ZAYCEV: …", "HIT: …", "EXCLUSIVE - …", "[OFFICIAL] …".
+ * Only stripped when a separator (colon, pipe, dash, slash) or wrapping brackets set the tag apart,
+ * so a real artist word ("New Order", "Top Cats") is never eaten.
+ */
+const PREFIX_WORDS =
+  '(?:муз\\.?\\s*лит|музлит|музон|muzofond|zaycev(?:\\.net)?|zaycevnet|mp3|hits?|top|new|exclusive|premiere|premyera|premiera|премьера|official(?:\\s+(?:audio|video|music))?|официальный|audio|video|music|songs?|sound|lyrics?|lyric\\s+video|hd|hq|4k|8k|clips?|vid|mv)'
+
+const PREFIX_TAG = new RegExp(
+  `^(?:(?:\\(|\\[|【)\\s*${PREFIX_WORDS}\\s*(?:\\)|\\]|】)|${PREFIX_WORDS}(?![\\p{L}\\p{N}])\\s*(?::|：|\\||[-–—/]))\\s*`,
+  'iu',
+)
+
+/** Peel stacked noisy prefixes ("HIT: МУЗ.ЛИТ: Navai" → "Navai") without ever emptying the value. */
+function stripNoisePrefixes(value: string): string {
+  let current = value
+  for (let i = 0; i < 4; i++) {
+    const next = tidy(current.replace(PREFIX_TAG, ''))
+    if (!next || next === current) break
+    current = next
+  }
+  return current || value
+}
+
+/** Noisy / abbreviated upload tags stripped when they sit as a trailing suffix ("Qizim lyrc"). */
+const NOISY_TAG =
+  '(?:lyrc|lrcs?|lyr|lyrics?|lyricvideos?|karaoke|clips?|vids?|videos?|mvs?|audio|hq|hd|4k|8k|official|клип|караоке|видеоклип)'
+const TRAILING_NOISY = new RegExp(`[\\s\\-–—|,:·•/]*(?<![\\p{L}\\p{N}])${NOISY_TAG}\\s*$`, 'iu')
+
+/**
+ * Drop trailing noisy upload tags ("qizim lyrc" → "qizim", "Song Official Audio" → "Song") while
+ * keeping genuine words intact: a title that is only a tag ("Audio") keeps its original text, and a
+ * tag inside a real word ("Videotape") is never touched.
+ */
+function stripNoisyTags(value: string): string {
+  let current = value
+  for (let i = 0; i < 8; i++) {
+    const next = tidy(current.replace(TRAILING_NOISY, ' '))
+    if (!next || next === current) break
+    current = next
+  }
+  return current || value
+}
+
+/** Short all-caps tokens that are real names, not shouting ("DJ", "MC", "TV"), stay uppercase. */
+const KEEP_UPPER_TOKENS = new Set(['dj', 'mc', 'vj', 'tv', 'uk', 'us', 'ai', 'ii', 'iii', 'iv', 'xo'])
+
+/**
+ * Normalise casing across names and titles: mixed-case names ("Navai", "iPhone") stay as written;
+ * all-lower or all-uppercase words ("navai", "NAVAI", "qizim") become Title Case. Short all-caps
+ * acronyms and known two-letter tokens stay uppercase.
+ */
+function normalizeCasing(value: string): string {
+  return value.replace(/[\p{L}\p{N}][\p{L}\p{N}'’`ʻʼ-]*/gu, (word) => {
+    if (!/\p{L}/u.test(word)) return word
+    const letters = word.replace(/[^\p{L}]/gu, '')
+    const hasUpper = /\p{Lu}/u.test(letters)
+    const hasLower = /\p{Ll}/u.test(letters)
+    if (hasUpper && hasLower) return word
+    const lower = word.toLocaleLowerCase()
+    if (hasUpper && !hasLower && letters.length <= 3) return word
+    if (KEEP_UPPER_TOKENS.has(lower)) return word.toLocaleUpperCase()
+    return lower.replace(/(^|[-‐‑–—])(\p{L})/gu, (_, sep: string, ch: string) => sep + ch.toLocaleUpperCase())
+  })
+}
+
+/**
+ * Strip release/SEO noise from a raw title: noisy prefixes, every bracketed tag, pipe and `//`
+ * tails, a trailing " - subtitle / soundtrack / variant" clause, promo suffixes, trailing noisy
+ * tags ("lyrc", "hq", "official"…), a trailing release year, emojis and doubled whitespace. A
+ * title is never emptied: when stripping would leave nothing, the original text is kept.
  */
 export function cleanTrackTitle(raw: string): string {
   const source = raw.normalize('NFC')
   if (!source.trim()) return ''
+  const prefixed = stripNoisePrefixes(source)
 
-  let s = source
+  // Legitimate featuring credits and explicit "(Remix)" versions survive the bracket strip: park
+  // them behind placeholders, clean everything else, then restore them into the final title.
+  const preserved: string[] = []
+  let s = prefixed
     .replace(EMOJI, ' ')
-    // Every bracket group goes, unconditionally — "(From \"Pocahontas\")", "(Girls)", "(feat. X)",
-    // "(Official Audio)", "(Remastered)", "(Live)": a title never keeps its parentheses.
+    .replace(HASHTAG, ' ')
+    .replace(PRESERVE_BRACKET, (group) => {
+      preserved.push(tidy(group))
+      return ` \uE000${preserved.length - 1}\uE001 `
+    })
+    // Every other bracket group goes, unconditionally — "(From \"Pocahontas\")", "(Official
+    // Audio)", "(Remastered)", "(Live)": a title never keeps its noisy parentheses.
     .replace(BRACKETS, ' ')
-    .replace(FEAT_CLAUSE, ' ')
     .replace(BRACKETED_YEAR, ' ')
     .replace(COMMENT_TAIL, ' ')
     .replace(PIPE_TAIL, ' ')
@@ -129,8 +211,12 @@ export function cleanTrackTitle(raw: string): string {
   const withoutYear = s.replace(TRAILING_YEAR, ' ').trim()
   if (withoutYear) s = withoutYear
 
+  // Strip trailing noisy tags and fix casing before restoring preserved credits, so a "(feat. X)"
+  // bracket keeps its original casing.
+  s = normalizeCasing(stripNoisyTags(s))
+  const restored = s.replace(/\uE000(\d+)\uE001/g, (_, index: string) => preserved[Number(index)] ?? '')
   // Never return an empty title: a row that was nothing but tags keeps its original text.
-  return tidy(s) || tidy(source)
+  return tidy(restored) || tidy(source)
 }
 
 /**
@@ -145,13 +231,18 @@ export function cleanTrackTitle(raw: string): string {
  */
 const ARTIST_CREDIT = /\s*(?:\bfeat(?:uring)?\b\.?|\bft\b\.?)\s*[\s\S]*$/i
 
-/** Clean an artist / channel name: drop " - Topic" / VEVO filler, emojis, brackets and collab credits. */
+/**
+ * Clean an artist / channel name: peel noisy source prefixes ("МУЗ.ЛИТ: Navai" → "Navai"), drop
+ * " - Topic" / VEVO filler, emojis, brackets, collab credits and trailing noisy tags, and normalise
+ * casing/spacing.
+ */
 export function cleanArtistName(raw?: string): string {
   const source = (raw ?? '').normalize('NFC').trim()
   if (!source) return ''
-  const cleaned = tidy(
-    source
+  const stripped = tidy(
+    stripNoisePrefixes(source)
       .replace(EMOJI, ' ')
+      .replace(HASHTAG, ' ')
       .replace(TOPIC_CHANNEL, '')
       .replace(VEVO_SUFFIX, '$1')
       // Every bracket group goes, exactly as for a title.
@@ -161,8 +252,40 @@ export function cleanArtistName(raw?: string): string {
       // "&" is kept, so real duos stay intact (see `ARTIST_CREDIT`).
       .replace(ARTIST_CREDIT, ' '),
   )
-  // A name that was nothing but a credit keeps its original text rather than vanishing.
+  const cleaned = tidy(normalizeCasing(stripNoisyTags(stripped)))
+  // A name that was nothing but a credit/tag keeps its original text rather than vanishing.
   return cleaned || tidy(source)
+}
+
+/** Shorthand tags that mark a re-upload as noisy rather than the clean studio/canonical row. */
+const STRONG_NOISE_TOKENS = new Set([
+  'lyrc', 'lyr', 'lrc', 'lrcs', 'karaoke', 'clip', 'clips', 'vid', 'vids', 'mv', 'mvs',
+  'hq', 'hd', '4k', '8k', 'snippet', 'teaser', 'клип', 'караоке', 'видеоклип',
+])
+
+/**
+ * How noisy / unofficial a raw (uncleaned) title or artist string is. Used globally by result
+ * ranking and duplicate merging: a prefixed re-upload ("МУЗ.ЛИТ: Navai"), a shorthand lyric/clip
+ * tag ("qizim lyrc") or a bare video/official suffix scores high; a clean name scores 0. An
+ * official audio upload stays effectively clean.
+ */
+export function variantNoise(rawTitle: string, rawArtist = ''): number {
+  let score = 0
+  const titleStart = tidy(rawTitle)
+  const artistStart = tidy(rawArtist)
+  if (PREFIX_TAG.test(titleStart) || PREFIX_TAG.test(artistStart)) score += 120
+  const raw = `${rawTitle} ${rawArtist}`
+  for (const token of raw.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (!token) continue
+    if (STRONG_NOISE_TOKENS.has(token)) score += 80
+    else if (token === 'lyric' || token === 'lyrics' || token === 'lyricvideo' || token === 'lyricsvideo') score += 35
+    else if (token === 'video' || token === 'videos') score += 25
+    else if (token === 'audio') score += 20
+    else if (token === 'official') score += 10
+  }
+  // "Official Audio" / "Official Music Audio" is the canonical clean studio upload, not noise.
+  if (/\bofficial\s+(?:audio|music\s+audio)\b/i.test(raw)) score = Math.max(0, score - 25)
+  return score
 }
 
 /** Lowercase and keep only letters/digits, for a punctuation-insensitive name comparison. */
@@ -170,12 +293,19 @@ function nameKey(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
 }
 
-/** Drop an "Artist - " prefix the title repeats, when the artist is already known from metadata. */
+/** Drop every "Artist - " prefix the title repeats, when the artist is already known from metadata. */
 function stripArtistPrefix(title: string, artist: string): string {
   if (!title || !artist) return title
-  const match = ARTIST_TITLE.exec(title)
-  if (!match || nameKey(match[1]) !== nameKey(artist)) return title
-  return tidy(match[2]) || title
+  let current = title
+  // Loop so "Artist - Artist - Song" collapses all the way to "Song".
+  for (let i = 0; i < 4; i++) {
+    const match = ARTIST_TITLE.exec(current)
+    if (!match || nameKey(match[1]) !== nameKey(artist)) break
+    const next = tidy(match[2])
+    if (!next) break
+    current = next
+  }
+  return current
 }
 
 /**
@@ -240,9 +370,15 @@ const SEQUEL_TAIL = /(?:\s*[#№]\s*\d{1,2}|\s+(?:part|pt|volume|vol)\.?\s*\d{1,
  * those edits, so originals and edits stay distinct.
  */
 export function normalizeCoreTitle(title: string, keepDerivative = false): string {
-  const base = fold(cleanTrackTitle(title))
+  // Featuring credits stay in the displayed title but never split one song into two identities.
+  const base = fold(cleanTrackTitle(title).replace(FEAT_CLAUSE, ' '))
   const core = keepDerivative ? base : fold(base.replace(DERIVATIVE_EDIT_GLOBAL, ' '))
   return core.replace(SEQUEL_TAIL, '').trim()
+}
+
+/** Fold any text into the comparison form used for strict artist / title matching. */
+export function foldText(value: string): string {
+  return fold(value)
 }
 
 /** The canonical identity of a track: `normalizeArtist(artist) + '::' + normalizeCoreTitle(title)`. */

@@ -1,26 +1,23 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { TrashIcon } from '@/components/icons'
-import { QuoteIcon } from '@/components/icons-extra'
-import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
 import {
   buildWordSweepWindows,
-  computeAutoSyncOffset,
   deleteCachedLyrics,
   deleteSubmittedLyrics,
   estimateLineVocalDuration,
   fetchLyrics,
   normalizeLyricsTiming,
   previewOffsetSeconds,
-  readAutoSyncOffset,
   readCachedLyrics,
   readSubmittedLyrics,
+  readTrackSyncOffset,
   refineWithEnvelope,
   submitLyrics,
-  writeAutoSyncOffset,
   writeCachedLyrics,
 } from '@/services/lyrics'
+import { useLyricsOffset } from '@/store/lyricsOffset'
 import type { LyricLine, LyricWord, Lyrics, WordSweepWindow } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
@@ -134,17 +131,17 @@ function IntroIndicator({ stage }: { stage: number }) {
   )
 }
 
-/** Small activation tolerance so a line never jumps noticeably ahead of the vocal. */
-const SYNC_EARLY_TOLERANCE = 0.02
-
-/** Index of the last row whose timestamp has been reached (-1 before the first row). */
+/**
+ * Index of the last row whose timestamp has been reached (-1 before the first row). A line
+ * activates exactly at its timestamp, with no early lead, so the highlight never runs ahead.
+ */
 function activeRowIndex(rows: LyricRow[], time: number): number {
   let lo = 0
   let hi = rows.length - 1
   let idx = -1
   while (lo <= hi) {
     const mid = (lo + hi) >> 1
-    if (rows[mid].time <= time + SYNC_EARLY_TOLERANCE) {
+    if (rows[mid].time <= time) {
       idx = mid
       lo = mid + 1
     } else {
@@ -158,7 +155,7 @@ function activeRowIndex(rows: LyricRow[], time: number): number {
 function activeOccurrenceIndex(times: number[], time: number): number {
   let idx = 0
   for (let i = 0; i < times.length; i++) {
-    if (times[i] <= time + SYNC_EARLY_TOLERANCE) idx = i
+    if (times[i] <= time) idx = i
     else break
   }
   return idx
@@ -269,7 +266,10 @@ function useLiveSync(
     }
   }, [rows, offset])
   if (!rows || rows.length === 0) return NO_SYNC
-  return clock.rows === rows && clock.offset === offset ? clock.sync : NO_SYNC
+  if (clock.rows === rows && clock.offset === offset) return clock.sync
+  // Offset or rows changed this render (nudge, reset, new track): compute immediately instead of
+  // flashing "no active line" until the next animation frame commits.
+  return computeSync(rows, offset)
 }
 
 /**
@@ -470,6 +470,10 @@ export function LyricsView({
     return { lyrics: null, status: 'loading' }
   })
   const [reloadKey, setReloadKey] = useState(0)
+  // Manual sync offset for this track (seconds, positive = lyrics later), persisted per account
+  // and shared with the control in the player controls area.
+  const userOffset = useLyricsOffset((s) => (s.trackId === track.id ? s.offset : readTrackSyncOffset(track.id)))
+  const loadOffset = useLyricsOffset((s) => s.load)
 
 
   // Add-lyrics flow state: the paste panel, the generated draft, and the text kept for re-editing.
@@ -480,9 +484,6 @@ export function LyricsView({
   // Admin moderation: only where the Admin Panel itself is reachable, plus a two-tap confirmation.
   const isAdmin = useIsAdmin()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-
-  // Lyrics share card builder (1–4 quoted lines rendered to a PNG).
-  const [showCard, setShowCard] = useState(false)
 
   // The panel is meant to be remounted per track (see `key={current.id}` in NowPlayingModal), which
   // resets everything for free. This keeps it correct even if one instance is ever reused across
@@ -504,6 +505,11 @@ export function LyricsView({
     setDraft(null)
     setDraftText('')
   }
+
+  // Load this track's saved offset once (account switches reload it inside the offset store).
+  useEffect(() => {
+    loadOffset(track.id)
+  }, [track.id, loadOffset])
 
   const liveDuration = useProgress((s) => s.duration)
   const durationReady = useProgress((s) => s.durationReady)
@@ -575,17 +581,6 @@ export function LyricsView({
     [track.isShortPreview, playbackLyrics, durationForTiming],
   )
 
-  // Automatic intro-delay offset, cached per track. Derived during render from the same inputs so
-  // the first painted lyrics frame is already aligned, and the stored value never depends on a
-  // later state update. It is computed without touching playback: no pause, seek, or energy scan.
-  const autoSyncOffset = useMemo(() => {
-    const cached = readAutoSyncOffset(track.id)
-    if (cached !== undefined) return cached
-    if (track.isShortPreview || !playbackLyrics || playbackLyrics.synced.length === 0) return 0
-    if (!durationReady || !(liveDuration > 0)) return 0
-    return computeAutoSyncOffset(playbackLyrics, liveDuration)
-  }, [track.id, track.isShortPreview, playbackLyrics, durationReady, liveDuration])
-
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([])
   const renderedKeyRef = useRef('')
   const sweepCacheRef = useRef<{
@@ -624,9 +619,10 @@ export function LyricsView({
 
   // Active row + intro countdown, sampled from the live playhead every animation frame (see
   // `useLiveSync`) so the highlight tracks the sung words instead of the media element's ~4 Hz tick.
-  // Positive autoSyncOffset means the playing audio has an extra intro, so the lyric clock lags
-  // behind the playhead by that many seconds. Previews use their own positive previewOffset.
-  const syncPlayheadShift = previewOffset - autoSyncOffset
+  // The playhead shift only holds the explicit short-preview offset and the saved manual offset
+  // (positive = lyrics later); there is no guessed automatic shift.
+  const syncPlayheadShift = previewOffset - userOffset
+
   const { index: activeIndex, intro: introStage, occurrence: activeOccurrence } = useLiveSync(
     rows,
     syncPlayheadShift,
@@ -642,30 +638,15 @@ export function LyricsView({
     applyWordSweep(livePlaybackTime() + syncPlayheadShift, activeIndex, activeOccurrence)
   }, [activeKey, rows, syncPlayheadShift, activeIndex, activeOccurrence, applyWordSweep])
 
-  // Lines offered to the lyrics share card: the visible (non-empty) rows, or the plain lines.
-  const shareLines = useMemo(() => {
-    if (rows) return rows.map((row) => row.text.trim()).filter(Boolean)
-    return playbackLyrics ? playbackLyrics.plain.map((line) => line.trim()).filter(Boolean) : []
-  }, [rows, playbackLyrics])
-  // Index of the active line inside `shareLines` (empty rows are skipped), or -1 when unknown.
-  const activeLineIndex = useMemo(() => {
-    if (!rows || activeIndex < 0) return -1
-    let n = -1
-    for (let i = 0; i <= activeIndex && i < rows.length; i++) {
-      if (rows[i].text.trim()) n++
-    }
-    return n
-  }, [rows, activeIndex])
-
   /** Seek to the next still-upcoming occurrence of a repeated row, else restart it from the top. */
   const seekRow = useCallback(
     (row: LyricRow) => {
-      // Row times are lyric time; convert to the playing audio timeline for previews and intro delays.
+      // Row times are lyric time; convert to the playing audio timeline (preview offset + user offset).
       const now = livePlaybackTime() + syncPlayheadShift
       const target = row.times.find((time) => time > now + 0.05) ?? row.time
-      seek(Math.max(0, target - previewOffset + autoSyncOffset))
+      seek(Math.max(0, target - previewOffset + userOffset))
     },
-    [previewOffset, autoSyncOffset, syncPlayheadShift, seek],
+    [previewOffset, userOffset, syncPlayheadShift, seek],
   )
 
   // Add-lyrics handlers: paste → live preview → share, then save under the normalised track key.
@@ -705,16 +686,6 @@ export function LyricsView({
     setConfirmingDelete(false)
     useLocalTracks.getState().notify('ok', t('lyrics.deleted'))
   }
-
-  // Persist the automatic offset once the real audio duration is known. This only writes the
-  // localStorage cache — it never touches the audio element, so playback stays continuous.
-  useEffect(() => {
-    if (phase !== 'idle' || track.isShortPreview) return
-    if (!playbackLyrics || playbackLyrics.synced.length === 0) return
-    if (readAutoSyncOffset(track.id) !== undefined) return
-    if (!durationReady || !(liveDuration > 0)) return
-    writeAutoSyncOffset(track.id, computeAutoSyncOffset(playbackLyrics, liveDuration))
-  }, [phase, track.id, track.isShortPreview, playbackLyrics, liveDuration, durationReady])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -926,6 +897,14 @@ export function LyricsView({
         className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-14 pb-20 pt-10 text-center sm:px-16 md:px-16 lg:px-20 xl:px-24">
+          {playbackLyrics.durationMismatch && playbackLyrics.plain.length > 0 && (
+            <p
+              role="status"
+              className="mx-auto max-w-md rounded-full border border-white/10 bg-black/35 px-3 py-1.5 text-xs leading-snug text-white/80 backdrop-blur-md"
+            >
+              {t('lyrics.mismatchPlain')}
+            </p>
+          )}
           {playbackLyrics.plain.map((line, i) => (
             <p
               key={i}
@@ -947,28 +926,14 @@ export function LyricsView({
 
   return (
     <div className="relative h-full w-full">
-      {body}
+      <div className="relative z-10 h-full w-full">{body}</div>
 
-      {/* Top-right actions: the lyrics share card (whenever lyrics are available), plus the
-          admin-only moderation pill with its two-tap confirmation. */}
+      {/* Top-right actions: only the admin-only moderation pill with its two-tap confirmation. */}
       <div className="absolute right-2 top-2 z-20 flex flex-col items-end gap-2">
-        {phase === 'idle' && shareLines.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowCard(true)}
-            aria-label={t('lyrics.card')}
-            title={t('lyrics.card')}
-            className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
-          >
-            <QuoteIcon size={14} />
-            <span className="hidden md:inline">{t('lyrics.card')}</span>
-          </button>
-        )}
-
         {isAdmin && phase === 'idle' && lyrics && (
           <div>
             {confirmingDelete ? (
-              <div className="glass animate-fade flex items-center gap-2 rounded-full py-1 pl-3 pr-1">
+              <div className="animate-fade flex items-center gap-2 rounded-full border border-white/10 bg-black/40 py-1 pl-3 pr-1 backdrop-blur-md">
                 <span className="text-xs text-fg">{t('lyrics.deleteConfirm')}</span>
                 <button
                   type="button"
@@ -991,7 +956,7 @@ export function LyricsView({
                 onClick={() => setConfirmingDelete(true)}
                 aria-label={t('lyrics.delete')}
                 title={t('lyrics.delete')}
-                className="glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-dim transition-colors hover:text-accent"
+                className="flex items-center gap-1.5 rounded-full border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-white/85 backdrop-blur-md transition-colors hover:text-accent"
               >
                 <TrashIcon size={14} />
                 <span className="hidden md:inline">{t('lyrics.delete')}</span>
@@ -1048,15 +1013,6 @@ export function LyricsView({
         />
       )}
 
-      {/* Lyrics share card: pick 1–4 lines and export a PNG. Pre-selects the active line + neighbours. */}
-      {showCard && (
-        <LyricsShareSheet
-          track={track}
-          lines={shareLines}
-          activeIndex={activeLineIndex}
-          onClose={() => setShowCard(false)}
-        />
-      )}
     </div>
   )
 }

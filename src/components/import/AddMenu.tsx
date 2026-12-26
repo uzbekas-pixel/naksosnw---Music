@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { PlusIcon } from '@/components/icons-extra'
-import { GooeyButton } from '@/components/ui/GooeyButton'
 import { ImportLinkForm } from '@/components/import/ImportLinkForm'
 import { useT } from '@/lib/i18n'
 import { FILE_ACCEPT, pickAudioFiles } from '@/services/audioMeta'
 import { useLocalTracks } from '@/store/localTracks'
 
 /**
- * The single "+" affordance in the main Home / Albums views: a frosted floating button that opens a
- * mini menu with the two ways to grow the library — importing from a link, or uploading audio files
- * from this device. It replaces the old upload-only FAB so adding music happens in one place.
+ * The single "+" add-music affordance. It lives inside the Search screen (next to the discovery
+ * tabs) and opens a small menu with the two ways to grow the library: import from a link, or
+ * upload audio files from this device.
  */
 export function AddMenu() {
   const t = useT()
@@ -58,10 +57,10 @@ export function AddMenu() {
   }
 
   const itemClass =
-    'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-fg transition-colors hover:bg-raised-2'
+    'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-fg transition-colors hover:bg-raised-2 focus-visible:outline-none focus-visible:bg-raised-2'
 
   return (
-    <div ref={root} className="relative">
+    <div ref={root} data-onboard="add-tracks" className="relative shrink-0">
       <input
         ref={inputRef}
         type="file"
@@ -75,9 +74,9 @@ export function AddMenu() {
         }}
       />
 
-      {/* Link import form, anchored above the button so it never leaves the viewport. */}
+      {/* Link import form, anchored below the button inside the sheet. */}
       {linkOpen && (
-        <div className="absolute bottom-full right-0 z-20 mb-2 w-[min(88vw,22rem)]">
+        <div className="absolute right-0 top-full z-30 mt-2 w-[min(84vw,22rem)]">
           <ImportLinkForm onClose={() => setLinkOpen(false)} />
         </div>
       )}
@@ -85,7 +84,7 @@ export function AddMenu() {
       {open && (
         <div
           role="menu"
-          className="hairline absolute bottom-full right-0 z-20 mb-2 min-w-52 overflow-hidden rounded-sm bg-raised py-1 shadow-float"
+          className="hairline absolute right-0 top-full z-30 mt-2 min-w-52 overflow-hidden rounded-lg bg-raised py-1 shadow-float"
         >
           <button
             type="button"
@@ -114,22 +113,22 @@ export function AddMenu() {
         </div>
       )}
 
-      <GooeyButton>
-        <button
-          type="button"
-          aria-label={t('action.addTracks')}
-          title={t('action.addTracks')}
-          aria-haspopup="menu"
-          aria-expanded={open || linkOpen}
-          onClick={() => {
-            setLinkOpen(false)
-            setOpen((v) => !v)
-          }}
-          className="grid h-14 w-14 place-items-center rounded-full border border-accent/40 bg-raised/60 text-accent shadow-[0_8px_28px_rgba(0,0,0,0.5),0_0_22px_-4px_var(--color-accent)] backdrop-blur-md transition duration-200 ease-out hover:scale-105 hover:border-accent hover:bg-raised/80 active:scale-95"
-        >
-          <PlusIcon size={22} />
-        </button>
-      </GooeyButton>
+      <button
+        type="button"
+        aria-label={t('action.addTracks')}
+        title={t('action.addTracks')}
+        aria-haspopup="menu"
+        aria-expanded={open || linkOpen}
+        onClick={() => {
+          setLinkOpen(false)
+          setOpen((v) => !v)
+        }}
+        className={`grid h-9 w-9 touch-manipulation select-none place-items-center rounded-full border bg-raised/70 transition-colors duration-150 hover:bg-raised-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+          open || linkOpen ? 'border-accent/60 text-accent' : 'border-line text-dim hover:border-accent/45 hover:text-accent'
+        }`}
+      >
+        <PlusIcon size={17} />
+      </button>
     </div>
   )
 }

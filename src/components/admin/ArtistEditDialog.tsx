@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { CloseIcon } from '@/components/icons'
+import { CloseIcon, NoteIcon } from '@/components/icons'
+import { useArtistImage } from '@/hooks/useArtistImage'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { IconButton } from '@/components/ui/IconButton'
 import { useAdminAccess } from '@/lib/adminAccess'
 import { artistKey } from '@/lib/artists'
 import { compressImage } from '@/lib/image'
 import { useT } from '@/lib/i18n'
 import { deleteArtistOverride, pushArtistOverride, uploadArtistImage } from '@/services/artistOverrides'
+import { recordMonitorEvent } from '@/services/monitoring'
 import { formatOverrideError } from '@/services/globalOverrides'
 import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides'
 
@@ -44,8 +47,16 @@ export function ArtistEditDialog({
   const [processing, setProcessing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [failedPreview, setFailedPreview] = useState<string | null>(null)
+  const [failedResolved, setFailedResolved] = useState<string | null>(null)
+  // Resolved automatic / catalog portrait (Deezer or track cover), shown when no custom photo is
+  // saved or picked. It is display-only: nothing here is written into override storage on save.
+  const { src: resolvedSrc, source: resolvedSource, onError: onResolvedError } = useArtistImage(artistName)
+  const showResolved = Boolean(resolvedSrc) && resolvedSource !== 'manual' && failedResolved !== resolvedSrc
   // Object URL backing a local (unsaved) preview, revoked when it is replaced or the dialog closes.
   const objectUrlRef = useRef<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, dialogRef)
 
   // Escape closes the sheet, matching the backdrop tap.
   useEffect(() => {
@@ -85,7 +96,12 @@ export function ArtistEditDialog({
       setPendingImage(blob)
       setPreview(objectUrl)
       setError('')
-    } catch {
+    } catch (err) {
+      recordMonitorEvent({
+        type: 'image_upload',
+        message: `artist photo: ${err instanceof Error ? err.message : String(err)}`,
+        artist: artistName,
+      })
       setError(t('import.imageFailed'))
     } finally {
       setProcessing(false)
@@ -160,6 +176,7 @@ export function ArtistEditDialog({
       />
       {/* Centered dialog: scales + fades in, constrained width, scrollable body. */}
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('admin.editArtist')}
@@ -210,22 +227,53 @@ export function ArtistEditDialog({
               </label>
             </div>
             {error && <p className="mt-2 text-xs text-accent">{error}</p>}
-            {preview && (
-              <div className="mt-3 relative">
+            {preview && failedPreview !== preview ? (
+              <div className="mt-3 flex flex-wrap items-start gap-3">
+                <div className="relative">
+                  <img
+                    src={preview}
+                    alt=""
+                    draggable={false}
+                    onError={() => setFailedPreview(preview)}
+                    className="h-32 w-32 rounded-xl object-cover object-[center_20%] border border-line"
+                  />
+                  <button
+                    type="button"
+                    aria-label={t('action.clear')}
+                    onClick={clearPreview}
+                    className="absolute -top-3 -right-3 flex h-6 w-6 items-center justify-center rounded-full border border-line bg-raised text-xs text-dim hover:text-accent transition-colors"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <span className="inline-flex items-center rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
+                  {t('admin.badge.customPhoto')}
+                </span>
+              </div>
+            ) : showResolved ? (
+              <div className="mt-3 flex flex-wrap items-start gap-3">
                 <img
-                  src={preview}
+                  src={resolvedSrc}
                   alt=""
                   draggable={false}
+                  onError={() => {
+                    setFailedResolved(resolvedSrc ?? null)
+                    onResolvedError()
+                  }}
                   className="h-32 w-32 rounded-xl object-cover object-[center_20%] border border-line"
                 />
-                <button
-                  type="button"
-                  aria-label={t('action.clear')}
-                  onClick={clearPreview}
-                  className="absolute -top-3 -right-3 flex h-6 w-6 items-center justify-center rounded-full border border-line bg-raised text-xs text-dim hover:text-accent transition-colors"
-                >
-                  ✕
-                </button>
+                <span className="hairline inline-flex items-center rounded-full bg-raised/40 px-2 py-0.5 text-[10px] font-medium text-dim">
+                  {t('admin.badge.autoPhoto')}
+                </span>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-wrap items-start gap-3">
+                <span className="grid h-32 w-32 place-items-center rounded-xl border border-line bg-base/50 text-dim">
+                  <NoteIcon size={28} />
+                </span>
+                <span className="inline-flex items-center rounded-full bg-raised-2 px-2 py-0.5 text-[10px] font-medium text-dim">
+                  {t('admin.badge.noPhoto')}
+                </span>
               </div>
             )}
           </div>

@@ -1,8 +1,10 @@
-import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useEffect, useRef } from 'react'
+import { Outlet, useLocation, useNavigationType, useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { PlayerBar } from '@/components/player/PlayerBar'
 import { usePlayer } from '@/store/player'
 import { Header } from '@/components/shell/Header'
+import { Sidebar } from '@/components/shell/Sidebar'
+import { BottomNav } from '@/components/shell/BottomNav'
 import { CONTAINER } from '@/components/shell/layout'
 import { LibraryDrawer } from '@/components/library/LibraryDrawer'
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
@@ -10,31 +12,70 @@ import { useSwipe } from '@/hooks/useSwipe'
 import { navigateBack } from '@/lib/nav'
 import { initDurations } from '@/store/durations'
 import { DropOverlay } from '@/components/import/DropOverlay'
-import { AddTracksFab } from '@/components/import/AddTracksFab'
 import { ImportToast } from '@/components/import/ImportToast'
+import { SyncToast } from '@/components/shell/SyncToast'
+import { ErrorBoundary } from '@/components/shell/ErrorBoundary'
+import { SeasonalSnow } from '@/components/search/SeasonalSnow'
+import { TrackDeepLink } from '@/components/shell/TrackDeepLink'
 import { GuessGame } from '@/components/game/GuessGame'
 import { Onboarding } from '@/components/onboarding/Onboarding'
-import { ProfileSheet } from '@/components/profile/ProfileSheet'
+import { ArtistOnboarding } from '@/components/onboarding/ArtistOnboarding'
 import { AuthSheet } from '@/components/auth/AuthSheet'
 import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
+import { useSettings } from '@/store/settings'
+import { getSeasonalSelection } from '@/lib/seasonal'
 
-// Horizontal order of the two primary tabs, matching the header segmented control.
+// Horizontal swipe order for the two music tabs (Home ↔ Library). The Hub and Profile
+// destinations are reached from the sidebar or the bottom navigation bar.
 const TABS = ['/', '/albums']
+
+/** Remembers the desktop sidebar collapse choice across visits. */
+const SIDEBAR_KEY = 'monolith:sidebar-collapsed:v1'
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 export function AppShell() {
   const hasTrack = usePlayer((s) => s.current !== null)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
+  const updateSidebar = (collapsed: boolean) => {
+    setSidebarCollapsed(collapsed)
+    try {
+      if (collapsed) window.localStorage.setItem(SIDEBAR_KEY, '1')
+      else window.localStorage.removeItem(SIDEBAR_KEY)
+    } catch {
+      // Storage blocked: the toggle still works for this session.
+    }
+  }
   const navigate = useNavigate()
   const location = useLocation()
   const { pathname } = location
   // The shell's own scroller; it keeps its position across route changes, so it must be reset.
   const mainRef = useRef<HTMLElement>(null)
+  const navigationType = useNavigationType()
+  // Scroll offset of each history entry, so going back restores where the user left the list.
+  const scrollMemory = useRef(new Map<string, number>())
   useGlobalShortcuts()
 
-  // The home hero card is a full player on its own, so the bottom bar would only duplicate it there.
-  const onHeroRoute = pathname === '/'
-  const showPlayerBar = hasTrack && !onHeroRoute
+  // Seasonal light snow: one global layer for every screen, gated by the calendar window and the
+  // Settings toggle. The date is fixed at mount; only month/day are compared, so it never goes stale.
+  const seasonalSnow = useSettings((s) => s.seasonalSnow)
+  const [snowDate] = useState(() => new Date())
+  const snowActive = useMemo(
+    () => seasonalSnow && getSeasonalSelection(snowDate, 'en').snow,
+    [snowDate, seasonalSnow],
+  )
+
+  // The player bar stays visible on every view, including Home, so playback controls and progress
+  // are always in one predictable place.
+  const showPlayerBar = hasTrack
   // The artist page is a full-bleed hero: the navbar is hidden so the banner reaches the top edge,
   // and the floating back button inside ArtistView handles navigation instead.
   const onArtistRoute = pathname.startsWith('/artists/')
@@ -66,40 +107,78 @@ export function AppShell() {
     void useOnlineTracks.getState().init() // [7] load saved online tracks; never seed a new visitor
   }, [])
 
-  // Every route opens at the very top. Reset the shell's scroll container (and the window, in case
-  // the page ever scrolls instead) whenever the path changes, so a detail view such as
-  // /artists/:name never opens scrolled midway down from the previous screen.
+  // Remember how far the shell scroller was down for the current history entry.
   useEffect(() => {
-    mainRef.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+    const main = mainRef.current
+    if (!main) return
+    const key = location.key
+    const memory = scrollMemory.current
+    const remember = () => memory.set(key, main.scrollTop)
+    remember()
+    main.addEventListener('scroll', remember, { passive: true })
+    return () => {
+      main.removeEventListener('scroll', remember)
+      memory.set(key, main.scrollTop)
+    }
+  }, [location.key])
+
+  // A fresh navigation opens at the very top, so a detail view such as /artists/:name never opens
+  // scrolled midway down from the previous screen. Going back (POP) restores the offset that the
+  // previous history entry had, keeping the list, search results or discovery section in place.
+  useEffect(() => {
+    const top = navigationType === 'POP' ? (scrollMemory.current.get(location.key) ?? 0) : 0
+    mainRef.current?.scrollTo({ top, left: 0, behavior: 'instant' })
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
-  }, [pathname])
+  }, [location.key, navigationType])
 
   return (
-    <div className="flex h-dvh animate-fade flex-col">
-      {!onArtistRoute && <Header />}
-      {/* Only the content scrolls; header and player bar stay put. */}
-      <main
-        ref={mainRef}
-        onTouchStart={navSwipe.onTouchStart}
-        onTouchEnd={navSwipe.onTouchEnd}
-        className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain transition-[padding-bottom] duration-300 ease-out motion-reduce:transition-none ${
-          showPlayerBar ? 'pb-[calc(var(--spacing-player)+env(safe-area-inset-bottom)+1rem)]' : 'pb-8'
-        }`}
-      >
-        <div className={CONTAINER}>
-          <Outlet />
-        </div>
-      </main>
+    <div
+      className="flex h-dvh animate-fade flex-col md:flex-row"
+      style={sidebarCollapsed ? ({ '--sidebar-width': '0rem' } as CSSProperties) : undefined}
+    >
+      {/* Seasonal light snow: fixed, pointer-events-none layer that drifts across every screen. */}
+      <SeasonalSnow active={snowActive} />
+      {/* Desktop (md+): compact left navigation rail. Hidden on mobile. */}
+      <Sidebar collapsed={sidebarCollapsed} onCollapse={() => updateSidebar(true)} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* The top bar lives inside the scroller, so it scrolls away with the page instead of
+            staying fixed. Only navigation and the player stay put. The bottom padding clears the
+            mini player, the flexible bottom navigation bar and the safe-area inset so no card is
+            clipped at the end of a view. */}
+        <main
+          ref={mainRef}
+          onTouchStart={navSwipe.onTouchStart}
+          onTouchEnd={navSwipe.onTouchEnd}
+          className={`min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain transition-[padding-bottom] duration-300 ease-out motion-reduce:transition-none ${
+            showPlayerBar
+              ? 'pb-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+2rem)] md:pb-[calc(var(--spacing-player)+2.5rem)]'
+              : 'pb-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-14'
+          }`}
+        >
+          {!onArtistRoute && (
+            <Header sidebarCollapsed={sidebarCollapsed} onReopenSidebar={() => updateSidebar(false)} />
+          )}
+          <div className={CONTAINER}>
+            {/* A view crash shows a localized fallback; navigating elsewhere clears it. */}
+            <ErrorBoundary resetKey={location.key}>
+              <Outlet />
+            </ErrorBoundary>
+          </div>
+        </main>
+      </div>
+      {/* Mobile (< md): fixed 4-item bottom navigation bar. */}
+      <BottomNav />
       <PlayerBar hidden={!showPlayerBar} />
-      <AddTracksFab raised={showPlayerBar} />
       <LibraryDrawer />
       <DropOverlay />
       <GuessGame />
       <Onboarding />
+      <ArtistOnboarding />
       <KeyboardShortcuts />
-      <ProfileSheet />
       <AuthSheet />
       <ImportToast />
+      <SyncToast />
+      <TrackDeepLink />
     </div>
   )
 }

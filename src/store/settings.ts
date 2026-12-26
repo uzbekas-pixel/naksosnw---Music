@@ -164,6 +164,7 @@ const DEFAULT_SETTINGS = {
   backdropKind: DEFAULT_BACKDROP_KIND,
   backdropImage: null as string | null,
   backdropVideo: null as string | null,
+  seasonalSnow: true,
 }
 
 interface SettingsState {
@@ -192,6 +193,8 @@ interface SettingsState {
   backdropImage: string | null
   /** Custom background video as a URL or a stored data URL; null when unset. */
   backdropVideo: string | null
+  /** Subtle seasonal light snow across the whole app (winter / New Year). */
+  seasonalSnow: boolean
   setTheme: (theme: ThemeKey) => void
   setAccent: (accent: string) => void
   setQuality: (quality: AudioQuality) => void
@@ -210,6 +213,7 @@ interface SettingsState {
   setBackdropVideo: (src: string | null) => void
   /** Drop both custom backdrops and return to the plain theme background. */
   resetBackdrop: () => void
+  setSeasonalSnow: (seasonalSnow: boolean) => void
 }
 
 /** Push the curve into the Web Audio graph, building it on first use. */
@@ -343,6 +347,7 @@ export const useSettings = create<SettingsState>()(
       backdropKind: DEFAULT_BACKDROP_KIND,
       backdropImage: null,
       backdropVideo: null,
+      seasonalSnow: true,
 
       setTheme: (theme) => {
         set({ theme })
@@ -408,6 +413,7 @@ export const useSettings = create<SettingsState>()(
         set({ backdropImage: null, backdropVideo: null, backdropKind: 'none' })
         syncAppearance(get())
       },
+      setSeasonalSnow: (seasonalSnow) => set({ seasonalSnow }),
     }),
     {
       name: STORAGE_KEY,

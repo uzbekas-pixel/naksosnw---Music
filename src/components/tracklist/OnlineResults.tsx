@@ -10,6 +10,7 @@ import { maybeShowLyricHint } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useOnlineSearch } from '@/store/search'
+import { useSearchHistory } from '@/store/searchHistory'
 import { trackIdentityKey } from '@/services/trackMetadata'
 import type { Track } from '@/data/types'
 
@@ -35,7 +36,12 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added,
   const play = () => {
     const player = usePlayer.getState()
     if (player.current?.id === track.id) player.togglePlay()
-    else player.playQueue(results, index, { type: 'search', query })
+    else {
+      // Only the track the user explicitly clicks enters Search History; later auto-advanced
+      // queue tracks never call `add`.
+      useSearchHistory.getState().add(track)
+      player.playQueue(results, index, { type: 'search', query })
+    }
   }
 
   const label = isCurrent && isPlaying ? t('action.pause') : t('action.play')
@@ -128,6 +134,7 @@ export function OnlineResults() {
   const status = useOnlineSearch((s) => s.status)
   const results = useOnlineSearch((s) => s.results)
   const snippets = useOnlineSearch((s) => s.snippets)
+  const failed = useOnlineSearch((s) => s.failed)
   const query = useLibrary((s) => s.query)
   const tracksById = useLibrary((s) => s.tracksById)
   // Canonical identities of everything already saved, so an online result that is the same song as a
@@ -147,12 +154,37 @@ export function OnlineResults() {
   // A lyric match carries the snippet that earned its place; everything else is a direct hit.
   const direct = results.filter((track) => !snippets[track.id])
   const lyricMatches = results.filter((track) => snippets[track.id])
-  if (!loading && results.length === 0) return null
+  if (!loading && results.length === 0) {
+    if (failed) {
+      return (
+        <section className="mt-3" aria-label={t('search.results')}>
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-raised/70 px-3 py-2.5 text-xs text-fg">
+            <span className="min-w-0 flex-1 leading-relaxed">{t('search.failed')}</span>
+            <button
+              type="button"
+              onClick={() => useOnlineSearch.getState().run(trimmed)}
+              className="shrink-0 rounded-full border border-accent/50 bg-accent/15 px-3 py-1 font-medium text-accent transition-colors hover:bg-accent/25"
+            >
+              {t('search.retry')}
+            </button>
+          </div>
+        </section>
+      )
+    }
+    return (
+      <section className="mt-3" aria-label={t('search.results')}>
+        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-3">
+          <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.results')}</h3>
+        </div>
+        <p className="px-2 pb-2 text-xs text-dim">{t('search.noResults', { query: trimmed })}</p>
+      </section>
+    )
+  }
 
   return (
-    <section className="mt-3" aria-label={t('search.online')}>
+    <section className="mt-3" aria-label={t('search.results')}>
       <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-3">
-        <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.online')}</h3>
+        <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.results')}</h3>
         {loading && <span className="text-xs text-dim">{t('search.searching')}</span>}
       </div>
 

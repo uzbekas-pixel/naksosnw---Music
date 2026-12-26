@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/components/shell/AppShell'
 import { BackdropLayer } from '@/components/shell/BackdropLayer'
@@ -8,16 +9,21 @@ import { NameOnboarding } from '@/components/auth/NameOnboarding'
 import { useAuth } from '@/store/auth'
 import { HomeView } from '@/views/HomeView'
 import { LikedView } from '@/views/LikedView'
+import { HistoryView } from '@/views/HistoryView'
 import { AlbumsView } from '@/views/AlbumsView'
 import { AlbumDetailView } from '@/views/AlbumDetailView'
 import { ArtistView } from '@/views/ArtistView'
 import { PlaylistDetailView } from '@/views/PlaylistDetailView'
 import { MyPlaylistsView } from '@/views/MyPlaylistsView'
 import { MyPlaylistView } from '@/views/MyPlaylistView'
+import { ImportedView } from '@/views/ImportedView'
 import { SavedTracksView } from '@/views/SavedTracksView'
 import { SmartPlaylistView } from '@/views/SmartPlaylistView'
-import { SettingsView } from '@/views/SettingsView'
-import { StatsView } from '@/views/StatsView'
+// Secondary views load on demand, keeping the entry chunk below the 500 kB build limit.
+const SettingsView = lazy(() => import('@/views/SettingsView').then((m) => ({ default: m.SettingsView })))
+const StatsView = lazy(() => import('@/views/StatsView').then((m) => ({ default: m.StatsView })))
+const HubView = lazy(() => import('@/views/HubView').then((m) => ({ default: m.HubView })))
+const ProfileView = lazy(() => import('@/views/ProfileView').then((m) => ({ default: m.ProfileView })))
 
 export default function App() {
   const available = useAuth((s) => s.available)
@@ -41,7 +47,8 @@ export default function App() {
       ) : (
         <>
           <BrowserRouter>
-            <Routes>
+            <Suspense fallback={null}>
+              <Routes>
               <Route element={<AppShell />}>
                 <Route index element={<HomeView />} />
                 <Route path="albums" element={<AlbumsView />} />
@@ -49,16 +56,21 @@ export default function App() {
                 <Route path="artists/:name" element={<ArtistView />} />
                 <Route path="playlists/:id" element={<PlaylistDetailView />} />
                 <Route path="liked" element={<LikedView />} />
+                <Route path="history" element={<HistoryView />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
                 <Route path="my-playlists" element={<MyPlaylistsView />} />
                 <Route path="my-playlists/:id" element={<MyPlaylistView />} />
+                <Route path="imported" element={<ImportedView />} />
                 <Route path="saved" element={<SavedTracksView />} />
                 <Route path="smart/:id" element={<SmartPlaylistView />} />
                 <Route path="settings" element={<SettingsView />} />
                 <Route path="stats" element={<StatsView />} />
+                <Route path="hub" element={<HubView />} />
+                <Route path="profile" element={<ProfileView />} />
                 <Route path="admin" element={<AdminRoute />} />
               </Route>
-            </Routes>
+              </Routes>
+            </Suspense>
           </BrowserRouter>
           {/* First-run prompt: shown over the app until the signed-in user picks a name. */}
           {needsName && <NameOnboarding />}

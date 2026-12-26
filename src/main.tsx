@@ -7,7 +7,9 @@ import { startCloudSync } from '@/services/cloudSync'
 import { startGlobalOverrides } from '@/services/globalOverrides'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
+import { isPlaybackActive, usePlayer } from '@/store/player'
 import '@/store/settings' // hydrate + apply the saved theme/accent before first paint
+import { ErrorBoundary } from '@/components/shell/ErrorBoundary'
 import App from './App'
 
 // Audio layer first, completely outside React: nothing here can be
@@ -23,11 +25,34 @@ startGlobalOverrides()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 )
 
-// Keep returning visitors on the latest build: when a deploy lands, the freshly built worker skips
-// the waiting phase and claims open clients, and this registration reloads the page so the new
-// hashed CSS/JS is picked up at once — no manual "Clear site data" in DevTools.
-registerSW({ immediate: true })
+// Keep returning visitors on the latest build without cutting off active playback. When a new
+// service worker is ready, the reload is deferred while audio is playing and applied as soon as
+// playback stops (the restored queue snapshot resumes at the same track and position).
+let pendingUpdate = false
+let updateSW: ((reloadPage?: boolean) => Promise<void>) | undefined
+
+const applyUpdateWhenSafe = () => {
+  if (!pendingUpdate || !updateSW) return
+  if (isPlaybackActive()) return
+  pendingUpdate = false
+  void updateSW(true)
+}
+
+updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() {
+    pendingUpdate = true
+    applyUpdateWhenSafe()
+  },
+})
+
+usePlayer.subscribe((state, prev) => {
+  if (!pendingUpdate) return
+  if (state.status !== prev.status || state.loading !== prev.loading) applyUpdateWhenSafe()
+})

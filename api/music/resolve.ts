@@ -39,14 +39,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return
   }
 
-  const input = requestUrl(req).searchParams.get('q')?.trim()
+  const params = requestUrl(req).searchParams
+  const input = params.get('q')?.trim()
   if (!input) {
     sendJson(res, 400, { error: 'Missing q' })
     return
   }
+  // A pasted link is short; cap the query so a huge value cannot burn resolves or memory.
+  if (input.length > 2048) {
+    sendJson(res, 400, { error: 'Query is too long' })
+    return
+  }
+  const lang = (params.get('lang') ?? '').toLowerCase().slice(0, 8)
 
   try {
-    const payload = await resolve(input)
+    const payload = await resolve(input, lang)
     if (!payload || payload.tracks.length === 0) sendJson(res, 404, { error: 'Nothing playable found' })
     else sendJson(res, 200, payload)
   } catch {
@@ -67,12 +74,20 @@ function toResolved(track: ApiTrack): ResolvedTrackPayload {
   }
 }
 
+/** Localized fallback artist label for a pasted direct audio link. */
+const DIRECT_LINK_LABELS: Record<string, string> = {
+  en: 'Direct link',
+  uz: 'To‘g‘ridan-to‘g‘ri havola',
+  ru: 'Прямая ссылка',
+}
+
 /** A direct audio link needs no lookup — it is playable exactly as pasted. */
-function directAudio(url: string): ResolvedImportPayload {
+function directAudio(url: string, lang = 'en'): ResolvedImportPayload {
   const title = linkTitle(url)
+  const label = DIRECT_LINK_LABELS[lang] ?? DIRECT_LINK_LABELS.en
   return {
     name: title,
-    tracks: [{ id: linkTrackId(url), title, artist: 'Direct link', src: url, online: true }],
+    tracks: [{ id: linkTrackId(url), title, artist: label, src: url, online: true }],
   }
 }
 
@@ -81,8 +96,8 @@ function directAudio(url: string): ResolvedImportPayload {
  * attached to; otherwise a `list=` link becomes the playlist, a search-results link is run back
  * through the search, and a direct audio file link is handed back untouched.
  */
-async function resolve(input: string): Promise<ResolvedImportPayload | null> {
-  if (isDirectAudioUrl(input)) return directAudio(input)
+async function resolve(input: string, lang = 'en'): Promise<ResolvedImportPayload | null> {
+  if (isDirectAudioUrl(input)) return directAudio(input, lang)
   if (!isYouTubeUrl(input)) return null
 
   const videoId = youtubeVideoId(input)

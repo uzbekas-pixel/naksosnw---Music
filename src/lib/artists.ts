@@ -1,5 +1,11 @@
 import { normalize } from '@/store/library'
 import { isKnownAmpersandGroupName } from '@/services/trackMetadata'
+import { isGeneratedCover } from '@/services/defaultCovers'
+import type { Track } from '@/data/types'
+
+interface ArtworkAlbum {
+  artwork?: string
+}
 
 
 /**
@@ -89,6 +95,55 @@ export function withImageVersion(url: string | undefined, version: number | unde
   const params = new URLSearchParams(queryIndex >= 0 ? base.slice(queryIndex + 1) : '')
   params.set('v', String(version))
   return `${path}?${params.toString()}${hash}`
+}
+
+/** A stored artwork URL that can load as an image (never a built-in generated cover). */
+export function usableArtistArtwork(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  const url = value.trim()
+  if (!url || isGeneratedCover(url)) return undefined
+  if (url.startsWith('data:image/') || url.startsWith('https://') || url.startsWith('/')) return url
+  return undefined
+}
+
+/** Per-library cache of artist key -> first usable track artwork, so avatars do not rescan. */
+const artworkCache = new WeakMap<
+  Track[],
+  { albums: Record<string, ArtworkAlbum>; map: Map<string, string | undefined> }
+>()
+
+/**
+ * The first real cover from an artist's loaded tracks (track artwork, else album artwork), used as
+ * the fallback portrait when no manual override and no catalog portrait exists. Built-in generated
+ * covers are skipped so the caller can show its own placeholder instead.
+ */
+export function findArtistArtwork(
+  tracks: Track[],
+  albumsById: Record<string, ArtworkAlbum>,
+  key: string,
+  name: string,
+): string | undefined {
+  let entry = artworkCache.get(tracks)
+  if (!entry || entry.albums !== albumsById) {
+    entry = { albums: albumsById, map: new Map() }
+    artworkCache.set(tracks, entry)
+  }
+  const { map } = entry
+  if (map.has(key)) return map.get(key)
+  const ownKey = artistKey(name)
+  let found: string | undefined
+  for (const track of tracks) {
+    const credited =
+      artistKey(track.artist) === key ||
+      artistKey(track.artist) === ownKey ||
+      parseArtists(track.artist).some((a) => artistKey(a) === key || artistKey(a) === ownKey)
+    if (!credited) continue
+    const albumArt = track.albumId ? albumsById[track.albumId]?.artwork : undefined
+    found = usableArtistArtwork(track.artwork) ?? usableArtistArtwork(albumArt)
+    if (found) break
+  }
+  map.set(key, found)
+  return found
 }
 
 /** Decode a `:name` route param; falls back to the raw value if it is not a valid escape. */

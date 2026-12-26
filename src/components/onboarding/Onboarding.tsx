@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Flag } from '@/components/ui/Flag'
+import { BrandMark } from '@/components/ui/BrandMark'
 import { LANGUAGES, useT, type TKey } from '@/lib/i18n'
 import { useSettings, type Language } from '@/store/settings'
+import { useArtistOnboarding } from '@/store/artistOnboarding'
+import { useLibrary } from '@/store/library'
 
 /** Set once the language has been picked, so the welcome screen never returns. */
 const LANG_KEY = 'monolith_lang_chosen'
@@ -74,6 +77,8 @@ const nativeName = (lang: Language) => LANGUAGES.find((item) => item.value === l
 export function Onboarding() {
   const t = useT()
   const { pathname } = useLocation()
+  const artistDone = useArtistOnboarding((s) => s.completed)
+  const hasTracks = useLibrary((s) => s.tracks.length > 0)
   const [step, setStep] = useState<Step>(initialStep)
   const [tourIndex, setTourIndex] = useState(0)
   const spotRef = useRef<HTMLDivElement>(null)
@@ -87,10 +92,12 @@ export function Onboarding() {
     const spot = spotRef.current
     if (!spot) return
 
-    const node = document.querySelector<HTMLElement>(`[data-onboard="${tour.target}"]`)
+    const found = document.querySelector<HTMLElement>(`[data-onboard="${tour.target}"]`)
+    // The add-music action now lives inside the search sheet; while the sheet is closed it is
+    // inert/off-screen, so the tour parks in its fallback corner instead of pointing off-screen.
+    const node = found && !found.closest('[inert]') ? found : null
 
-    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable. The "+"
-    // is already fixed-positioned; the avatar sits in normal flow, so it needs `relative` first.
+    // Lift the target above this dialog's z-[80] scrim, so it stays crisp and clickable.
     if (node) {
       if (window.getComputedStyle(node).position === 'static') node.style.position = 'relative'
       node.style.zIndex = '90'
@@ -143,7 +150,7 @@ export function Onboarding() {
         className="animate-fade fixed inset-0 z-[80] grid place-items-center bg-base p-6"
       >
         <div className="w-full max-w-xs text-center">
-          <span aria-hidden="true" className="mx-auto mb-5 block h-2 w-2 bg-accent" />
+          <BrandMark size={30} className="mx-auto mb-5 text-fg" />
           <p className="font-mono text-xs font-medium uppercase tracking-[0.22em] text-fg">naksosnw - Music</p>
           <h1 className="mt-4 text-lg font-medium text-fg">{t('onboarding.welcomeTitle')}</h1>
           <p className="mt-2 text-sm text-dim">{t('onboarding.welcomeBody')}</p>
@@ -155,6 +162,11 @@ export function Onboarding() {
                 onClick={() => {
                   useSettings.getState().setLanguage(lang)
                   writeFlag(LANG_KEY)
+                  // Artist onboarding comes before the "+" add-music tour: an empty library picks
+                  // favorite artists first, then continues into the add/import introduction.
+                  if (!useArtistOnboarding.getState().completed && useLibrary.getState().tracks.length === 0) {
+                    useArtistOnboarding.getState().openOnboarding({ launch: false })
+                  }
                   setStep(readFlag(ONBOARD_KEY) ? 'done' : 'guide')
                 }}
                 className="hairline flex h-11 w-full items-center justify-center gap-2 rounded-sm bg-raised text-sm text-fg transition-colors hover:bg-raised-2 hover:text-accent"
@@ -168,6 +180,10 @@ export function Onboarding() {
       </div>
     )
   }
+
+  // Stay out of the way while the artist picker is still needed; it sits above this tour.
+  // Once artists are chosen or skipped, this "+" spotlight appears.
+  if (!artistDone && !hasTracks) return null
 
   return (
     <div

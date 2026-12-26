@@ -395,7 +395,8 @@ export const useAuth = create<AuthState>((set, get) => ({
       return
     }
     // With "Confirm email" enabled there is no session yet, so point the user at their inbox.
-    set({ busy: false, message: data.session ? null : 'Check your inbox to confirm your email, then sign in.' })
+    // Stored as a short code; the auth UI localizes it for the active language.
+    set({ busy: false, message: data.session ? null : 'confirmEmail' })
   },
 
   signInWithGoogle: async () => {
@@ -454,13 +455,13 @@ export const useAuth = create<AuthState>((set, get) => ({
     const trimmedUsername = username !== undefined ? username.trim() : undefined
     if (trimmedUsername !== undefined) {
       if (!USERNAME_PATTERN.test(trimmedUsername)) {
-        set({ error: 'Username must be 3-24 characters: letters, numbers or underscore.' })
+        set({ error: 'usernameInvalid' })
         return
       }
       if (userId) {
         try {
           if (await isUsernameTaken(trimmedUsername, userId)) {
-            set({ error: 'That username is already taken.' })
+            set({ error: 'usernameTaken' })
             return
           }
         } catch (err) {
@@ -490,7 +491,7 @@ export const useAuth = create<AuthState>((set, get) => ({
           const taken = isUsernameTakenError(err)
           set({
             error: taken
-              ? 'That username is already taken.'
+              ? 'usernameTaken'
               : err instanceof Error
                 ? err.message
                 : String(err),

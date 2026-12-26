@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { renderModifiedTrack } from '@/audio/export'
+import { audioGraphAllowed } from '@/audio/graph'
 import { DownloadIcon, ResetIcon } from '@/components/icons-extra'
+import { Switch } from '@/components/ui/Switch'
 import { useT, type TKey } from '@/lib/i18n'
 import { useLocalTracks } from '@/store/localTracks'
 import { usePlayer } from '@/store/player'
@@ -11,24 +13,6 @@ const PRESETS: { value: Exclude<VibePreset, 'custom'>; labelKey: TKey }[] = [
   { value: 'slowed', labelKey: 'speed.slowed' },
   { value: 'nightcore', labelKey: 'speed.nightcore' },
 ]
-
-/** Minimal switch used for the "preserve pitch" flag. */
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-        checked ? 'justify-end bg-[var(--color-accent)]' : 'justify-start bg-fg/15'
-      }`}
-    >
-      <span className="h-5 w-5 rounded-full bg-white shadow-sm" />
-    </button>
-  )
-}
 
 function SectionLabel({ children }: { children: string }) {
   return <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{children}</span>
@@ -49,6 +33,8 @@ export function SpeedPanel() {
   const [busy, setBusy] = useState(false)
 
   const reverbPercent = Math.round(reverbMix * 100)
+  // Reverb needs the desktop Web Audio graph; phones play directly for stable background audio.
+  const graphAllowed = audioGraphAllowed()
 
   const handleDownload = async () => {
     if (!current || busy) return
@@ -133,7 +119,7 @@ export function SpeedPanel() {
           <p className="text-sm text-fg">{t('speed.preservePitch')}</p>
           <p className="mt-0.5 text-xs leading-snug text-dim">{t('speed.preservePitchHint')}</p>
         </div>
-        <Toggle checked={preservesPitch} onChange={setPreservesPitch} label={t('speed.preservePitch')} />
+        <Switch checked={preservesPitch} onChange={setPreservesPitch} label={t('speed.preservePitch')} />
       </div>
 
       <div className="space-y-2">
@@ -147,10 +133,12 @@ export function SpeedPanel() {
           max={100}
           step={1}
           value={reverbPercent}
+          disabled={!graphAllowed}
           aria-label={t('speed.reverbAria')}
           onChange={(e) => setReverbMix(Number(e.target.value) / 100)}
-          className="w-full accent-[var(--color-accent)]"
+          className="w-full accent-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-40"
         />
+        {!graphAllowed && <p className="text-xs leading-relaxed text-dim">{t('audio.desktopOnly')}</p>}
       </div>
 
       <div className="space-y-2 border-t border-line pt-4">

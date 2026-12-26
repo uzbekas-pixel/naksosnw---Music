@@ -1,10 +1,13 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
+import { useAmbientVideoEnabled } from '@/hooks/useAmbientVideoSetting'
 import { ChevronDownIcon, LyricsIcon } from '@/components/icons'
-import { CheckIcon, EqualizerIcon, GaugeIcon, MoonIcon, QualityIcon } from '@/components/icons-extra'
+import { CheckIcon, EqualizerIcon, GaugeIcon, MoonIcon, QualityIcon, VideoIcon } from '@/components/icons-extra'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
 import { useSettings, type AudioQuality } from '@/store/settings'
 import { useSleepTimer } from '@/store/sleepTimer'
+import { LyricsOffsetControl } from './LyricsOffsetControl'
 
 /** Minimal bottom sheet shared by the in-player tools (equalizer, quality, sleep). */
 export function ToolSheet({
@@ -19,8 +22,17 @@ export function ToolSheet({
   children: ReactNode
 }) {
   const t = useT()
+  const sheetRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, sheetRef)
   return (
-    <div className={`fixed inset-0 z-[70] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    <div
+      ref={sheetRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className={`fixed inset-0 z-[70] overflow-hidden ${open ? '' : 'pointer-events-none'}`}
+      inert={!open}
+    >
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
           open ? 'opacity-100' : 'opacity-0'
@@ -128,6 +140,7 @@ export function PlayerToolRow({
   onOpenSpeed,
   lyricsOpen,
   onToggleLyrics,
+  showVideo,
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
@@ -135,8 +148,13 @@ export function PlayerToolRow({
   onOpenSpeed: () => void
   lyricsOpen: boolean
   onToggleLyrics: () => void
+  /** Only true when the current track has a verified ambient video available. */
+  showVideo: boolean
 }) {
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
+  // The middle slot adapts to the current view: lyrics opens the lyrics view from the player,
+  // and switches to the ambient video background toggle once the lyrics view is open.
+  const [videoEnabled, setVideoEnabled] = useAmbientVideoEnabled()
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-1 px-2 py-1">
@@ -148,12 +166,21 @@ export function PlayerToolRow({
           active={eqPreset !== 'flat'}
           onClick={onOpenEq}
         />
-        <ToolButton
-          icon={<LyricsIcon size={22} />}
-          ariaLabel={t('lyrics.toggle')}
-          active={lyricsOpen}
-          onClick={onToggleLyrics}
-        />
+        {!lyricsOpen ? (
+          <ToolButton
+            icon={<LyricsIcon size={22} />}
+            ariaLabel={t('lyrics.toggle')}
+            active={lyricsOpen}
+            onClick={onToggleLyrics}
+          />
+        ) : showVideo ? (
+          <ToolButton
+            icon={<VideoIcon size={22} />}
+            ariaLabel={t('lyrics.videoBg')}
+            active={videoEnabled}
+            onClick={() => setVideoEnabled(!videoEnabled)}
+          />
+        ) : null}
         <ToolButton
           icon={<GaugeIcon size={22} />}
           ariaLabel={t('speed.open')}
@@ -180,18 +207,24 @@ export function PlayerToolRow({
 }
 
 /**
- * Desktop-only: the same secondary tools, but revealed by hovering the album artwork instead of
- * sitting under the transport controls — so the sheet's bottom edge stays clear on laptops.
- * Laid out as a single glassmorphic pill bar so it reads as one tidy control rather than a
- * loose cluster of buttons. No lyrics button here: on desktop that toggle lives next to the
- * track title, always visible.
+ * Artwork overlay tools: the video toggle, the `±0.5s` timing-offset control and the secondary
+ * audio tools. Revealed by hovering/focusing the album artwork (or tapping it on touch), so the
+ * main track controls stay clean and the sheet's bottom edge stays clear on laptops. No lyrics
+ * button here: that toggle stays next to the track title.
  */
 export function PlayerCoverTools({
+  videoEnabled,
+  onToggleVideo,
+  showVideo,
   onOpenEq,
   onOpenQuality,
   onOpenSleep,
   onOpenSpeed,
 }: {
+  videoEnabled: boolean
+  onToggleVideo: () => void
+  /** Only render the video button when the current track has a usable ambient video. */
+  showVideo: boolean
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
@@ -200,30 +233,37 @@ export function PlayerCoverTools({
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
 
   const tools = [
-    { icon: <EqualizerIcon size={20} />, label: t('eq.title'), active: eqPreset !== 'flat', onClick: onOpenEq },
-    { icon: <GaugeIcon size={20} />, label: t('speed.open'), active: vibePreset !== 'normal', onClick: onOpenSpeed },
-    { icon: <QualityIcon size={20} />, label: `${t('quality.title')}: ${qualityBadge}`, active: false, onClick: onOpenQuality },
-    { icon: <MoonIcon size={20} />, label: t('sleep.open'), active: sleepPreset !== 'off', onClick: onOpenSleep },
+    ...(showVideo
+      ? [{ icon: <VideoIcon size={20} />, label: t('lyrics.videoBg'), active: videoEnabled, pressed: true, onClick: onToggleVideo }]
+      : []),
+    { icon: <EqualizerIcon size={20} />, label: t('eq.title'), active: eqPreset !== 'flat', pressed: false, onClick: onOpenEq },
+    { icon: <GaugeIcon size={20} />, label: t('speed.open'), active: vibePreset !== 'normal', pressed: false, onClick: onOpenSpeed },
+    { icon: <QualityIcon size={20} />, label: `${t('quality.title')}: ${qualityBadge}`, active: false, pressed: false, onClick: onOpenQuality },
+    { icon: <MoonIcon size={20} />, label: t('sleep.open'), active: sleepPreset !== 'off', pressed: false, onClick: onOpenSleep },
   ]
 
   return (
-    <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-sm">
-      {tools.map((tool) => (
-        <button
-          key={tool.label}
-          type="button"
-          onClick={tool.onClick}
-          aria-label={tool.label}
-          title={tool.label}
-          className={`grid h-11 w-11 place-items-center rounded-full border transition-all duration-200 ease-out motion-reduce:transition-none ${
-            tool.active
-              ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_rgba(255,176,32,0.35)]'
-              : 'border-white/10 bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
-          }`}
-        >
-          {tool.icon}
-        </button>
-      ))}
+    <div className="flex max-w-full flex-col items-center gap-2">
+      <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-sm">
+        {tools.map((tool) => (
+          <button
+            key={tool.label}
+            type="button"
+            onClick={tool.onClick}
+            aria-label={tool.label}
+            aria-pressed={tool.pressed ? tool.active : undefined}
+            title={tool.label}
+            className={`grid h-11 w-11 place-items-center rounded-full border transition-all duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+              tool.active
+                ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_rgba(255,176,32,0.35)]'
+                : 'border-white/10 bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
+            }`}
+          >
+            {tool.icon}
+          </button>
+        ))}
+      </div>
+      <LyricsOffsetControl />
     </div>
   )
 }

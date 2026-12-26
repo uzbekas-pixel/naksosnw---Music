@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
 import { CheckIcon, LinkIcon, QuoteIcon, ShareIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { LyricsShareSheet } from '@/components/share/LyricsShareSheet'
 import { useT } from '@/lib/i18n'
+import { buildTrackShareUrl } from '@/lib/trackLink'
 import type { Track } from '@/data/types'
 
 /**
@@ -23,12 +25,14 @@ const BRAND_BARS = [0.5, 1, 0.7, 0.9]
  */
 export function ShareSheet({ track, onClose }: { track: Track; onClose: () => void }) {
   const t = useT()
+  const panelRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(true, panelRef)
   const [copied, setCopied] = useState(false)
   const [card, setCard] = useState(false)
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   const shareText = t('share.text', { title: track.title, artist: track.artist })
-  const url = typeof window !== 'undefined' ? window.location.origin : ''
+  const url = buildTrackShareUrl(track)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -78,7 +82,10 @@ export function ShareSheet({ track, onClose }: { track: Track; onClose: () => vo
         onClick={onClose}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
       />
-      <div className="relative max-h-[92dvh] w-full max-w-sm animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] text-fg motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float">
+      <div
+        ref={panelRef}
+        className="relative max-h-[92dvh] w-full max-w-sm animate-sheet overflow-y-auto rounded-t-md border border-line bg-raised p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] text-fg motion-reduce:animate-none md:rounded-md md:pb-5 md:shadow-float"
+      >
         <div className="flex items-center justify-between">
           <h2 className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('share.title')}</h2>
           <button

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { NoteIcon } from '@/components/icons'
 import { EyeIcon, EyeOffIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
+import { authErrorMessage, authNoticeMessage } from '@/lib/authMessages'
 import { useAuth } from '@/store/auth'
 import { GoogleGlyph } from './AuthSheet'
 import { LanguagePicker } from './LanguagePicker'
@@ -50,6 +51,8 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
   const busy = useAuth((s) => s.busy)
   const error = useAuth((s) => s.error)
   const message = useAuth((s) => s.message)
+  const shownError = authErrorMessage(t, error)
+  const shownMessage = authNoticeMessage(t, message)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -120,8 +123,8 @@ function AuthForm({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
           </span>
         </label>
 
-        {error && <p className="text-xs leading-relaxed text-red-500">{error}</p>}
-        {message && <p className="text-xs leading-relaxed text-emerald-500">{message}</p>}
+        {shownError && <p className="text-xs leading-relaxed text-red-500">{shownError}</p>}
+        {shownMessage && <p className="text-xs leading-relaxed text-emerald-500">{shownMessage}</p>}
 
         <button
           type="submit"
