@@ -50,13 +50,16 @@ export function Header({
             </button>
           )}
 
-          {/* Search: a single clean icon button on the right edge. Tapping it opens the search screen. */}
+          {/* Search: icon button on mobile, and on desktop only when the sidebar (which owns the
+              Search item) is collapsed. Tapping it opens the search screen. */}
           <button
             type="button"
             onClick={() => useUi.getState().openLibrary()}
             aria-label={t('search.title')}
             title={t('search.title')}
-            className="hairline ml-auto grid h-9 w-9 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors duration-150 hover:border-accent/45 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+            className={`hairline ml-auto h-9 w-9 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors duration-150 hover:border-accent/45 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+              sidebarCollapsed ? 'grid' : 'grid md:hidden'
+            }`}
           >
             <SearchIcon size={17} />
           </button>

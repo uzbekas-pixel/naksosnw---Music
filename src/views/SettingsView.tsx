@@ -20,6 +20,13 @@ import {
 import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
 import { Switch } from '@/components/ui/Switch'
+import {
+  AcousticProfileControls,
+  AudioBalanceControls,
+  DataSaverControls,
+  OfflineCacheControls,
+  TrimSilenceToggle,
+} from '@/components/settings/SoundExtras'
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { audioGraphAllowed } from '@/audio/graph'
 import { imageFileToDataUrl, isUsableBackdropUrl, videoFileToDataUrl, type BackdropFileError } from '@/services/backdropFiles'
@@ -565,8 +572,11 @@ export function SettingsView() {
                 {reducedMotion ? t('settings.seasonalSnowReduced') : t('settings.seasonalSnowHint')}
               </span>
             </span>
-            <span className="flex shrink-0 items-center gap-2 text-xs text-dim">
-              {seasonalSnow ? t('settings.on') : t('common.off')}
+            <span className="flex shrink-0 items-center gap-2">
+              {/* Nudge the small caps down half a pixel so the label's optical centre matches the switch centre. */}
+              <span className="translate-y-[0.5px] text-xs leading-none text-dim">
+                {seasonalSnow ? t('settings.on') : t('common.off')}
+              </span>
               <Switch
                 checked={seasonalSnow}
                 onChange={setSeasonalSnow}
@@ -599,6 +609,23 @@ export function SettingsView() {
           {!graphAllowed && (
             <p className="px-4 py-3 text-xs leading-relaxed text-dim">{t('audio.desktopOnly')}</p>
           )}
+          <TrimSilenceToggle />
+        </Card>
+      </div>
+
+      {/* Acoustic profiles: remember EQ curve per track and artist. */}
+      <div>
+        <GroupHeader title={t('acoustic.remember')} />
+        <Card>
+          <AcousticProfileControls />
+        </Card>
+      </div>
+
+      {/* Audio balance: soft mono and L/C/R panning. */}
+      <div>
+        <GroupHeader title={t('balance.title')} />
+        <Card>
+          <AudioBalanceControls />
         </Card>
       </div>
 
@@ -614,6 +641,22 @@ export function SettingsView() {
               <TrashIcon size={15} />
             )}
           </ControlRow>
+        </Card>
+      </div>
+
+      {/* Offline cache: smart auto-cache, live usage and clear. */}
+      <div>
+        <GroupHeader title={t('offline.title')} />
+        <Card>
+          <OfflineCacheControls />
+        </Card>
+      </div>
+
+      {/* Data saver: toggle, auto-cache policy and deferred clips. */}
+      <div>
+        <GroupHeader title={t('saver.title')} />
+        <Card>
+          <DataSaverControls />
         </Card>
       </div>
 

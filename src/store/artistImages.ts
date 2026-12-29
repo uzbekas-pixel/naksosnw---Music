@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { artistKey } from '@/lib/artists'
 import { forget, peek, put } from '@/services/onlineCache'
+import { scorePortraitImage } from '@/services/portraitQuality'
 
 /**
  * Automatic artist portraits from the free, key-less Deezer public API.
@@ -8,7 +9,8 @@ import { forget, peek, put } from '@/services/onlineCache'
  * Manual / shared admin overrides always win (see `useArtistImage` in `hooks/useArtistImage.ts`);
  * this store only fills the gap for artists without a stored photo. Lookups are deterministic:
  * exact/normalized full-name match first, then primary-artist matches with collaboration separators
- * removed (`&`, `x`, `×`, `и`, `feat.`, `ft.`, ...), scored by name similarity and portrait quality.
+ * removed (`&`, `x`, `×`, `и`, `feat.`, `ft.`, ...), scored by name similarity, artist popularity and
+ * visual portrait quality (centered subject, calm dark background, readable lower area).
  *
  * Only successful portrait candidates are persisted (in `sessionStorage` through
  * `services/onlineCache`). Empty results, network failures and broken images are never kept as
@@ -21,27 +23,37 @@ const DEEZER_API = 'https://api.deezer.com'
  * Bumped whenever the stored entry shape or lookup logic changes. Old-version entries (including
  * stale misses / dead URLs cached by earlier builds) are never read again and are dropped on sight.
  */
-const CACHE_VERSION = 'v2'
+const CACHE_VERSION = 'v5'
+const OLD_CACHE_VERSIONS = ['v4']
 const TIMEOUT_MS = 4500
 const IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
-const MATCH_THRESHOLD = 0.82
+const MATCH_THRESHOLD = 0.86
 const STRONG_MATCH = 0.95
 
 interface DeezerArtistHit {
+  id?: number
   name?: string
   picture_xl?: string
   picture_big?: string
   picture_medium?: string
+  nb_fan?: number
+  nb_album?: number
+  rank?: number
 }
 
 interface DeezerArtistSearch {
   data?: DeezerArtistHit[]
 }
 
-interface ScoredCandidate {
+interface RankedHit {
   candidates: string[]
   score: number
   nameScore: number
+}
+
+interface CandidateEntry {
+  url: string
+  hitScore: number
 }
 
 const inflight = new Map<string, Promise<void>>()
@@ -89,7 +101,10 @@ function isUsableImageUrl(value: unknown): value is string {
   if (/\b(?:blank|placeholder|no[-_]?image|default[-_]?avatar)\b/i.test(url)) return false
   try {
     const parsed = new URL(url)
-    return Boolean(parsed.hostname) && parsed.pathname.length > 1
+    if (!parsed.hostname || parsed.pathname.length <= 1) return false
+    // Album / single poster art is never an artist portrait: keep only real artist-image paths.
+    if (/\/(?:cover|album|single|playlist|mix)\//i.test(parsed.pathname)) return false
+    return true
   } catch {
     return false
   }
@@ -114,6 +129,17 @@ function primaryArtistName(raw: string): string {
   const tidy = tidyCredit(raw)
   const first = tidy.split(COLLAB_SPLIT)[0] ?? tidy
   return (first.split(CREDIT_SPLIT)[0] ?? first).trim()
+}
+
+/**
+ * True when a credit names a duo / group (ampersand, "x", "×", "и", comma or semicolon) rather
+ * than a solo act with a featuring credit. A group must match as a whole, so one member's solo
+ * portrait can never stand in for the group (or the reverse).
+ */
+function isGroupCredit(raw: string): boolean {
+  const tidy = tidyCredit(raw)
+  if (!tidy) return false
+  return /[,;]/.test(tidy) || /\s(?:&|x|×|и)\s/i.test(tidy)
 }
 
 /** Normalised letters/digits only (punctuation and spacing ignored) for similarity checks. */
@@ -169,14 +195,24 @@ function candidateNameScore(requested: string, candidate: string): number {
   const candLoose = looseKey(candidate)
   if (reqLoose && reqLoose === candLoose) return 0.99
 
-  const reqPrimaryLoose = looseKey(primaryArtistName(requested))
-  const candPrimaryLoose = looseKey(primaryArtistName(candidate))
-  if (candPrimaryLoose && (candPrimaryLoose === reqLoose || candPrimaryLoose === reqPrimaryLoose)) return 0.96
-  if (reqPrimaryLoose && reqPrimaryLoose === candLoose) return 0.95
-
+  const requestedGroup = isGroupCredit(requested)
+  const candidateGroup = isGroupCredit(candidate)
+  // Only a solo-to-solo / featuring comparison may use the primary-name match. A group on either
+  // side must match by its full name, otherwise "Wham" could receive a solo portrait or a duo
+  // page could receive one member's photo.
+  if (!requestedGroup && !candidateGroup) {
+    const reqPrimaryLoose = looseKey(primaryArtistName(requested))
+    const candPrimaryLoose = looseKey(primaryArtistName(candidate))
+    if (candPrimaryLoose && (candPrimaryLoose === reqLoose || candPrimaryLoose === reqPrimaryLoose)) return 0.96
+    if (reqPrimaryLoose && reqPrimaryLoose === candLoose) return 0.95
+    return Math.max(
+      diceCoefficient(compactKey(primaryArtistName(requested)), compactKey(primaryArtistName(candidate))),
+      diceCoefficient(compactKey(requested), compactKey(candidate)),
+    )
+  }
   return Math.max(
-    diceCoefficient(compactKey(primaryArtistName(requested)), compactKey(primaryArtistName(candidate))),
     diceCoefficient(compactKey(requested), compactKey(candidate)),
+    diceCoefficient(compactKey(stripDescriptors(requested)), compactKey(stripDescriptors(candidate))),
   )
 }
 
@@ -188,7 +224,9 @@ function isUsableHit(hit: DeezerArtistHit | null | undefined): hit is DeezerArti
 function pickPortraitCandidates(hit: DeezerArtistHit): string[] {
   const seen = new Set<string>()
   const out: string[] = []
-  for (const candidate of [hit.picture_xl, hit.picture_big, hit.picture_medium]) {
+  // High-resolution portraits only: xl (1000 px) first, big (720 px) as the next step. Medium
+  // thumbnails are soft on phones and are skipped in favour of the clean monogram fallback.
+  for (const candidate of [hit.picture_xl, hit.picture_big]) {
     if (!isUsableImageUrl(candidate)) continue
     const url = candidate.trim()
     if (seen.has(url)) continue
@@ -202,31 +240,55 @@ function pickPortraitCandidates(hit: DeezerArtistHit): string[] {
 function portraitQuality(hit: DeezerArtistHit): number {
   if (isUsableImageUrl(hit.picture_xl)) return 3
   if (isUsableImageUrl(hit.picture_big)) return 2
-  if (isUsableImageUrl(hit.picture_medium)) return 1
   return 0
 }
 
-function scoreHits(hits: DeezerArtistHit[], requested: string): ScoredCandidate | null {
-  let best: ScoredCandidate | null = null
+/** Popularity bonus: breaks same-name collisions in favour of the known artist. */
+function popularityScore(hit: DeezerArtistHit): number {
+  const fans = typeof hit.nb_fan === 'number' && Number.isFinite(hit.nb_fan) ? Math.max(0, hit.nb_fan) : 0
+  const albums = typeof hit.nb_album === 'number' && Number.isFinite(hit.nb_album) ? Math.max(0, hit.nb_album) : 0
+  const rank = typeof hit.rank === 'number' && Number.isFinite(hit.rank) ? Math.max(0, hit.rank) : 0
+  const fanScore = Math.min(1, Math.log10(fans + 1) / 6)
+  const albumScore = Math.min(1, Math.log10(albums + 1) / 2)
+  const rankScore = Math.min(1, rank / 900000)
+  return fanScore * 0.6 + albumScore * 0.25 + rankScore * 0.15
+}
+
+/**
+ * Rank every hit that passes the strict identity gate. The best name match sets the floor: an exact
+ * name only competes against other exact hits, a strong match against strong matches, and fuzzy
+ * matches are used only when nothing better exists. This prevents a name collision from winning.
+ */
+function rankHits(hits: DeezerArtistHit[], requested: string): RankedHit[] {
+  const shortRequested = compactKey(requested).length <= 4
+  const ranked: RankedHit[] = []
   for (const hit of hits) {
     if (!isUsableHit(hit)) continue
     const candidates = pickPortraitCandidates(hit)
     if (candidates.length === 0) continue
     const nameScore = candidateNameScore(requested, hit.name ?? '')
     if (nameScore < MATCH_THRESHOLD) continue
-    const score = nameScore + portraitQuality(hit) * 0.01
-    if (!best || score > best.score) best = { candidates, score, nameScore }
+    // Short names are the most common source of a wrong portrait: require a near-exact match.
+    if (shortRequested && nameScore < 0.95) continue
+    const score = nameScore + popularityScore(hit) * 0.04 + portraitQuality(hit) * 0.01
+    ranked.push({ candidates, score, nameScore })
   }
-  return best
+  if (ranked.length === 0) return []
+  ranked.sort((a, b) => b.score - a.score || b.candidates.length - a.candidates.length)
+  const bestName = ranked[0].nameScore
+  const floor = bestName >= 0.99 ? 0.99 : bestName >= STRONG_MATCH ? STRONG_MATCH : MATCH_THRESHOLD
+  return ranked.filter((entry) => entry.nameScore >= floor)
 }
 
 /** Query variants in priority order: raw full name, primary artist, descriptor-cleaned name. */
 function queryVariants(name: string): string[] {
   const raw = tidyCredit(name)
   if (!raw) return []
-  const primary = primaryArtistName(raw)
+  // Group / duo names are searched as a whole; only solo acts try their primary-name variant.
+  const group = isGroupCredit(raw)
+  const primary = group ? raw : primaryArtistName(raw)
   const clean = stripDescriptors(raw)
-  const cleanPrimary = primaryArtistName(clean)
+  const cleanPrimary = group ? clean : primaryArtistName(clean)
   const seen = new Set<string>()
   const out: string[] = []
   for (const value of [raw, primary, clean, cleanPrimary]) {
@@ -236,6 +298,24 @@ function queryVariants(name: string): string[] {
     out.push(value)
   }
   return out.slice(0, 3)
+}
+
+/**
+ * Same-origin lookup through `/api/artist-image` (Vercel function in production, Vite middleware
+ * locally). It avoids the browser CORS block and the JSONP script CSP entirely.
+ */
+async function fetchSiteHits(query: string, signal: AbortSignal): Promise<DeezerArtistHit[] | null> {
+  try {
+    const res = await fetch(`/api/artist-image?name=${encodeURIComponent(query)}`, {
+      signal,
+      headers: { Accept: 'application/json' },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { hits?: DeezerArtistHit[] } | null
+    return Array.isArray(data?.hits) ? data.hits : null
+  } catch {
+    return null
+  }
 }
 
 async function fetchDeezerHits(query: string, signal: AbortSignal): Promise<DeezerArtistHit[] | null> {
@@ -297,17 +377,53 @@ async function fetchArtistPortraitCandidates(name: string): Promise<string[]> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
-    let best: ScoredCandidate | null = null
+    let bestName = 0
+    const byUrl = new Map<string, CandidateEntry>()
     for (const query of queryVariants(name)) {
       if (controller.signal.aborted) break
-      const hits = (await fetchDeezerHits(query, controller.signal)) ?? (await fetchDeezerHitsJsonp(query, TIMEOUT_MS))
+      const hits =
+        (await fetchSiteHits(query, controller.signal)) ??
+        (await fetchDeezerHits(query, controller.signal)) ??
+        (await fetchDeezerHitsJsonp(query, TIMEOUT_MS))
       if (!hits) continue
-      const scored = scoreHits(hits, name)
-      if (scored && (!best || scored.score > best.score)) best = scored
+      const ranked = rankHits(hits, name)
+      for (const hit of ranked) {
+        if (hit.nameScore > bestName) bestName = hit.nameScore
+        hit.candidates.forEach((url, index) => {
+          // Prefer the larger size first when two URLs belong to the same hit.
+          const hitScore = hit.score - index * 0.003
+          const existing = byUrl.get(url)
+          if (!existing || hitScore > existing.hitScore) byUrl.set(url, { url, hitScore })
+        })
+      }
       // Exact or clear primary-artist match found: no need to try more query variants.
-      if (best && best.nameScore >= STRONG_MATCH) break
+      if (bestName >= STRONG_MATCH) break
     }
-    return best ? best.candidates : []
+    if (byUrl.size === 0) return []
+
+    const initial = [...byUrl.values()].sort((a, b) => b.hitScore - a.hitScore)
+    // Analyse a small set of the best candidates: cheap on phones, enough to skip a crowd shot.
+    const mobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+    const probeLimit = mobile ? 3 : 5
+    const shortlist = initial.slice(0, probeLimit)
+    const analyzed = await Promise.all(
+      shortlist.map(async (entry) => {
+        const quality = await scorePortraitImage(entry.url).catch(() => ({
+          score: 0.4,
+          reject: false,
+          readable: false,
+        }))
+        return { ...entry, quality }
+      }),
+    )
+    return analyzed
+      .filter((entry) => !entry.quality.reject)
+      .map((entry) => ({
+        url: entry.url,
+        score: Math.min(1, entry.hitScore) * 0.55 + entry.quality.score * 0.45,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.url)
   } finally {
     window.clearTimeout(timer)
   }
@@ -352,6 +468,7 @@ export const useArtistImages = create<ArtistImagesState>((set, get) => ({
 
     // Drop any pre-version entry so an old empty / failed miss cannot linger in this tab.
     forget(legacyCacheKey(key))
+    for (const old of OLD_CACHE_VERSIONS) forget(`artist-image:${old}:${key}`)
 
     const rejected = new Set(get().rejected[key] ?? [])
     const cached = peek<unknown>(cacheKey(key), IMAGE_CACHE_TTL_MS)
@@ -374,7 +491,7 @@ export const useArtistImages = create<ArtistImagesState>((set, get) => ({
         // Never persist a miss or failure: a later visit may succeed.
         if (usable.length === 0) {
           if (import.meta.env.DEV) {
-            console.debug(`[artistImages] no Deezer portrait for "${name}" (key: ${key}); using track artwork / icon fallback`)
+            console.debug(`[artistImages] no suitable portrait for "${name}" (key: ${key}); using monogram fallback`)
           }
           return
         }
@@ -398,13 +515,14 @@ export const useArtistImages = create<ArtistImagesState>((set, get) => ({
     const known = get().candidates[key] ?? []
     if (current !== url && !known.includes(url)) return
 
-    // Forget the persisted positive entry, so a broken URL is not loaded again across sessions.
-    forget(cacheKey(key))
+    const rejected = [...new Set([...(get().rejected[key] ?? []), url])]
+    const list = known.length > 0 ? known : current ? [current] : []
+    const remaining = list.filter((candidate) => !rejected.includes(candidate))
+    // Persist only the still-usable candidates; never keep the broken URL as a hit.
+    if (remaining.length > 0) put(cacheKey(key), { candidates: remaining })
+    else forget(cacheKey(key))
 
     set((s) => {
-      const rejected = [...new Set([...(s.rejected[key] ?? []), url])]
-      const list = s.candidates[key] ?? (s.images[key] ? [s.images[key]] : [])
-      const remaining = list.filter((candidate) => !rejected.includes(candidate))
       const images = { ...s.images }
       if (remaining.length > 0) images[key] = remaining[0]
       else delete images[key]

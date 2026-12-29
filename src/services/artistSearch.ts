@@ -27,13 +27,16 @@ const DEEZER_API = 'https://api.deezer.com'
 const ITUNES_API = 'https://itunes.apple.com'
 const TIMEOUT_MS = 5000
 const CACHE_TTL_MS = 5 * 60 * 1000
-const CACHE_PREFIX = 'artist-search:v1:'
+const CACHE_PREFIX = 'artist-search:v3:'
 
 interface DeezerArtistHit {
+  id?: number
   name?: string
   picture_medium?: string
   picture_big?: string
   picture_xl?: string
+  nb_fan?: number
+  nb_album?: number
 }
 
 interface DeezerArtistResponse {
@@ -54,6 +57,66 @@ function isHttpUrl(value: unknown): value is string {
 
 function isOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+/** Punctuation-free compact key used for fuzzy artist-name comparison. */
+function compactName(value: string): string {
+  return artistKey(value).replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function bigramCounts(value: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (let i = 0; i < value.length - 1; i++) {
+    const gram = value.slice(i, i + 2)
+    counts.set(gram, (counts.get(gram) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** Sørensen-Dice similarity of two compact names. */
+function diceScore(a: string, b: string): number {
+  if (!a || !b) return 0
+  if (a === b) return 1
+  if (a.length < 2 || b.length < 2) return 0
+  const left = bigramCounts(a)
+  const right = bigramCounts(b)
+  let overlap = 0
+  for (const [gram, count] of left) overlap += Math.min(count, right.get(gram) ?? 0)
+  return (2 * overlap) / (a.length - 1 + (b.length - 1))
+}
+
+/**
+ * Relevance of one provider hit to the typed query. Exact, normalized, prefix and token matches
+ * score highest; fuzzy matches only pass when they are close. Short queries (up to 4 letters)
+ * require an exact/prefix match, so unrelated names with a similar shape are never offered.
+ * Returns 0 for an unrelated hit.
+ */
+function artistHitScore(name: string, query: string): number {
+  const queryKey = artistKey(query)
+  const nameKey = artistKey(name)
+  if (!queryKey || !nameKey) return 0
+  if (queryKey === nameKey) return 1
+  const queryCompact = compactName(query)
+  const nameCompact = compactName(name)
+  if (!queryCompact || !nameCompact) return 0
+  if (nameCompact.startsWith(queryCompact)) return 0.94
+  if (nameKey.startsWith(queryKey)) return 0.92
+  const queryTokens = queryKey.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  const nameTokens = nameKey.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (
+    queryTokens.length > 0 &&
+    queryTokens.every((token) =>
+      nameTokens.some((word) =>
+        // Very short queries must match a whole word; longer ones may be a word prefix.
+        word === token || (token.length >= 4 && word.startsWith(token)),
+      ),
+    )
+  ) {
+    return 0.88
+  }
+  const dice = diceScore(queryCompact, nameCompact)
+  if (queryCompact.length <= 4) return dice >= 0.95 ? dice : 0
+  return dice >= 0.8 ? dice : 0
 }
 
 /** Curated starter picks plus every distinct artist found in the user's own saved tracks. */
@@ -77,13 +140,24 @@ export function buildKnownArtists(localNames: readonly string[]): ArtistOption[]
   return out
 }
 
-/** True when an artist name matches a typed query, ignoring case, spacing and punctuation. */
+/**
+ * True when an artist name matches a typed query by whole words (or word prefixes for longer
+ * words), ignoring case, spacing and punctuation. A short query like "aga" never matches
+ * "Magazine" or "BAGA".
+ */
 export function artistMatchesQuery(name: string, query: string): boolean {
-  const raw = query.trim().toLocaleLowerCase()
+  const raw = query.trim()
   if (!raw) return true
-  if (name.toLocaleLowerCase().includes(raw)) return true
-  const key = artistKey(query)
-  return Boolean(key) && artistKey(name).includes(key)
+  const queryKey = artistKey(raw)
+  const nameKey = artistKey(name)
+  if (!queryKey || !nameKey) return false
+  if (queryKey === nameKey) return true
+  const queryTokens = queryKey.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  const nameTokens = nameKey.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (queryTokens.length === 0) return false
+  return queryTokens.every((token) =>
+    nameTokens.some((word) => word === token || (token.length >= 4 && word.startsWith(token))),
+  )
 }
 
 async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown | null> {
@@ -146,16 +220,88 @@ function fetchJsonp(buildUrl: (callback: string) => string, signal?: AbortSignal
   })
 }
 
+function imageSizeBonus(url: string): number {
+  const parsed = new URL(url)
+  const match = /\/(\d{2,4})x(\d{2,4})[-/]/i.exec(parsed.pathname)
+  // Only xl/big fields reach here; an unrecognised URL shape is accepted as a neutral candidate.
+  if (!match) return 1
+  const size = Math.min(Number(match[1]), Number(match[2]))
+  if (!Number.isFinite(size)) return 1
+  if (size >= 900) return 3
+  if (size >= 600) return 2
+  if (size >= 400) return 1
+  return 0
+}
+
 function pickDeezerImage(hit: DeezerArtistHit): string | undefined {
-  for (const candidate of [hit.picture_xl, hit.picture_big, hit.picture_medium]) {
-    if (isHttpUrl(candidate)) return candidate.trim()
+  // High-resolution square artist portraits only (xl, then big); never a small cover or poster.
+  let best: string | undefined
+  let bestScore = -1
+  for (const candidate of [hit.picture_xl, hit.picture_big]) {
+    if (!isHttpUrl(candidate)) continue
+    const url = candidate.trim()
+    try {
+      const parsed = new URL(url)
+      if (/\/(?:cover|album|single|playlist|mix)\//i.test(parsed.pathname)) continue
+      const score = imageSizeBonus(url)
+      if (score < 1) continue
+      if (score > bestScore) {
+        best = url
+        bestScore = score
+      }
+    } catch {
+      continue
+    }
   }
-  return undefined
+  return best
+}
+
+function mapDeezerHits(hits: DeezerArtistHit[]): ArtistOption[] {
+  const out: ArtistOption[] = []
+  for (const hit of hits) {
+    const name = typeof hit.name === 'string' ? hit.name.trim() : ''
+    if (!name) continue
+    out.push({ name, image: pickDeezerImage(hit), source: 'online' })
+  }
+  return out
+}
+
+function mapItunesHits(hits: ItunesArtistHit[]): ArtistOption[] {
+  const out: ArtistOption[] = []
+  for (const hit of hits) {
+    const name = typeof hit.artistName === 'string' ? hit.artistName.trim() : ''
+    if (!name) continue
+    out.push({ name, source: 'online' })
+  }
+  return out
+}
+
+/**
+ * Same-origin lookup through `/api/artist-image`-style server endpoint (`/api/artist-search`). It
+ * removes the browser CORS / CSP problem in production; `null` means the endpoint is absent or
+ * failed, so the caller can still try the direct providers.
+ */
+async function serverArtists(
+  query: string,
+  signal?: AbortSignal,
+): Promise<{ deezer: ArtistOption[]; itunes: ArtistOption[] } | null> {
+  const data = (await fetchJson(
+    `/api/artist-search?q=${encodeURIComponent(query)}`,
+    signal,
+  )) as { deezer?: DeezerArtistHit[]; itunes?: ItunesArtistHit[] } | null
+  if (!data || typeof data !== 'object') return null
+  const hasDeezer = Array.isArray(data.deezer)
+  const hasItunes = Array.isArray(data.itunes)
+  if (!hasDeezer && !hasItunes) return null
+  return {
+    deezer: hasDeezer ? mapDeezerHits(data.deezer ?? []) : [],
+    itunes: hasItunes ? mapItunesHits(data.itunes ?? []) : [],
+  }
 }
 
 /** Free artist name lookup from Deezer. `null` means the provider failed or was unreachable. */
 async function deezerArtists(query: string, signal?: AbortSignal): Promise<ArtistOption[] | null> {
-  const base = `${DEEZER_API}/search/artist?q=${encodeURIComponent(query)}&limit=10`
+  const base = `${DEEZER_API}/search/artist?q=${encodeURIComponent(query)}&limit=15`
   let data = (await fetchJson(base, signal)) as DeezerArtistResponse | null
   if (!data && !signal?.aborted) {
     data = (await fetchJsonp(
@@ -164,30 +310,18 @@ async function deezerArtists(query: string, signal?: AbortSignal): Promise<Artis
     )) as DeezerArtistResponse | null
   }
   if (!data || !Array.isArray(data.data)) return null
-  const out: ArtistOption[] = []
-  for (const hit of data.data) {
-    const name = typeof hit.name === 'string' ? hit.name.trim() : ''
-    if (!name) continue
-    out.push({ name, image: pickDeezerImage(hit), source: 'online' })
-  }
-  return out
+  return mapDeezerHits(data.data)
 }
 
 /** Free artist name lookup from iTunes (strong for regional catalogues). `null` on failure. */
 async function itunesArtists(query: string, signal?: AbortSignal): Promise<ArtistOption[] | null> {
-  const base = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=musicArtist&limit=10`
+  const base = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=musicArtist&limit=15`
   let data = (await fetchJson(base, signal)) as ItunesArtistResponse | null
   if (!data && !signal?.aborted) {
     data = (await fetchJsonp((callback) => `${base}&callback=${callback}`, signal)) as ItunesArtistResponse | null
   }
   if (!data || !Array.isArray(data.results)) return null
-  const out: ArtistOption[] = []
-  for (const hit of data.results) {
-    const name = typeof hit.artistName === 'string' ? hit.artistName.trim() : ''
-    if (!name) continue
-    out.push({ name, source: 'online' })
-  }
-  return out
+  return mapItunesHits(data.results)
 }
 
 /**
@@ -206,7 +340,22 @@ export async function searchArtistsOnline(query: string, signal?: AbortSignal): 
   if (cached && !cached.stale) return { artists: cached.value, failed: false, offline: false }
   if (signal?.aborted) return { artists: [], failed: false, offline: false }
 
-  const [deezer, itunes] = await Promise.all([deezerArtists(q, signal), itunesArtists(q, signal)])
+  // Prefer the same-origin server endpoint (works on Vercel without CORS / CSP issues); fall back
+  // to the direct provider calls only when that endpoint is not available.
+  let deezer: ArtistOption[] | null = null
+  let itunes: ArtistOption[] | null = null
+  const fromServer = await serverArtists(q, signal)
+  if (fromServer) {
+    deezer = fromServer.deezer
+    itunes = fromServer.itunes
+  } else {
+    const [directDeezer, directItunes] = await Promise.all([
+      deezerArtists(q, signal),
+      itunesArtists(q, signal),
+    ])
+    deezer = directDeezer
+    itunes = directItunes
+  }
   if (signal?.aborted) return { artists: [], failed: false, offline: false }
 
   const failed = deezer === null && itunes === null
@@ -215,16 +364,32 @@ export async function searchArtistsOnline(query: string, signal?: AbortSignal): 
     return { artists: [], failed: true, offline: false }
   }
 
-  const seen = new Set<string>()
-  const artists: ArtistOption[] = []
+  // Merge both providers, drop unrelated rows, prefer a hit that carries its own portrait, and
+  // sort by relevance so the closest artist match always comes first.
+  const seen = new Map<string, { option: ArtistOption; score: number }>()
   for (const list of [deezer ?? [], itunes ?? []]) {
     for (const item of list) {
       const itemKey = artistKey(item.name)
-      if (!itemKey || seen.has(itemKey)) continue
-      seen.add(itemKey)
-      artists.push(item)
+      if (!itemKey) continue
+      const score = artistHitScore(item.name, q)
+      if (score <= 0) continue
+      const existing = seen.get(itemKey)
+      if (!existing) {
+        seen.set(itemKey, { option: item, score })
+      } else if (!existing.option.image && item.image) {
+        existing.option = { ...existing.option, image: item.image }
+      }
     }
   }
+  const artists = [...seen.values()]
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.option.image ? 1 : 0) - (a.option.image ? 1 : 0) ||
+        a.option.name.localeCompare(b.option.name),
+    )
+    .map((entry) => entry.option)
+    .slice(0, 18)
   if (artists.length > 0) put(key, artists)
   return { artists, failed: false, offline: false }
 }

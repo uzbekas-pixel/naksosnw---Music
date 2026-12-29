@@ -20,6 +20,14 @@ let fadeGain: GainNode | null = null
 let analyser: AnalyserNode | null = null
 let reverbDry: GainNode | null = null
 let reverbWet: GainNode | null = null
+// Canonical post-EQ chain: Soft Mono Downmix -> Stereo Balance -> Trim/Outro Fade Gain.
+let monoSum: GainNode | null = null
+let monoBypass: GainNode | null = null
+let balanceNode: StereoPannerNode | null = null
+let trimGain: GainNode | null = null
+let pendingMono = false
+let pendingBalance = 0
+let pendingTrim = 1
 let setup: Promise<boolean> | null = null
 /**
  * True once `createMediaElementSource` has taken ownership of the element. That call may only ever
@@ -32,6 +40,8 @@ let pendingReverb = 0
 
 /** Reused FFT scratch buffer; sized to the analyser's bin count the moment it is attached. */
 let spectrum = new Uint8Array(0)
+/** Scratch buffer for the optional silence detector (RMS energy). */
+let timeDomain = new Float32Array(0)
 let fadePrevVolume: number | null = null
 
 /**
@@ -146,6 +156,19 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       const gain = context.createGain()
       gain.gain.value = 1
 
+      // Soft mono downmix: split L/R, sum through a 0.5 gain so single-earbud listening keeps
+      // both sides without clipping. A parallel bypass gain keeps true stereo when mono is off.
+      const splitter = context.createChannelSplitter(2)
+      const monoSumNode = context.createGain()
+      monoSumNode.gain.value = pendingMono ? 0.5 : 0
+      const monoBypassNode = context.createGain()
+      monoBypassNode.gain.value = pendingMono ? 0 : 1
+      const pannerNode = typeof context.createStereoPanner === 'function' ? context.createStereoPanner() : null
+      if (pannerNode) pannerNode.pan.value = pendingBalance
+      // Trim / outro fade gain sits right before the output.
+      const trimNode = context.createGain()
+      trimNode.gain.value = pendingTrim
+
       // Reverb: split the EQ output into a dry path and a convolver-driven wet path that recombine
       // at the fade gain, so the visualizer and sleep-timer fade keep seeing one summed signal.
       const dry = context.createGain()
@@ -172,15 +195,26 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
         node.connect(band)
         node = band
       }
-      node.connect(dry)
+      // Canonical order: EQ bands -> Soft Mono Downmix -> Stereo Balance -> Reverb/fade -> trim.
+      const balanceOut: AudioNode = pannerNode ?? monoBypassNode
+      if (pannerNode) {
+        node.connect(splitter)
+        splitter.connect(monoSumNode, 0)
+        splitter.connect(monoSumNode, 1)
+        monoSumNode.connect(pannerNode)
+        node.connect(monoBypassNode)
+        monoBypassNode.connect(pannerNode)
+      }
+      balanceOut.connect(dry)
       dry.connect(gain)
-      node.connect(convolver)
+      balanceOut.connect(convolver)
       convolver.connect(wet)
       wet.connect(gain)
 
-      let tail: AudioNode = gain
+      gain.connect(trimNode)
+      let tail: AudioNode = trimNode
       if (analyserNode) {
-        gain.connect(analyserNode)
+        trimNode.connect(analyserNode)
         tail = analyserNode
       }
       tail.connect(context.destination)
@@ -191,10 +225,15 @@ export function ensureGraph(allowed: boolean): Promise<boolean> {
       fadeGain = gain
       reverbDry = dry
       reverbWet = wet
+      monoSum = monoSumNode
+      monoBypass = monoBypassNode
+      balanceNode = pannerNode
+      trimGain = trimNode
       analyser = analyserNode
       // Allocate once, to the exact bin count, so the visualizer loop never reallocates or reads
       // past the end of its scratch buffer.
       spectrum = new Uint8Array(analyserNode ? analyserNode.frequencyBinCount : 0)
+      timeDomain = new Float32Array(analyserNode ? analyserNode.fftSize : 0)
 
       context.onstatechange = () => {
         for (const listener of stateListeners) listener(context.state)
@@ -262,11 +301,70 @@ export function setEqGains(gains: number[]): void {
   bands.forEach((band, i) => {
     try {
       band.gain.cancelScheduledValues(now)
-      band.gain.setTargetAtTime(pendingGains[i], now, 0.02)
+      // Smooth ~300 ms ramp: reaches the target gently with no clicks or pops.
+      band.gain.setTargetAtTime(pendingGains[i], now, 0.1)
     } catch {
       band.gain.value = pendingGains[i]
     }
   })
+}
+
+/** Soft mono downmix toggle. Safe before the graph exists: remembered and applied on attach. */
+export function setMonoNode(enabled: boolean): void {
+  pendingMono = enabled
+  if (!ctx || !monoSum || !monoBypass) return
+  const now = ctx.currentTime
+  try {
+    monoSum.gain.cancelScheduledValues(now)
+    monoBypass.gain.cancelScheduledValues(now)
+    monoSum.gain.setTargetAtTime(enabled ? 0.5 : 0, now, 0.04)
+    monoBypass.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.04)
+  } catch {
+    monoSum.gain.value = enabled ? 0.5 : 0
+    monoBypass.gain.value = enabled ? 0 : 1
+  }
+}
+
+/** Stereo balance -1..+1 through a StereoPannerNode. Bypassed when Web Audio is unavailable. */
+export function setBalanceNode(balance: number): void {
+  pendingBalance = Math.min(1, Math.max(-1, Number.isFinite(balance) ? balance : 0))
+  if (!ctx || !balanceNode) return
+  const now = ctx.currentTime
+  try {
+    balanceNode.pan.cancelScheduledValues(now)
+    balanceNode.pan.setTargetAtTime(pendingBalance, now, 0.05)
+  } catch {
+    balanceNode.pan.value = pendingBalance
+  }
+}
+
+/** Outro/trim gain (1 = normal, 0 = silent). Falls back to element volume when no graph exists. */
+export function setTrimGain(value: number, seconds = 0.08): void {
+  pendingTrim = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1))
+  if (!ctx || !trimGain) return
+  const now = ctx.currentTime
+  try {
+    trimGain.gain.cancelScheduledValues(now)
+    trimGain.gain.setTargetAtTime(pendingTrim, now, Math.max(0.01, seconds / 3))
+  } catch {
+    trimGain.gain.value = pendingTrim
+  }
+}
+
+export function hasTrimGraph(): boolean {
+  return trimGain !== null && ctx !== null
+}
+
+export function resetTrimGain(): void {
+  pendingTrim = 1
+  if (!ctx || !trimGain) return
+  const now = ctx.currentTime
+  try {
+    trimGain.gain.cancelScheduledValues(now)
+    trimGain.gain.setValueAtTime(1, now)
+  } catch {
+    trimGain.gain.value = 1
+  }
 }
 
 /** Apply the reverb wet amount (0 = dry, 1 = fully wet). Safe before the graph exists: remembered for attach. */
@@ -282,6 +380,19 @@ export function setReverbMix(amount: number): void {
   } catch {
     reverbDry.gain.value = 1 - pendingReverb
     reverbWet.gain.value = pendingReverb
+  }
+}
+
+/** RMS energy of the current output (0..1), or null when no analyser is available. */
+export function readEnergy(): number | null {
+  if (!analyser || timeDomain.length === 0) return null
+  try {
+    analyser.getFloatTimeDomainData(timeDomain)
+    let sum = 0
+    for (let i = 0; i < timeDomain.length; i++) sum += timeDomain[i] * timeDomain[i]
+    return Math.sqrt(sum / timeDomain.length)
+  } catch {
+    return null
   }
 }
 
@@ -352,6 +463,7 @@ export function resetAudioGain(): void {
     fadePrevVolume = null
   }
 }
+
 
 /**
  * Route a second audio element into the shared graph through its own gain node, so a crossfade

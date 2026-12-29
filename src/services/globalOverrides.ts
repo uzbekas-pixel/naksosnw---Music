@@ -15,6 +15,10 @@ const IMAGE_BUCKET = 'catalog-images'
 const OVERRIDES_BROADCAST_EVENT = 'overrides-changed'
 
 let syncChannel: RealtimeChannel | null = null
+/** Bumped after every successful shared track write, so an older in-flight pull cannot undo it. */
+let trackWriteSeq = 0
+/** Bumped on every refresh, so only the newest pull result is applied. */
+let refreshSeq = 0
 
 interface ArtistRow {
   artist_key: string
@@ -150,6 +154,7 @@ export async function publishTrackOverride(id: string, override: TrackOverride |
       useOverrideStatus.getState().setError(`Track override delete failed: ${formatOverrideError(error)}`)
       throw error
     }
+    trackWriteSeq++
     notifyGlobalOverridesChanged()
     return
   }
@@ -167,6 +172,7 @@ export async function publishTrackOverride(id: string, override: TrackOverride |
     useOverrideStatus.getState().setError(`Track override save failed: ${formatOverrideError(error)}`)
     throw error
   }
+  trackWriteSeq++
   notifyGlobalOverridesChanged()
 }
 
@@ -203,9 +209,14 @@ let started = false
  */
 export async function refreshGlobalOverrides(): Promise<void> {
   if (!supabase) return
+  const request = ++refreshSeq
+  const writesAtStart = trackWriteSeq
   useOverrideStatus.getState().setLoading(true)
   const [artists, tracks] = await Promise.allSettled([fetchArtistOverrides(), fetchTrackOverrides()])
   const errors: string[] = []
+
+  // A newer refresh started meanwhile: let that one publish its result and its loading/error state.
+  if (request !== refreshSeq) return
 
   if (artists.status === 'fulfilled') {
     useArtistOverrides.getState().setCloud(artists.value)
@@ -215,7 +226,9 @@ export async function refreshGlobalOverrides(): Promise<void> {
   }
 
   if (tracks.status === 'fulfilled') {
-    setGlobalTrackOverrides(tracks.value)
+    // The admin saved a track edit while this pull was in flight: the fetched rows are older than
+    // that save, so ignore them instead of reverting the edit everywhere.
+    if (writesAtStart === trackWriteSeq) setGlobalTrackOverrides(tracks.value)
   } else {
     console.warn('[overrides] could not load track overrides', tracks.reason)
     errors.push(`Track overrides: ${formatOverrideError(tracks.reason)}`)

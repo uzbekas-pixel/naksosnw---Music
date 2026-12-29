@@ -1,6 +1,12 @@
 import { audioGraphAllowed, EQ_FREQUENCIES, EQ_MAX_DB, EQ_MIN_DB } from '@/audio/graph'
 import { useT, type TKey } from '@/lib/i18n'
 import { useSettings, type EqPreset } from '@/store/settings'
+import {
+  AcousticProfileControls,
+  AmbientMixerControls,
+  AudioBalanceControls,
+  TrimSilenceToggle,
+} from '@/components/settings/SoundExtras'
 
 const BAND_LABELS: readonly TKey[] = [
   'eq.band60',
@@ -86,6 +92,23 @@ export function EqualizerPanel() {
             </div>
           )
         })}
+      </div>
+
+      <div className="space-y-1 border-t border-line pt-3">
+        <AcousticProfileControls />
+      </div>
+
+      <div className="space-y-1 border-t border-line pt-3">
+        <div className="px-4 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{t('balance.title')}</div>
+        <AudioBalanceControls />
+      </div>
+
+      <div className="border-t border-line pt-3">
+        <TrimSilenceToggle />
+      </div>
+
+      <div className="space-y-1 border-t border-line pt-3">
+        <AmbientMixerControls />
       </div>
     </div>
   )

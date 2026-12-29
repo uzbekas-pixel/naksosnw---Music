@@ -46,6 +46,7 @@ export function TopArtistCard({
               draggable={false}
               loading="lazy"
               decoding="async"
+              referrerPolicy="no-referrer"
               onError={() => {
                 setFailedSrc(src)
                 onError()

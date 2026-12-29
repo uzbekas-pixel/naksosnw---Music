@@ -19,6 +19,7 @@ document.body.appendChild(tail)
 
 let active = false      // a fade is currently running
 let running = false     // guard against overlapping async setups
+let advancing = false   // true only for the fade's own next() call
 let cooldownUntil = 0
 let endTimer = 0
 
@@ -72,11 +73,21 @@ async function runCrossfade(): Promise<void> {
   } catch {
     return
   }
+  // The listener moved on while the tail was starting: drop it instead of blending a stale track.
+  if (usePlayer.getState().current !== outgoing) {
+    finish()
+    return
+  }
 
   active = true
   // Primary goes silent and switches to the next track, then the two ramps cross over.
   beginCrossfade(seconds)
-  usePlayer.getState().next()
+  advancing = true
+  try {
+    usePlayer.getState().next()
+  } finally {
+    advancing = false
+  }
 
   if (endTimer) window.clearTimeout(endTimer)
   endTimer = window.setTimeout(finish, seconds * 1000 + 250)
@@ -94,5 +105,13 @@ export function initCrossfade() {
     if (!active || engine.isSwitching) return
     if (endTimer) window.clearTimeout(endTimer)
     finish()
+  })
+  // Any user track change, pause or stop ends a running fade, so its tail never overlaps the new source.
+  usePlayer.subscribe((state, prev) => {
+    if (!active || advancing) return
+    if (state.current !== prev.current || (state.status === 'paused' && prev.status !== 'paused')) {
+      if (endTimer) window.clearTimeout(endTimer)
+      finish()
+    }
   })
 }

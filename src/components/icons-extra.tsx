@@ -23,6 +23,35 @@ function Svg({ size = 20, children, ...rest }: IconProps & { children: ReactNode
   )
 }
 
+/** Chat: speech bubble for the Premium chat destination. */
+export const ChatIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 9 9 0 0 1-3.2-.6L4 21l1.8-4.6A8.1 8.1 0 0 1 4 11.5 8.4 8.4 0 0 1 12.5 3.2 8.4 8.4 0 0 1 21 11.5Z" />
+  </Svg>
+)
+/** Sparkle: Premium entry and status. */
+export const SparkleIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3.5 13.9 9l5.6 2-5.6 2L12 18.5 10.1 13 4.5 11l5.6-2z" />
+    <path d="M18.5 4v3" /><path d="M17 5.5h3" />
+  </Svg>
+)
+/** Send: paper plane for the chat composer. */
+/** Emoji: smiling face for the chat composer emoji picker. */
+export const EmojiIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M8.5 14.5a4.5 4.5 0 0 0 7 0" />
+    <path d="M9 9.5h.01" />
+    <path d="M15 9.5h.01" />
+  </Svg>
+)
+export const SendIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21.5 3.5 10.5 14.5" />
+    <path d="M21.5 3.5 15 21l-4.5-6.5L4 10z" />
+  </Svg>
+)
 /** Home: primary navigation destination. */
 export const HomeIcon = (p: IconProps) => (
   <Svg {...p}>

@@ -1,7 +1,10 @@
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useHistory } from '@/store/history'
+import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
+import { chainFrom, subscribeTrackChains } from '@/services/trackChains'
+import { tuneUpcomingQueue } from '@/services/queueTuner'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, PauseIcon, PlayIcon, RadioIcon } from '@/components/icons'
@@ -29,6 +32,10 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
   const toggleSmartAutoplay = usePlayer((s) => s.toggleSmartAutoplay)
   const entries = useHistory((s) => s.entries)
   const clearHistory = useHistory((s) => s.clear)
+  const libraryById = useLibrary((s) => s.tracksById)
+  const [vibe, setVibe] = useState(0)
+  const [, setTick] = useState(0)
+  useEffect(() => subscribeTrackChains(() => setTick((value) => value + 1)), [])
 
   const playTrack = useCallback((track: Track) => {
     usePlayer.getState().playQueue([track], 0, { type: 'library' })
@@ -131,21 +138,60 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
                   <div className="px-4 py-2 text-xs font-medium uppercase tracking-wider text-dim">
                     {t('queue.upNext', { n: upcoming.length })}
                   </div>
+                  {upcoming.length > 1 && (
+                    <div className="px-4 pb-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-dim">
+                        <span className="truncate">{t('queue.calmer')}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVibe(0)
+                            tuneUpcomingQueue(0)
+                          }}
+                          className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] text-dim transition-colors hover:border-accent/50 hover:text-fg"
+                        >
+                          {t('queue.asIs')}
+                        </button>
+                        <span className="truncate text-right">{t('queue.livelier')}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        step={5}
+                        value={Math.round(vibe * 100)}
+                        aria-label={t('queue.balance')}
+                        onChange={(event) => {
+                          const next = Number(event.target.value) / 100
+                          setVibe(next)
+                          tuneUpcomingQueue(next)
+                        }}
+                        className="mt-1.5 w-full accent-[var(--color-accent)]"
+                      />
+                    </div>
+                  )}
                   {upcoming.length === 0 ? (
                     <p className="px-4 pb-3 text-xs text-dim">{t('queue.upNextEmpty')}</p>
                   ) : (
-                    upcoming.map(({ track, orderPos }, i) => (
-                      <UpcomingTrackItem
-                        key={`${track.id}-${orderPos}`}
-                        track={track}
-                        canMoveUp={i > 0}
-                        canMoveDown={i < upcoming.length - 1}
-                        onPlay={() => usePlayer.getState().jumpToQueue(orderPos)}
-                        onMoveUp={() => usePlayer.getState().moveInQueue(orderPos, -1)}
-                        onMoveDown={() => usePlayer.getState().moveInQueue(orderPos, 1)}
-                        onRemove={() => usePlayer.getState().removeFromQueue(orderPos)}
-                      />
-                    ))
+                    upcoming.map(({ track, orderPos }, i) => {
+                      const link = chainFrom(track)
+                      const chainTarget = link
+                        ? queue.find((item) => item.id === link.toTrackId) ?? libraryById[link.toTrackId]
+                        : undefined
+                      return (
+                        <UpcomingTrackItem
+                          key={`${track.id}-${orderPos}`}
+                          track={track}
+                          chainLabel={link ? chainTarget?.title ?? link.toTrackId : undefined}
+                          canMoveUp={i > 0}
+                          canMoveDown={i < upcoming.length - 1}
+                          onPlay={() => usePlayer.getState().jumpToQueue(orderPos)}
+                          onMoveUp={() => usePlayer.getState().moveInQueue(orderPos, -1)}
+                          onMoveDown={() => usePlayer.getState().moveInQueue(orderPos, 1)}
+                          onRemove={() => usePlayer.getState().removeFromQueue(orderPos)}
+                        />
+                      )
+                    })
                   )}
                 </div>
               )}
@@ -184,6 +230,7 @@ export function QueueSheet({ open, onClose }: QueueSheetProps) {
 
 interface UpcomingTrackItemProps {
   track: Track
+  chainLabel?: string
   canMoveUp: boolean
   canMoveDown: boolean
   onPlay: () => void
@@ -193,7 +240,7 @@ interface UpcomingTrackItemProps {
 }
 
 /** One upcoming queue row: tap to play now, plus move / remove controls. */
-function UpcomingTrackItem({ track, canMoveUp, canMoveDown, onPlay, onMoveUp, onMoveDown, onRemove }: UpcomingTrackItemProps) {
+function UpcomingTrackItem({ track, chainLabel, canMoveUp, canMoveDown, onPlay, onMoveUp, onMoveDown, onRemove }: UpcomingTrackItemProps) {
   const t = useT()
   const action =
     'grid h-8 w-7 shrink-0 place-items-center rounded-sm text-dim transition-colors hover:text-fg disabled:opacity-25 disabled:hover:text-dim'
@@ -214,6 +261,11 @@ function UpcomingTrackItem({ track, canMoveUp, canMoveDown, onPlay, onMoveUp, on
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm text-fg">{track.title}</span>
           <span className="block truncate text-xs text-dim">{track.artist}</span>
+          {chainLabel && (
+            <span className="block truncate text-[11px] text-accent/85">
+              {t('queue.chainNext', { title: chainLabel })}
+            </span>
+          )}
         </span>
         {track.duration ? <span className="tnum shrink-0 text-xs text-dim">{formatTime(track.duration)}</span> : null}
       </button>

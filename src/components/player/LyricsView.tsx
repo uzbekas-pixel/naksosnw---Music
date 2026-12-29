@@ -1,11 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
-import { TrashIcon } from '@/components/icons'
 import { useT } from '@/lib/i18n'
 import {
   buildWordSweepWindows,
-  deleteCachedLyrics,
-  deleteSubmittedLyrics,
   estimateLineVocalDuration,
   fetchLyrics,
   normalizeLyricsTiming,
@@ -20,8 +17,6 @@ import {
 import { useLyricsOffset } from '@/store/lyricsOffset'
 import type { LyricLine, LyricWord, Lyrics, WordSweepWindow } from '@/services/lyrics'
 import { scanEnergy } from '@/audio/scan'
-import { useIsAdmin } from '@/hooks/useIsAdmin'
-import { useLocalTracks } from '@/store/localTracks'
 import {
   isYouTubeFallbackActive,
   livePlaybackPaused,
@@ -481,10 +476,6 @@ export function LyricsView({
   const [draft, setDraft] = useState<Lyrics | null>(null)
   const [draftText, setDraftText] = useState('')
 
-  // Admin moderation: only where the Admin Panel itself is reachable, plus a two-tap confirmation.
-  const isAdmin = useIsAdmin()
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
-
   // The panel is meant to be remounted per track (see `key={current.id}` in NowPlayingModal), which
   // resets everything for free. This keeps it correct even if one instance is ever reused across
   // tracks: the instant the active track changes we drop the previous song's lyrics, highlight and
@@ -668,23 +659,6 @@ export function LyricsView({
     writeCachedLyrics(track.id, draft)
     setState({ lyrics: draft, status: 'ready' })
     setPhase('thanks')
-  }
-
-  /**
-   * Admin moderation: forget every stored lyric artifact for this track — the submission under its
-   * normalised key and the cached copy — then drop the panel back to its clean "not found" state,
-   * with a brief confirmation toast. Gated by admin access plus a two-tap confirmation so an
-   * accidental tap can never wipe lyrics.
-   */
-  const deleteLyrics = () => {
-    deleteSubmittedLyrics(track.title, track.artist)
-    deleteCachedLyrics(track.id)
-    setState({ lyrics: null, status: 'empty' })
-    setDraft(null)
-    setDraftText('')
-    setPhase('idle')
-    setConfirmingDelete(false)
-    useLocalTracks.getState().notify('ok', t('lyrics.deleted'))
   }
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -927,44 +901,6 @@ export function LyricsView({
   return (
     <div className="relative h-full w-full">
       <div className="relative z-10 h-full w-full">{body}</div>
-
-      {/* Top-right actions: only the admin-only moderation pill with its two-tap confirmation. */}
-      <div className="absolute right-2 top-2 z-20 flex flex-col items-end gap-2">
-        {isAdmin && phase === 'idle' && lyrics && (
-          <div>
-            {confirmingDelete ? (
-              <div className="animate-fade flex items-center gap-2 rounded-full border border-white/10 bg-black/40 py-1 pl-3 pr-1 backdrop-blur-md">
-                <span className="text-xs text-fg">{t('lyrics.deleteConfirm')}</span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmingDelete(false)}
-                  className="rounded-full border border-line px-2.5 py-1 text-xs text-fg transition-colors hover:bg-raised"
-                >
-                  {t('action.cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={deleteLyrics}
-                  className="rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-on-accent"
-                >
-                  {t('lyrics.delete')}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmingDelete(true)}
-                aria-label={t('lyrics.delete')}
-                title={t('lyrics.delete')}
-                className="flex items-center gap-1.5 rounded-full border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-white/85 backdrop-blur-md transition-colors hover:text-accent"
-              >
-                <TrashIcon size={14} />
-                <span className="hidden md:inline">{t('lyrics.delete')}</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
 
       {/* Preview bar: the generated lyrics render live above and auto-calibrate in the background. */}
       {rows && phase === 'preview' && (

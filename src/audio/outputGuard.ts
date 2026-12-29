@@ -30,6 +30,8 @@ let armed = true
 function pauseForOutputLoss() {
   const player = usePlayer.getState()
   const playing = player.status === 'playing' || !engine.paused
+  // Pausing here is deliberate: `player.pause()` clears the play intent so the foreground
+  // reconcile in audio/init.ts never resumes audio into a disappeared output.
   if (!armed || !player.current || !playing) return
   armed = false
   player.pause()

@@ -9,9 +9,11 @@ import {
   EqualizerIcon,
   KeyboardIcon,
   PencilIcon,
+  SparkleIcon,
   StatsIcon,
   TelegramIcon,
 } from '@/components/icons-extra'
+import { ActiveBadgeMark } from '@/components/premium/PremiumBadge'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { FeedbackChat } from '@/components/settings/FeedbackChat'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
@@ -21,6 +23,7 @@ import { USERNAME_PATTERN } from '@/services/profiles'
 import { useAuth } from '@/store/auth'
 import { useSavedTracks } from '@/store/library'
 import { useLikes } from '@/store/likes'
+import { useActiveBadge } from '@/store/premium'
 import { useStats } from '@/store/stats'
 import { useUi } from '@/store/ui'
 import { useUserPlaylists } from '@/store/userPlaylists'
@@ -151,6 +154,7 @@ export function ProfileView() {
   const error = useAuth((s) => s.error)
 
   const savedTracks = useSavedTracks()
+  const activeBadge = useActiveBadge()
   const likedCount = useLikes((s) => Object.keys(s.likedAt).length)
   const playlistCount = useUserPlaylists((s) => s.playlists.length)
   // Kept subscribed so stat changes re-render, even though listening time lives in Settings → Stats.
@@ -272,9 +276,12 @@ export function ProfileView() {
               </div>
 
               <div className="mt-4 min-w-0 flex-1 sm:mt-0">
-                <p className="break-words text-2xl font-semibold tracking-tight text-fg">
-                  {displayName || (userId ? t('auth.account') : t('profile.guest'))}
-                </p>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1.5 sm:justify-start">
+                  <p className="min-w-0 max-w-full break-words text-2xl font-semibold tracking-tight text-fg">
+                    {displayName || (userId ? t('auth.account') : t('profile.guest'))}
+                  </p>
+                  {activeBadge && <ActiveBadgeMark badge={activeBadge} />}
+                </div>
                 {username && <p className="mt-1 truncate font-mono text-xs text-dim">@{username}</p>}
                 {bio && (
                   <p className="mx-auto mt-2 max-w-md break-words text-sm leading-relaxed text-dim sm:mx-0">
@@ -372,6 +379,12 @@ export function ProfileView() {
                 label={t('profile.feedback')}
                 hint={t('profile.feedbackHint')}
                 onClick={() => setView('feedback')}
+              />
+              <ActionRow
+                to="/premium"
+                icon={<SparkleIcon size={15} />}
+                label={t('premium.title')}
+                hint={t('premium.menuHint')}
               />
               {isRoleAdmin && (
                 <ActionRow

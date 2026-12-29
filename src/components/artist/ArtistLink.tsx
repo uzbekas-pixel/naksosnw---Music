@@ -22,6 +22,9 @@ function ArtistThumb({ name }: { name: string }) {
         src={photo}
         alt=""
         draggable={false}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
         onError={() => {
           setFailedSrc(photo)
           onError()

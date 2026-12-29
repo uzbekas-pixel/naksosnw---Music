@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { currentScope, isGuestScope, onScopeChange } from '@/lib/accountScope'
+import { canPublishGlobally } from '@/lib/adminAccess'
 import { blobToDataUrl, extractMetadata, isAudioFile, mimeFor, resizeCoverImage, unsupportedReason } from '@/services/audioMeta'
 import { t, tCount } from '@/lib/i18n'
 import {
@@ -472,6 +473,8 @@ export const useLocalTracks = create<LocalTracksState>((set, get) => {
      * library.json track (remembered as a localStorage override).
      */
     updateTrackMetadata: async (trackId, patch) => {
+      // Admin-only: refuse track metadata / cover edits from non-admin callers.
+      if (!canPublishGlobally()) return
       const title = patch.title?.trim()
       const artist = patch.artist?.trim()
       const requested = patch.coverBlob

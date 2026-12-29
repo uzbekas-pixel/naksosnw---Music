@@ -32,6 +32,10 @@ class AudioEngine {
   private currentSrc: string | null = null
   /** When set, a reload resumes at this many seconds once the new source has metadata. */
   private pendingSeek = 0
+  /** Bumped on every load/play/pause, so a late play() promise can never restart a stopped source. */
+  private playSeq = 0
+  /** True while the element is meant to be playing. */
+  private wantPlaying = false
 
   constructor() {
     const el = document.createElement('audio')
@@ -69,6 +73,8 @@ class AudioEngine {
    * source stays in the default (opaque) mode.
    */
   load(src: string, cors = false, startAt = 0) {
+    this.playSeq++
+    this.wantPlaying = false
     this.switching = true
     this.pendingSeek = Number.isFinite(startAt) && startAt > 0 ? startAt : 0
     // Upgrade an insecure plain-HTTP source before it reaches the element (see `secureSrc`).
@@ -87,16 +93,28 @@ class AudioEngine {
 
   /** Never throws. 'blocked' = autoplay policy refused, 'aborted' = superseded or failed (error event handles it). */
   async play(): Promise<PlayResult> {
+    const token = ++this.playSeq
+    this.wantPlaying = true
     try {
       await this.el.play()
+      // Paused or switched while play() was pending: only pause when no newer play owns the element.
+      if (token !== this.playSeq) {
+        if (!this.wantPlaying) this.el.pause()
+        return 'aborted'
+      }
       return 'started'
     } catch (e) {
+      if (token === this.playSeq) this.wantPlaying = false
       if (e instanceof DOMException && e.name === 'NotAllowedError') return 'blocked'
       return 'aborted'
     }
   }
 
-  pause() { this.el.pause() }
+  pause() {
+    this.playSeq++
+    this.wantPlaying = false
+    this.el.pause()
+  }
 
   /**
    * Mark the element as mid-switch so a programmatic `pause()` is not read as a user pause (see
@@ -190,6 +208,8 @@ class AudioEngine {
   }
 
   destroy() {
+    this.playSeq++
+    this.wantPlaying = false
     this.el.pause()
     this.el.removeAttribute('src')
     this.el.load()

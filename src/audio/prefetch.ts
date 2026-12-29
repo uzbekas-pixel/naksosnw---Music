@@ -82,7 +82,8 @@ async function warmTrack(track: Track, seq: number): Promise<void> {
       warmUp(full.url, audioGraphAllowed())
       return
     }
-    warmUp(track.src, track.online === true && audioGraphAllowed())
+    // No full-length source: do not warm the 30-second preview URL in normal playback.
+    clearWarm()
     return
   }
 

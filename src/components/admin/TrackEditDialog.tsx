@@ -10,27 +10,34 @@ import { useT } from '@/lib/i18n'
 import { uploadArtistImage } from '@/services/artistOverrides'
 import { recordMonitorEvent } from '@/services/monitoring'
 import { formatOverrideError, publishTrackOverride } from '@/services/globalOverrides'
-import { readOverrides, replaceOverride, setGlobalTrackOverride, type TrackOverride } from '@/services/trackOverrides'
+import { readEffectiveOverride, replaceOverride, setGlobalTrackOverride, type TrackOverride } from '@/services/trackOverrides'
 import type { Track } from '@/data/types'
+
+/** Collapse repeated whitespace and trim; keeps the exact wording, punctuation and artist order. */
+function collapseSpace(value: string | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim()
+}
 
 /**
  * Edit a track's title, artist and cover. Writes go into the shared track override store
  * (`track_overrides` + public image storage), so they apply everywhere the track is rendered.
  * Verified admins publish to every user; otherwise the edit stays on this device.
  *
- * Only reachable from the Admin Panel (`/admin`).
+ * Only reachable from the Admin Panel (`/admin`) and the admin-only track menu action. The dialog
+ * also guards itself: a non-admin never sees it and can never submit a save or reset.
  */
 export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () => void }) {
   const t = useT()
-  const { canPublish } = useAdminAccess()
+  const { allowed, canPublish } = useAdminAccess()
 
+  // Prefill with the override that is actually applied right now (shared edit with this device's
+  // edit on top), so the form can never show base values while the app shows something else.
   const [fields, setFields] = useState(() => {
-    const { global, local } = readOverrides(track.id)
-    const layer = (canPublish ? global : local) ?? {}
+    const layer = readEffectiveOverride(track.id) ?? {}
     return {
-      title: layer.title ?? '',
-      artist: layer.artist ?? '',
-      cover: layer.cover ?? '',
+      title: collapseSpace(layer.title),
+      artist: collapseSpace(layer.artist),
+      cover: (layer.cover ?? '').trim(),
     }
   })
   // A freshly picked file is held as a blob until Save uploads it to shared storage.
@@ -56,6 +63,9 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
   useEffect(() => () => {
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
   }, [])
+
+  // Access guard: never render for a non-admin (including when admin status is lost mid-edit).
+  if (!allowed) return null
 
   const onImageFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -85,20 +95,31 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
   }
 
   const onSave = async () => {
+    // Submission guard: a non-admin cannot save track metadata or cover changes.
+    if (!allowed) {
+      onClose()
+      return
+    }
+    // Build a fresh full override from the form. A blank field removes that override and falls back
+    // to the original value; artist text is kept in the exact order and spelling the admin typed.
+    const title = collapseSpace(fields.title)
+    const artist = collapseSpace(fields.artist)
+    const coverUrl = fields.cover.trim()
     const override: TrackOverride = {}
-    if (fields.title.trim()) override.title = fields.title.trim()
-    if (fields.artist.trim()) override.artist = fields.artist.trim()
+    if (title) override.title = title
+    if (artist) override.artist = artist
     setSaving(true)
     try {
       // A picked file is uploaded to shared storage first; the override then holds a durable public
       // URL instead of a device-local data URL. A failed upload stops the save.
       if (pendingImage) {
         override.cover = await uploadArtistImage(track.id, pendingImage)
-      } else if (fields.cover.trim()) {
-        override.cover = fields.cover.trim()
+      } else if (coverUrl) {
+        override.cover = coverUrl
       }
       const next = override.title || override.artist || override.cover ? override : null
       if (canPublish) {
+        // Publishing also drops any older device-only override of this track.
         await publishTrackOverride(track.id, next)
         setGlobalTrackOverride(track.id, next)
       } else {
@@ -114,9 +135,15 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
   }
 
   const onReset = async () => {
+    // Reset is an edit too: only an admin may clear overrides.
+    if (!allowed) {
+      onClose()
+      return
+    }
     if (canPublish) {
       setSaving(true)
       try {
+        // Clears the shared override and any device-only one, so the original values return.
         await publishTrackOverride(track.id, null)
         setGlobalTrackOverride(track.id, null)
         onClose()
@@ -136,7 +163,12 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
     'w-full rounded-xl border border-line bg-base/50 px-3.5 py-3 text-sm text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none'
 
   // Preview reflects the pending edit: a new file, or the current / entered cover.
-  const previewTrack: Track = { ...track, artwork: preview || fields.cover.trim() || track.artwork }
+  const previewTrack: Track = {
+    ...track,
+    title: collapseSpace(fields.title) || track.title,
+    artist: collapseSpace(fields.artist) || track.artist,
+    artwork: preview || fields.cover.trim() || track.artwork,
+  }
 
   return createPortal(
     <div
@@ -159,7 +191,7 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
             event.preventDefault()
             void onSave()
           }}
-          className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-4"
+          className="min-h-0 min-w-0 space-y-5 overflow-y-auto overscroll-contain p-4"
           noValidate
         >
           <div className="flex items-center gap-4">
@@ -171,7 +203,7 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
+            <div className="min-w-0">
               <label className="block mb-2 text-xs font-medium text-dim">{t('admin.trackTitle')}</label>
               <input
                 value={fields.title}
@@ -180,7 +212,7 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
                 className={inputClasses}
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block mb-2 text-xs font-medium text-dim">{t('admin.trackArtist')}</label>
               <input
                 value={fields.artist}
@@ -191,14 +223,24 @@ export function TrackEditDialog({ track, onClose }: { track: Track; onClose: () 
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block mb-2 text-xs font-medium text-dim">{t('admin.coverUrl')}</label>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <input
                 value={fields.cover}
-                onChange={(event) =>
+                onChange={(event) => {
+                  // Typing a URL discards a previously picked file, so the URL is what gets saved.
+                  if (pendingImage) {
+                    if (objectUrlRef.current) {
+                      URL.revokeObjectURL(objectUrlRef.current)
+                      objectUrlRef.current = null
+                    }
+                    setPendingImage(null)
+                    setPreview('')
+                  }
+                  setError('')
                   setFields((current) => ({ ...current, cover: event.target.value }))
-                }
+                }}
                 placeholder={t('admin.coverUrlPlaceholder')}
                 aria-label={t('admin.coverUrl')}
                 className={inputClasses}

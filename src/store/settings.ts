@@ -202,6 +202,8 @@ interface SettingsState {
   setLanguage: (language: Language) => void
   setEqPreset: (preset: EqPreset) => void
   setEqGain: (index: number, db: number) => void
+  /** Apply a whole curve at once (used when recalling a saved track/artist acoustic profile). */
+  setEqCurve: (preset: EqPreset, gains: number[]) => void
   setVibePreset: (preset: Exclude<VibePreset, 'custom'>) => void
   setPlaybackRate: (rate: number) => void
   setPreservesPitch: (preserve: boolean) => void
@@ -284,6 +286,9 @@ export function applyAppearance(theme: ThemeKey, accent: string, backdropActive 
   // Keep native widgets (scrollbars, form controls, the UA `buttontext` fallback) in the same
   // light/dark mode as the theme, so their text can never go dark on a dark surface.
   root.style.colorScheme = theme === 'light' ? 'light' : 'dark'
+  // Keep the browser UI (address bar / PWA chrome) in the same surface as the active theme.
+  const themeColor = document.querySelector('meta[name="theme-color"]')
+  if (themeColor) themeColor.setAttribute('content', palette.base)
 }
 
 /**
@@ -375,6 +380,14 @@ export const useSettings = create<SettingsState>()(
         set({ eqPreset: 'custom', eqGains: gains })
         syncEqualizer(gains)
       },
+      setEqCurve: (preset, gains) => {
+        const next = EQ_PRESETS.flat.map((_, i) => {
+          const value = gains[i] ?? 0
+          return Math.min(EQ_MAX_DB, Math.max(EQ_MIN_DB, Number.isFinite(value) ? Math.round(value) : 0))
+        })
+        set({ eqPreset: preset, eqGains: next })
+        syncEqualizer(next)
+      },
       setVibePreset: (preset) => {
         const mode = VIBE_MODES[preset]
         set({ vibePreset: preset, playbackRate: mode.rate, preservesPitch: mode.preservePitch, reverbMix: mode.reverbMix })
@@ -436,6 +449,13 @@ export const useSettings = create<SettingsState>()(
     },
   ),
 )
+
+// Re-assert the resolved theme/accent immediately at module load, before the first React paint, so
+// the splash and every surface start with the saved colours instead of the CSS defaults.
+if (typeof document !== 'undefined') {
+  const initial = useSettings.getState()
+  applyAppearance(initial.theme, initial.accent, hasCustomBackdrop(initial))
+}
 
 // Preferences are per account: reset to defaults and load the new account's own settings on a switch.
 onScopeChange(() => {

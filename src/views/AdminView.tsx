@@ -8,6 +8,7 @@ import { DuplicateCleanupDialog } from '@/components/admin/DuplicateCleanupDialo
 import { FeedbackInboxPanel } from '@/components/admin/FeedbackInboxPanel'
 import { LyricsPanel } from '@/components/admin/LyricsPanel'
 import { MonitoringPanel } from '@/components/admin/MonitoringPanel'
+import { PromoCodesPanel } from '@/components/admin/PromoCodesPanel'
 import { UsersPanel } from '@/components/admin/UsersPanel'
 import { Artwork } from '@/components/player/Artwork'
 import { useAdminAccess } from '@/lib/adminAccess'
@@ -44,7 +45,7 @@ const GHOST_BUTTON =
 const RESET_BUTTON =
   'hairline inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium text-accent transition-colors hover:bg-accent/10 disabled:opacity-50'
 
-type Tab = 'artists' | 'lyrics' | 'users' | 'feedback'
+type Tab = 'artists' | 'lyrics' | 'users' | 'feedback' | 'promos'
 type Filter = 'all' | 'modified' | 'missing'
 type ArtistSort = 'az' | 'count' | 'recent'
 
@@ -769,6 +770,7 @@ export function AdminView() {
     { id: 'lyrics', label: t('admin.tab.lyrics') },
     { id: 'users', label: t('admin.tab.users') },
     { id: 'feedback', label: t('admin.tab.feedback') },
+    { id: 'promos', label: t('admin.tab.promos') },
   ]
 
   const metrics: { label: string; value: number; alert?: boolean }[] = [
@@ -842,21 +844,28 @@ export function AdminView() {
         </dl>
       </div>
 
-      <div role="tablist" aria-label={t('admin.title')} className="hairline inline-flex max-w-full flex-wrap rounded-full bg-raised/40 p-1">
-        {tabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            onClick={() => setTab(item.id)}
-            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              tab === item.id ? 'bg-accent text-on-accent' : 'text-dim hover:text-fg'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+      {/* Single-row pill strip: scrolls sideways on narrow phones so tabs never wrap or clip. */}
+      <div className="max-w-full overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          role="tablist"
+          aria-label={t('admin.title')}
+          className="hairline inline-flex w-max max-w-none shrink-0 flex-nowrap gap-0.5 rounded-full bg-raised/40 p-1"
+        >
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 sm:py-1.5 ${
+                tab === item.id ? 'bg-accent text-on-accent' : 'text-dim hover:text-fg'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <MonitoringPanel
@@ -872,6 +881,8 @@ export function AdminView() {
         <LyricsPanel publish={canPublish} />
       ) : tab === 'users' ? (
         <UsersPanel publish={canPublish} />
+      ) : tab === 'promos' ? (
+        <PromoCodesPanel />
       ) : (
         <FeedbackInboxPanel publish={canPublish} />
       )}

@@ -29,6 +29,8 @@ export function MeshAura({ src, seed = '', active }: { src?: string; seed?: stri
     const node = ref.current
     if (!node) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // Phones keep the aura as a static gradient; the per-frame audio loop is skipped.
+    if (window.matchMedia('(max-width: 767px)').matches) return
 
     const levels = [0, 0, 0, 0]
     let smoothed = 0

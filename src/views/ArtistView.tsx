@@ -1,24 +1,33 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
-import { BackIcon } from '@/components/icons-extra'
+import { BackIcon, HeadphonesIcon } from '@/components/icons-extra'
+import { ArtistAvatar } from '@/components/artist/ArtistAvatar'
 import { Artwork } from '@/components/player/Artwork'
+import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackMenu } from '@/components/tracklist/TrackMenu'
-import { artistKey, decodeArtistParam, parseArtists } from '@/lib/artists'
+import { MusicVideoRow } from '@/components/video/MusicVideoRow'
+import { artistCreditMatches, artistHref, artistKey, decodeArtistParam } from '@/lib/artists'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { useArtistMusicVideos } from '@/hooks/useMusicVideos'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
+import { filterArtistDiscography } from '@/services/artistOwnership'
+import { fetchArtistFans } from '@/services/artistStats'
 import { peekArtistOnline, searchArtistOnline } from '@/services/discovery'
-import { isSameTrack } from '@/services/trackMetadata'
-import { useDurations, useTrackDuration } from '@/store/durations'
+import { fetchSimilarArtists, peekSimilarArtists } from '@/services/similarArtists'
+import { cleanTrackMetadata, isGenericTrackTitle, trackIdentityKey } from '@/services/trackMetadata'
+import { hasTrackOverride } from '@/services/trackOverrides'
+import { useTrackDuration } from '@/store/durations'
+import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { useArtistOverrides } from '@/store/artistOverrides'
 import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
-import type { QueueContext, Track } from '@/data/types'
+import type { Album, QueueContext, Track } from '@/data/types'
 
 /**
  * Clean placeholder for an artist with no photo: the page surface with a faint accent glow and a
@@ -49,7 +58,9 @@ function HeroArt({ name }: { name: string }) {
         src={photo}
         alt=""
         draggable={false}
+        loading="lazy"
         decoding="async"
+        referrerPolicy="no-referrer"
         onError={() => {
           setFailedSrc(photo)
           onError()
@@ -63,40 +74,35 @@ function HeroArt({ name }: { name: string }) {
 
 /** Stable empty list, so the merge memo keeps a stable dependency while a lookup is in flight. */
 const NO_TRACKS: Track[] = []
+const NO_TRACK_IDS: string[] = []
 
-/** Uploader / channel filler words that do not change which artist a name refers to. */
-const CHANNEL_FILLER = /\b(?:official|music|topic|vevo|records|recordings|channel|tv)\b/g
-
-/** Strip channel filler from a normalised artist key, so "Artist Official" still matches "Artist". */
-function bareArtistKey(value: string): string {
-  return artistKey(value).replace(CHANNEL_FILLER, ' ').replace(/\s+/g, ' ').trim()
+/** Grouped integer display: 1234 becomes 1,234. */
+function formatCount(value: number): string {
+  try {
+    return new Intl.NumberFormat().format(value)
+  } catch {
+    return String(value)
+  }
 }
 
-/** Whether a credit (or uploader name) resolves to the opened artist after channel filler is removed. */
-function matchesArtist(name: string, key: string): boolean {
-  if (!key) return false
-  if (artistKey(name) === key) return true
-  const bare = bareArtistKey(name)
-  return Boolean(bare) && bare === bareArtistKey(key)
+/** Whether an online result is genuinely credited to the opened artist (strict exact credit). */
+function creditsArtist(track: Track, target: string): boolean {
+  return artistCreditMatches(track.artist, target)
 }
 
-/** Whether an online result is credited to the opened artist by a parsed name match. */
-function creditsArtist(track: Track, key: string): boolean {
-  if (!key) return false
-  if (parseArtists(track.artist).some((name) => matchesArtist(name, key))) return true
-  return matchesArtist(track.artist, key)
+/** Same song identity: same canonical artist + core title (ignoring duration details). */
+function sameSongKey(a: Track, b: Track): boolean {
+  return trackIdentityKey(a.artist, a.title) === trackIdentityKey(b.artist, b.title)
 }
 
 /**
- * Saved library tracks first, then online results not already shown. Deduplication uses the shared
- * canonical identity (artist + core title, durations within ~10s), so the same song never appears
- * twice under two noisy uploads — and a remix / cover of a saved original is dropped, not listed
- * beside it.
+ * Saved library tracks first, then online results not already shown. Deduplication uses the same
+ * track ID and canonical artist + title identity, so the same song never appears twice.
  */
 function mergeTracks(local: Track[], online: Track[]): Track[] {
   const merged = [...local]
   for (const track of online) {
-    if (merged.some((kept) => kept.id === track.id || isSameTrack(kept, track))) continue
+    if (merged.some((kept) => kept.id === track.id || sameSongKey(kept, track))) continue
     merged.push(track)
   }
   return merged
@@ -182,48 +188,60 @@ function ArtistTrackCard({
   )
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+/** One album tile: cover opens the album page; the corner button plays the album right away. */
+function ArtistAlbumCard({ album, albumTracks }: { album: Album; albumTracks: Track[] }) {
+  const t = useT()
+  const location = useLocation()
+  const playAlbum = () => {
+    if (albumTracks.length === 0) return
+    usePlayer.getState().playQueue(albumTracks, 0, { type: 'album', id: album.id })
+  }
   return (
-    <div>
-      <dt className="font-mono text-[11px] uppercase tracking-wider text-dim">{label}</dt>
-      <dd className="tnum mt-1 text-lg font-semibold text-fg">{value}</dd>
-    </div>
+    <li className="relative w-36 shrink-0 sm:w-40">
+      <Link to={`/albums/${album.id}`} state={{ from: location.pathname }} className="group block">
+        <PlaylistCover
+          trackIds={NO_TRACK_IDS}
+          name={album.title}
+          artwork={album.artwork}
+          className="aspect-square w-full"
+        />
+        <p className="mt-2.5 truncate text-sm text-fg transition-colors group-hover:text-accent">{album.title}</p>
+        <p className="tnum truncate text-xs text-dim">
+          {album.year ? `${album.year} · ` : ''}
+          {tCount('count.track', albumTracks.length)}
+        </p>
+      </Link>
+      <button
+        type="button"
+        onClick={playAlbum}
+        aria-label={`${t('action.play')}: ${album.title}`}
+        title={t('action.play')}
+        className="absolute right-2 top-2 grid h-9 w-9 cursor-pointer place-items-center rounded-full bg-black/60 text-white backdrop-blur-md transition-colors hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+      >
+        <PlayIcon size={15} />
+      </button>
+    </li>
   )
 }
 
-/** "2 h 14 min" / "48 min" — a friendly total length for the stats panel. */
-function formatLength(seconds: number): string {
-  const mins = Math.round(seconds / 60)
-  const hours = Math.floor(mins / 60)
-  const rest = mins % 60
-  return hours > 0 ? `${hours} h ${rest} min` : `${rest} min`
-}
-
-/**
- * Clean artist stats panel: track count and total length, without splitting tracks by source.
- */
-function ArtistStats({ tracks }: { tracks: Track[] }) {
-  const t = useT()
-  const durations = useDurations((s) => s.bySrc)
-
-  const stats = useMemo(() => {
-    let total = 0
-    for (const track of tracks) {
-      total += durations[track.src] ?? track.duration ?? 0
-    }
-    return { count: tracks.length, total }
-  }, [tracks, durations])
-
+/** One circular recommended artist: avatar plus name; opens that artist's page. */
+function SimilarArtistCard({ name }: { name: string }) {
+  const location = useLocation()
   return (
-    <section className="mt-10" aria-label={t('artist.stats.title')}>
-      <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-dim">{t('artist.stats.title')}</h2>
-      <div className="hairline rounded-md bg-raised/40 p-5">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-5">
-          <Stat label={t('artist.stats.tracks')} value={String(stats.count)} />
-          <Stat label={t('artist.stats.length')} value={stats.total > 0 ? formatLength(stats.total) : '–'} />
-        </dl>
-      </div>
-    </section>
+    <li className="w-24 shrink-0">
+      <Link
+        to={artistHref(name)}
+        state={{ from: location.pathname }}
+        title={name}
+        className="group flex flex-col items-center gap-2 text-center focus-visible:outline-none"
+      >
+        <ArtistAvatar
+          name={name}
+          className="h-24 w-24 transition-colors group-hover:border-accent/60 group-focus-visible:ring-2 group-focus-visible:ring-accent/70"
+        />
+        <span className="w-full truncate text-xs text-fg transition-colors group-hover:text-accent">{name}</span>
+      </Link>
+    </li>
   )
 }
 
@@ -234,20 +252,38 @@ export function ArtistView() {
   const { name = '' } = useParams<{ name: string }>()
   const status = useLibrary((s) => s.status)
   const tracks = useLibrary((s) => s.tracks)
+  const albumsById = useLibrary((s) => s.albumsById)
+  const historyEntries = useHistory((s) => s.entries)
 
   const artistName = decodeArtistParam(name)
   const key = artistKey(artistName)
+
+  // Known context for this artist: library tracks plus listening history. Used to separate the
+  // right artist from same-name namesakes (provider artist ID, language/script, collaborators).
+  const knownTracks = useMemo(
+    () => [...tracks, ...historyEntries.map((entry) => entry.track)],
+    [tracks, historyEntries],
+  )
 
   // Manual overrides (photo / bio / display name) win over the API-lookup values. The selector must
   // not return `?? {}` — that allocates a fresh object every render and sends Zustand into an
   // infinite re-render loop. `undefined` (a stable primitive) is handled with optional chaining.
   const override = useArtistOverrides((s) => s.artistOverrides[key])
-  // Saved tracks credited to this artist. A credit like "Каспийский Груз feat. Гио Пика" surfaces
-  // under both artists: a track matches when any of its parsed names resolves to the same key.
-  const localTracks = useMemo(
-    () => tracks.filter((track) => parseArtists(track.artist).some((a) => artistKey(a) === key)),
-    [tracks, key],
-  )
+  // Saved tracks genuinely credited to this artist. A credit like "Каспийский Груз feat. Гио Пика"
+  // surfaces under both artists, but a group page never picks up a single member's solo tracks (and
+  // the other way round). Admin-edited titles/artists stay verbatim, raw rows are cleaned, generic
+  // junk is dropped, and the same song is listed once.
+  const localTracks = useMemo(() => {
+    const cleaned: Track[] = []
+    for (const track of tracks) {
+      if (!creditsArtist(track, key)) continue
+      const overridden = hasTrackOverride(track.id)
+      const title = overridden ? track.title : cleanTrackMetadata(track.title, track.artist).title || track.title
+      if (!title || (!overridden && isGenericTrackTitle(title))) continue
+      cleaned.push(title === track.title ? track : { ...track, title })
+    }
+    return filterArtistDiscography(artistName, cleaned, knownTracks)
+  }, [tracks, key, artistName, knownTracks])
 
   // Opening a profile also searches the online catalogue — the same public API the search bar uses —
   // so an artist page shows everything available, not only what was saved locally.
@@ -258,8 +294,8 @@ export function ArtistView() {
   // (rather than via a synchronous `setState` in the effect) keeps the first render already complete.
   const cachedOnline = useMemo(() => {
     const hit = peekArtistOnline(artistName)
-    return hit ? hit.filter((track) => creditsArtist(track, key)) : null
-  }, [artistName, key])
+    return hit ? filterArtistDiscography(artistName, hit, knownTracks) : null
+  }, [artistName, knownTracks])
 
   useEffect(() => {
     // Switching artist aborts the previous lookup, so the abandoned network request stops instead of
@@ -268,8 +304,9 @@ export function ArtistView() {
     void searchArtistOnline(artistName, controller.signal)
       .then((results) => {
         if (controller.signal.aborted) return
-        // The search is deliberately broad, so keep only results actually credited to this artist.
-        setOnline({ for: artistName, tracks: results.filter((track) => creditsArtist(track, key)) })
+        // The search is deliberately broad, so keep only results that pass ownership checks
+        // (exact provider artist ID, or name plus language/collaborator context) for this artist.
+        setOnline({ for: artistName, tracks: filterArtistDiscography(artistName, results, knownTracks) })
       })
       .catch(() => {
         // A failed online search (offline / CORS) is non-fatal: the page still shows saved tracks.
@@ -277,16 +314,61 @@ export function ArtistView() {
         setOnline({ for: artistName, tracks: [] })
       })
     return () => controller.abort()
-  }, [artistName, key])
+  }, [artistName, key, knownTracks])
 
   // Results are tagged with the artist they belong to, so switching profiles reads as "loading"
   // until the new lookup lands instead of showing the previous artist's tracks for a frame. Until
-  // then the freshly read cache stands in, so a revisited profile never shows that gap at all.
+  // then, the freshly read cache stands in, so a revisited profile never shows that gap at all.
   const onlineReady = online?.for === artistName
   const onlineTracks = onlineReady ? (online?.tracks ?? NO_TRACKS) : (cachedOnline ?? NO_TRACKS)
 
   // Saved library tracks first, then any online track not already shown (deduped by id and by song).
   const artistTracks = useMemo(() => mergeTracks(localTracks, onlineTracks), [localTracks, onlineTracks])
+
+  // Real public listener count from the catalogue (24-hour cache); `null` hides the line gracefully.
+  const [audience, setAudience] = useState<{ for: string; fans: number | null } | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchArtistFans(artistName, controller.signal).then((fans) => {
+      if (!controller.signal.aborted) setAudience({ for: artistName, fans })
+    })
+    return () => controller.abort()
+  }, [artistName])
+  const listenerCount = audience?.for === artistName ? audience.fans : null
+
+  // Albums belong to the artist when one of the artist's own tracks points at a library album.
+  const artistAlbums = useMemo(() => {
+    const out: { album: Album; tracks: Track[] }[] = []
+    const index = new Map<string, number>()
+    for (const track of artistTracks) {
+      if (!track.albumId) continue
+      const album = albumsById[track.albumId]
+      if (!album) continue
+      const existing = index.get(album.id)
+      if (existing !== undefined) {
+        out[existing].tracks.push(track)
+        continue
+      }
+      index.set(album.id, out.length)
+      out.push({ album, tracks: [track] })
+    }
+    return out
+  }, [artistTracks, albumsById])
+
+  // Official-style clips for this artist; an empty list omits the section cleanly.
+  const clips = useArtistMusicVideos([artistName], artistTracks.length > 0)
+
+  // Style-matched recommended artists (provider related pool + local language neighbours).
+  const [similarState, setSimilarState] = useState<{ for: string; names: string[] } | null>(null)
+  const cachedSimilar = useMemo(() => peekSimilarArtists(artistName), [artistName])
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchSimilarArtists(artistName, artistTracks, tracks, controller.signal).then((names) => {
+      if (!controller.signal.aborted) setSimilarState({ for: artistName, names })
+    })
+    return () => controller.abort()
+  }, [artistName, artistTracks, tracks])
+  const similarNames = similarState?.for === artistName ? similarState.names : (cachedSimilar ?? [])
 
   const context = useMemo<QueueContext>(() => ({ type: 'artist', name: artistName }), [artistName])
 
@@ -373,16 +455,28 @@ export function ArtistView() {
     <section className="pb-6">
       {/* Immersive hero: an ambient, blurred copy of the portrait washes colour across the header,
           the portrait itself floats above it, and edge vignettes dissolve the whole thing into the
-          page — no boxed frame, no hard borders. It breaks out of the gutter on phones. */}
+          page — no boxed frame, no hard borders. It breaks out of the gutter on phones.
+
+          Mobile (< md) swaps the small round portrait for a large full-bleed top image that fades
+          through a blurred gradient into the page surface, so the name and controls stay crisp.
+          Desktop (md and up) keeps the existing centered-circle layout unchanged. */}
       <div className="-mx-4 sm:-mx-6 lg:mx-0">
         <header className="relative overflow-hidden">
-          <div aria-hidden="true" className="hero-wash absolute inset-0">
+          <div aria-hidden="true" className="hero-wash absolute inset-0 hidden md:block">
             <div className="absolute inset-0 scale-125 blur-3xl saturate-150">
               <HeroArt name={artistName} />
             </div>
             <div className="absolute inset-0 bg-base/70" />
             <div className="absolute inset-0 bg-gradient-to-r from-base via-transparent to-base" />
             <div className="absolute inset-0 bg-gradient-to-t from-base via-base/20 to-transparent" />
+          </div>
+
+          {/* Mobile-only large top artwork with a smooth blurred bottom fade. */}
+          <div aria-hidden="true" className="absolute inset-x-0 top-0 h-[min(88vw,400px)] md:hidden">
+            <HeroArt name={artistName} />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-transparent" />
+            <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-base via-base/75 to-transparent" />
+            <div className="absolute inset-x-0 bottom-0 h-32 backdrop-blur-xl [mask-image:linear-gradient(to_top,black_35%,transparent)] [-webkit-mask-image:linear-gradient(to_top,black_35%,transparent)]" />
           </div>
 
           {/* Steps back to wherever the user came from (the sheet, a list, another artist page);
@@ -396,15 +490,21 @@ export function ArtistView() {
             <BackIcon size={18} />
           </button>
 
-          <div className="relative z-10 flex flex-col items-center px-4 pb-8 pt-16 text-center sm:px-6 lg:px-0">
-            <div className="h-32 w-32 overflow-hidden rounded-full shadow-[var(--shadow-float)] ring-1 ring-fg/15 sm:h-40 sm:w-40 lg:h-48 lg:w-48">
+          <div className="relative z-10 flex flex-col items-center px-4 pb-8 pt-[min(58vw,220px)] text-center sm:px-6 md:pt-16 lg:px-0">
+            <div className="hidden h-32 w-32 overflow-hidden rounded-full shadow-[var(--shadow-float)] ring-1 ring-fg/15 md:block sm:h-40 sm:w-40 lg:h-48 lg:w-48">
               <HeroArt name={artistName} />
             </div>
-            <p className="mt-5 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('artist.label')}</p>
+            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-dim md:mt-5">{t('artist.label')}</p>
             <h1 className="mt-1 break-words text-3xl font-semibold text-fg sm:text-4xl">
               {override?.displayName ?? artistName}
             </h1>
             <p className="tnum mt-1 font-mono text-xs text-dim">{tCount('count.track', artistTracks.length)}</p>
+            {listenerCount !== null && listenerCount > 0 && (
+              <p className="tnum mt-1 inline-flex items-center gap-1.5 font-mono text-xs text-dim">
+                <HeadphonesIcon size={13} className="shrink-0 text-accent" />
+                <span>{t('artist.listeners', { n: formatCount(listenerCount) })}</span>
+              </p>
+            )}
             <button
               type="button"
               onClick={play}
@@ -447,7 +547,40 @@ export function ArtistView() {
         </ul>
       </div>
 
-      <ArtistStats tracks={artistTracks} />
+      {artistAlbums.length > 0 && (
+        <section className="mt-10" aria-label={t('artist.albums')}>
+          <h2 className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('artist.albums')}</h2>
+          <ul
+            data-no-swipe
+            className="flex snap-x gap-3 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {artistAlbums.map(({ album, tracks: albumTracks }) => (
+              <ArtistAlbumCard key={album.id} album={album} albumTracks={albumTracks} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {clips.length > 0 && (
+        <section className="mt-10" aria-label={t('artist.clips')}>
+          <h2 className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('artist.clips')}</h2>
+          <MusicVideoRow videos={clips} />
+        </section>
+      )}
+
+      {similarNames.length > 0 && (
+        <section className="mt-10" aria-label={t('artist.similar')}>
+          <h2 className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-dim">{t('artist.similar')}</h2>
+          <ul
+            data-no-swipe
+            className="flex snap-x gap-4 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {similarNames.map((similarName) => (
+              <SimilarArtistCard key={similarName} name={similarName} />
+            ))}
+          </ul>
+        </section>
+      )}
     </section>
   )
 }

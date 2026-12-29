@@ -31,6 +31,9 @@ export function useWaveScene(active: boolean, baseHue?: number | null) {
     const node = ref.current
     if (!node) return
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    // Phones render the hero as a calm static light frame: no per-frame CSS variable writes that
+    // would re-composite large blurred gradients while scrolling the Home view.
+    const compactQuery = window.matchMedia('(max-width: 767px)')
     // Library access rules do not change while the hero is mounted; check once.
     const graphAllowed = audioGraphAllowed()
     const levels = [0, 0, 0, 0]
@@ -125,9 +128,9 @@ export function useWaveScene(active: boolean, baseHue?: number | null) {
     }
 
     const applyMotionPreference = () => {
-      if (motionQuery.matches) {
+      if (motionQuery.matches || compactQuery.matches) {
         stop()
-        // Hold a calm, clean frame; CSS also turns every animation off.
+        // Hold a calm, clean frame; CSS also turns every continuous animation off on phones.
         bass = 0.12
         mid = 0.1
         treble = 0.08
@@ -142,11 +145,13 @@ export function useWaveScene(active: boolean, baseHue?: number | null) {
 
     applyMotionPreference()
     motionQuery.addEventListener('change', applyMotionPreference)
+    compactQuery.addEventListener('change', applyMotionPreference)
     return () => {
       stop()
       motionQuery.removeEventListener('change', applyMotionPreference)
+      compactQuery.removeEventListener('change', applyMotionPreference)
     }
-  }, [])
+  }, [baseHue])
 
   return ref
 }

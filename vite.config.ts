@@ -5,6 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'node:path'
 import { musicApi } from './server/musicApi.ts'
 import { feedbackApi } from './server/feedbackApi.ts'
+import { artistApi } from './server/artistApi.ts'
 import { telegramWebhookApi } from './server/telegramWebhookApi.ts'
 
 
@@ -37,6 +38,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       musicApi(),
+      artistApi(),
       feedbackApi(),
       telegramWebhookApi(),
       react(),

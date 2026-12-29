@@ -7,6 +7,7 @@ import { startCloudSync } from '@/services/cloudSync'
 import { startGlobalOverrides } from '@/services/globalOverrides'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
+import { startOverridePropagation } from '@/store/overridePropagation'
 import { isPlaybackActive, usePlayer } from '@/store/player'
 import '@/store/settings' // hydrate + apply the saved theme/accent before first paint
 import { ErrorBoundary } from '@/components/shell/ErrorBoundary'
@@ -15,6 +16,7 @@ import App from './App'
 // Audio layer first, completely outside React: nothing here can be
 // duplicated or torn down by StrictMode, re-renders or route changes.
 initAudio()
+startOverridePropagation()
 void useLibrary.getState().load()
 
 // Restore the cloud session (if any) and begin syncing the library to it. Guest data stays in its

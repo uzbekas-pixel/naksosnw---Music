@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { prefetchTrack } from '@/audio/prefetch'
 import { LyricsIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { CheckIcon, PlusIcon } from '@/components/icons-extra'
@@ -11,7 +11,11 @@ import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useOnlineSearch } from '@/store/search'
 import { useSearchHistory } from '@/store/searchHistory'
+import { parseArtists } from '@/lib/artists'
+import { useSearchMusicVideos } from '@/hooks/useMusicVideos'
+import { MusicVideoRow } from '@/components/video/MusicVideoRow'
 import { trackIdentityKey } from '@/services/trackMetadata'
+import { clipsDeferredUntilTap, subscribeDataSaver } from '@/services/dataSaver'
 import type { Track } from '@/data/types'
 
 interface RowProps {
@@ -146,11 +150,39 @@ export function OnlineResults() {
   }, [tracksById])
 
   const trimmed = query.trim()
+  const loading = status === 'loading'
+  // Candidate artists from the current search results, used to validate clip ownership strictly.
+  const videoArtists = useMemo(() => {
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const track of results.slice(0, 8)) {
+      for (const name of parseArtists(track.artist)) {
+        const clean = name.trim()
+        const key = clean.toLocaleLowerCase()
+        if (!clean || seen.has(key)) continue
+        seen.add(key)
+        out.push(clean)
+        if (out.length >= 6) return out
+      }
+    }
+    return out
+  }, [results])
+  // Data saver: clips do not auto-fetch; a compact prompt waits for an explicit tap.
+  const [, setSaverTick] = useState(0)
+  useEffect(() => subscribeDataSaver(() => setSaverTick((value) => value + 1)), [])
+  const deferred = clipsDeferredUntilTap()
+  const [unlockedQuery, setUnlockedQuery] = useState<string | null>(null)
+  const clipsUnlocked = unlockedQuery === trimmed
+  const videos = useSearchMusicVideos(
+    trimmed,
+    videoArtists,
+    Boolean(trimmed) && status === 'ready' && !loading && !failed && (!deferred || clipsUnlocked),
+  )
+
   if (!trimmed || status === 'idle') return null
+  const canOfferClips = Boolean(trimmed) && status === 'ready' && !loading && !failed
 
   const isSaved = (track: Track) => Boolean(tracksById[track.id]) || savedKeys.has(trackIdentityKey(track.artist, track.title))
-
-  const loading = status === 'loading'
   // A lyric match carries the snippet that earned its place; everything else is a direct hit.
   const direct = results.filter((track) => !snippets[track.id])
   const lyricMatches = results.filter((track) => snippets[track.id])
@@ -233,6 +265,27 @@ export function OnlineResults() {
             ))}
           </ul>
         </>
+      )}
+
+      {deferred && !clipsUnlocked && canOfferClips && (
+        <div className="mt-5 px-2">
+          <button
+            type="button"
+            onClick={() => setUnlockedQuery(trimmed)}
+            className="w-full rounded-xl border border-line bg-raised/60 px-3 py-2.5 text-left text-xs text-dim transition-colors hover:border-accent/45 hover:text-fg"
+          >
+            {t('saver.clipsPrompt')}
+          </button>
+        </div>
+      )}
+
+      {videos.length > 0 && (
+        <div className="mt-5">
+          <div className="px-2 pb-2">
+            <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('home.videos')}</h3>
+          </div>
+          <MusicVideoRow videos={videos} className="-mx-2 px-2 pb-2" />
+        </div>
       )}
     </section>
   )

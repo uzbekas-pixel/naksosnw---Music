@@ -3,14 +3,15 @@ import { readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
 import { artistKey, parseArtists } from '@/lib/artists'
 import { artistSeedKey, fetchArtistSeedTracks } from '@/services/artistSeed'
 import { curateTracks } from '@/services/curation'
-import { searchOnline } from '@/services/discovery'
+import { isPreviewTrack, searchOnline } from '@/services/discovery'
+import { isShortTrack } from '@/services/shortTracks'
 import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
 import { detectLanguage, trackKey, type TrackLanguage } from '@/services/trackLanguage'
 import { useArtistOnboarding } from '@/store/artistOnboarding'
-import { useHistory } from '@/store/history'
+import { useHistory, type HistoryEntry } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
-import { useSearchHistory } from '@/store/searchHistory'
+import { useOnlineTracks } from '@/store/onlineTracks'
 import { useStats } from '@/store/stats'
 
 /** Queue size for the Smart Wave: long enough to keep playing, short enough to stay varied. */
@@ -37,11 +38,34 @@ const ONLINE_WAIT_WITH_LOCAL_MS = 3_500
 /** With no local tracks, give the provider lookup longer before showing a message. */
 const ONLINE_WAIT_WITHOUT_LOCAL_MS = 12_000
 
+/** Signals that separate the listener's own habits from a one-off exploratory play. */
+interface HabitProfile {
+  likedIds: Set<string>
+  ownedIds: Set<string>
+  preferredKeys: Set<string>
+}
+
+/** Options for building a wave. */
+export interface SmartWaveOptions {
+  /** Track that just played; its song family (same artist + title) stays out of the new wave. */
+  excludeTrack?: Track
+}
+
 /** Stable display artist for spacing: the first credited act, normalized for comparison. */
 function primaryArtistKey(track: Track): string {
   const names = parseArtists(track.artist)
   const raw = names[0] ?? track.artist
   return artistKey(raw) || normalizeArtist(raw)
+}
+
+/** Normalized keys for every credited artist on a track. */
+function creditedArtistKeys(track: Track): string[] {
+  const keys: string[] = []
+  for (const name of parseArtists(track.artist)) {
+    const key = artistKey(name) || normalizeArtist(name)
+    if (key) keys.push(key)
+  }
+  return keys
 }
 
 /** Remove duplicate ids, song keys and canonical song families, keeping the first copy. */
@@ -65,12 +89,37 @@ function dedupeTracks(groups: readonly (readonly Track[])[]): Track[] {
   return out
 }
 
+/** How often each song family appears in listening history, with its newest track copy. */
+function historyRepeatCounts(
+  entries: readonly HistoryEntry[],
+): Map<string, { track: Track; count: number }> {
+  const counts = new Map<string, { track: Track; count: number }>()
+  for (const entry of entries) {
+    const family = trackIdentityKey(entry.track.artist, entry.track.title)
+    const current = counts.get(family)
+    if (current) {
+      current.count += 1
+      current.track = entry.track
+    } else {
+      counts.set(family, { track: entry.track, count: 1 })
+    }
+  }
+  return counts
+}
+
 /**
- * Keep every language's most-played tracks up to the per-language cap, then interleave the
+ * Keep every language's strongest habitual tracks up to the per-language cap, then interleave the
  * language buckets so a diverse wave does not start with one language block.
  */
-function balancedByLanguage(tracks: Track[]): Track[] {
+function balancedByLanguage(tracks: Track[], profile: HabitProfile): Track[] {
   const plays = useStats.getState().tracks
+  const score = (track: Track): number => {
+    let value = (plays[track.id]?.plays ?? 0) * 10
+    if (profile.likedIds.has(track.id)) value += 45
+    if (profile.ownedIds.has(track.id)) value += 4
+    if (creditedArtistKeys(track).some((key) => profile.preferredKeys.has(key))) value += 15
+    return value
+  }
   const groups = new Map<TrackLanguage, Track[]>()
   for (const track of tracks) {
     const lang = detectLanguage(track)
@@ -79,7 +128,7 @@ function balancedByLanguage(tracks: Track[]): Track[] {
     else groups.set(lang, [track])
   }
   const buckets = [...groups.values()].map((bucket) =>
-    bucket.sort((a, b) => (plays[b.id]?.plays ?? 0) - (plays[a.id]?.plays ?? 0)).slice(0, WAVE_PER_LANGUAGE),
+    bucket.sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id)).slice(0, WAVE_PER_LANGUAGE),
   )
   const out: Track[] = []
   for (let round = 0; round < WAVE_PER_LANGUAGE; round++) {
@@ -109,9 +158,19 @@ function nextGeneralQuery(): string {
   }
 }
 
-/** Weighted names from onboarding picks, top listening stats, recent plays and liked tracks. */
-function collectPreferredArtists(liked: readonly Track[], historyEntries: ReturnType<typeof useHistory.getState>['entries']): string[] {
+/**
+ * Weighted names from onboarding picks, repeated play counts, owned tracks, repeated history and
+ * liked tracks. A single exploratory play adds no weight, so one searched song cannot become a
+ * "favorite artist" after one listen.
+ */
+function collectPreferredArtists(
+  liked: readonly Track[],
+  historyEntries: readonly HistoryEntry[],
+): string[] {
   const selected = useArtistOnboarding.getState().selected
+  const stats = useStats.getState()
+  const libraryTracks = useLibrary.getState().tracks
+  const onlineSaved = useOnlineTracks.getState().tracks
   const scores = new Map<string, { name: string; score: number }>()
   const add = (rawName: string, weight: number) => {
     if (weight <= 0) return
@@ -124,9 +183,15 @@ function collectPreferredArtists(liked: readonly Track[], historyEntries: Return
     }
   }
   selected.forEach((name, index) => add(name, 1000 - index * 10))
-  for (const stat of Object.values(useStats.getState().tracks)) add(stat.artist, stat.plays)
-  for (const entry of historyEntries.slice(-40)) add(entry.track.artist, 3)
-  for (const track of liked) add(track.artist, 2)
+  // Repeated plays are habit; a single play is exploration and adds nothing.
+  for (const stat of Object.values(stats.tracks)) add(stat.artist, (stat.plays - 1) * 6)
+  for (const [artist, count] of Object.entries(stats.artists)) add(artist, (count - 1) * 4)
+  for (const track of libraryTracks) add(track.artist, 3)
+  for (const track of onlineSaved) add(track.artist, 1)
+  for (const entry of historyRepeatCounts(historyEntries).values()) {
+    add(entry.track.artist, Math.min(10, entry.count - 1) * 8)
+  }
+  for (const track of liked) add(track.artist, 16)
   return [...scores.values()]
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
     .slice(0, 4)
@@ -139,8 +204,12 @@ async function fetchOnlineTracks(preferred: readonly string[], signal?: AbortSig
   if (signal?.aborted) return []
   const query = nextGeneralQuery()
   const artistPromise =
-    preferred.length > 0 ? fetchArtistSeedTracks(preferred, signal).catch(() => [] as Track[]) : Promise.resolve([] as Track[])
-  const generalPromise = searchOnline(query, 24, signal, 0, { skipOracles: true, category: true }).catch(() => [] as Track[])
+    preferred.length > 0
+      ? fetchArtistSeedTracks(preferred, signal).catch(() => [] as Track[])
+      : Promise.resolve([] as Track[])
+  const generalPromise = searchOnline(query, 24, signal, 0, { skipOracles: true, category: true }).catch(
+    () => [] as Track[],
+  )
   const [artistRaw, generalRaw] = await Promise.all([artistPromise, generalPromise])
   if (signal?.aborted) return []
   const general = curateTracks(generalRaw, { query }).slice(0, 16)
@@ -186,6 +255,14 @@ function recentListenKeys(): { ids: Set<string>; songs: Set<string> } {
   return { ids, songs }
 }
 
+/** True when a track belongs to the listener's established groove. */
+function isFamiliar(track: Track, profile: HabitProfile): boolean {
+  if (profile.likedIds.has(track.id)) return true
+  const plays = useStats.getState().tracks[track.id]?.plays ?? 0
+  if (plays >= 2) return true
+  return creditedArtistKeys(track).some((key) => profile.preferredKeys.has(key))
+}
+
 /**
  * Shuffle a pool with spacing rules: no two tracks by the same main artist are adjacent, no artist
  * repeats within two slots while another choice exists, and fresh tracks lead over recently played
@@ -213,28 +290,42 @@ function spacedShuffle(pool: readonly Track[], recent: { ids: Set<string>; songs
 }
 
 /**
- * Build a unified Smart Wave queue from every available source: the library (local files, saved
- * online tracks, catalogue), liked tracks, session/search history, favorite/top artists, and the
- * online provider when online. Returns an empty list only when no playable source is available.
- * Never throws on offline or provider failure.
+ * Build a unified My Wave queue anchored to the listener's own rhythm: the library (local files
+ * and saved online tracks), liked tracks, listening history, repeated play counts and favorite
+ * artists, plus online provider tracks from those habitual artists when online. One-off searched
+ * songs stay out (search history is not a source), and the just-played track family is excluded.
+ * Returns an empty list only when no playable source is available. Never throws.
  */
-export async function buildSmartWave(signal?: AbortSignal): Promise<Track[]> {
+export async function buildSmartWave(signal?: AbortSignal, options?: SmartWaveOptions): Promise<Track[]> {
+  const excludeIds = new Set<string>()
+  const excludeFamilies = new Set<string>()
+  if (options?.excludeTrack) {
+    excludeIds.add(options.excludeTrack.id)
+    excludeFamilies.add(trackIdentityKey(options.excludeTrack.artist, options.excludeTrack.title))
+  }
+  const isExcluded = (track: Track) =>
+    excludeIds.has(track.id) || excludeFamilies.has(trackIdentityKey(track.artist, track.title))
+
   const library = useLibrary.getState()
+  const onlineSaved = useOnlineTracks.getState().tracks
+  const libraryById = new Map<string, Track>()
+  for (const track of [...library.tracks, ...onlineSaved]) libraryById.set(track.id, track)
   const likedAt = useLikes.getState().likedAt
   const liked = Object.keys(likedAt)
     .sort((a, b) => likedAt[b] - likedAt[a])
-    .map((id) => library.tracksById[id])
+    .map((id) => libraryById.get(id))
     .filter((track): track is Track => Boolean(track))
   const historyEntries = useHistory.getState().entries
-  const searchEntries = useSearchHistory.getState().entries
   const selected = useArtistOnboarding.getState().selected
 
+  // Owned tracks, liked tracks, saved online tracks and listening history form the local pool.
+  // Search history is left out on purpose: one searched song must not steer the wave.
   const localTracks = dedupeTracks([
     library.tracks,
+    onlineSaved,
     liked,
     historyEntries.map((entry) => entry.track),
-    searchEntries,
-  ])
+  ]).filter((track) => !isExcluded(track) && !isShortTrack(track))
 
   // Keep an onboarding starter cache warm, and fetch it when the library is still empty.
   const seedKey = artistSeedKey(selected)
@@ -256,16 +347,40 @@ export async function buildSmartWave(signal?: AbortSignal): Promise<Track[]> {
     }
   }
 
-  const basePool = localTracks.length > 0 ? localTracks : seedTracks
+  const basePool = (localTracks.length > 0 ? localTracks : seedTracks).filter(
+    (track) => !isExcluded(track) && !isShortTrack(track),
+  )
   if (basePool.length === 0 && selected.length === 0) return []
 
   const preferred = collectPreferredArtists(liked, historyEntries)
-  const onlinePool = await fetchOnlineWithTimeout(preferred, basePool.length > 0, signal)
+  const profile: HabitProfile = {
+    likedIds: new Set(liked.map((track) => track.id)),
+    ownedIds: new Set(libraryById.keys()),
+    preferredKeys: new Set(preferred.map((name) => artistKey(name)).filter(Boolean)),
+  }
+
+  // Full-source rows rank ahead of preview-backed rows; the player upgrades a preview row to its
+  // full-length stream on play.
+  const fullFirst = (tracks: Track[]): Track[] => [
+    ...tracks.filter((track) => !isPreviewTrack(track)),
+    ...tracks.filter((track) => isPreviewTrack(track)),
+  ]
+  const onlinePool = fullFirst(
+    (await fetchOnlineWithTimeout(preferred, basePool.length > 0, signal)).filter(
+      (track) => !isExcluded(track) && !isShortTrack(track),
+    ),
+  )
   if (signal?.aborted) return []
 
-  const localMix = balancedByLanguage(basePool).slice(0, LOCAL_SHARE)
-  const onlineMix = balancedByLanguage(onlinePool).slice(0, ONLINE_SHARE)
+  const localMix = balancedByLanguage(basePool, profile).slice(0, LOCAL_SHARE)
+  const onlineMix = balancedByLanguage(onlinePool, profile).slice(0, ONLINE_SHARE)
   const merged = dedupeTracks([localMix, onlineMix]).slice(0, WAVE_TARGET)
   if (merged.length === 0) return []
-  return spacedShuffle(merged, recentListenKeys())
+
+  // Lead with the listener's own groove: liked, repeated and preferred-artist tracks come first;
+  // exploratory tracks only fill in behind them, and the just-played song stays out.
+  const recent = recentListenKeys()
+  const familiar = merged.filter((track) => isFamiliar(track, profile))
+  const others = merged.filter((track) => !isFamiliar(track, profile))
+  return dedupeTracks([spacedShuffle(familiar, recent), spacedShuffle(others, recent)])
 }

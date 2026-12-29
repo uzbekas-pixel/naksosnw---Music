@@ -1,6 +1,5 @@
 import { useRef, type ReactNode } from 'react'
 import { useDialogFocus } from '@/hooks/useDialogFocus'
-import { useAmbientVideoEnabled } from '@/hooks/useAmbientVideoSetting'
 import { ChevronDownIcon, LyricsIcon } from '@/components/icons'
 import { CheckIcon, EqualizerIcon, GaugeIcon, MoonIcon, QualityIcon, VideoIcon } from '@/components/icons-extra'
 import { IconButton } from '@/components/ui/IconButton'
@@ -99,11 +98,14 @@ function ToolButton({
   icon,
   ariaLabel,
   active = false,
+  pressed,
   onClick,
 }: {
   icon: ReactNode
   ariaLabel: string
   active?: boolean
+  /** Set for a two-state toggle so assistive tech announces the on/off state. */
+  pressed?: boolean
   onClick: () => void
 }) {
   return (
@@ -111,9 +113,12 @@ function ToolButton({
       type="button"
       onClick={onClick}
       aria-label={ariaLabel}
+      aria-pressed={pressed}
       title={ariaLabel}
-      className={`grid flex-1 place-items-center rounded-sm py-3 transition-colors ${
-        active ? 'text-accent' : 'text-dim hover:text-fg'
+      className={`grid min-h-11 min-w-0 flex-1 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none ${
+        active
+          ? 'border-accent/35 bg-accent/10 text-accent'
+          : 'border-white/[0.08] bg-white/[0.03] text-dim hover:border-white/15 hover:bg-white/[0.06] hover:text-fg'
       }`}
     >
       {icon}
@@ -140,7 +145,10 @@ export function PlayerToolRow({
   onOpenSpeed,
   lyricsOpen,
   onToggleLyrics,
-  showVideo,
+  hasVideo = false,
+  videoMode = false,
+  onToggleVideo,
+  section = 'all',
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
@@ -148,48 +156,65 @@ export function PlayerToolRow({
   onOpenSpeed: () => void
   lyricsOpen: boolean
   onToggleLyrics: () => void
-  /** Only true when the current track has a verified ambient video available. */
-  showVideo: boolean
+  /** True when the current track has a verified clip, so the video action is shown. */
+  hasVideo?: boolean
+  videoMode?: boolean
+  onToggleVideo?: () => void
+  /** Render both rows, only the top primary row, or only the bottom quality/sleep row. */
+  section?: 'all' | 'primary' | 'secondary'
 }) {
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
-  // The middle slot adapts to the current view: lyrics opens the lyrics view from the player,
-  // and switches to the ambient video background toggle once the lyrics view is open.
-  const [videoEnabled, setVideoEnabled] = useAmbientVideoEnabled()
+  const showPrimary = section !== 'secondary'
+  const showSecondary = section !== 'primary'
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col gap-1 px-2 py-1">
-      {/* Row 1 — the three primary tools. */}
-      <div className="flex items-stretch gap-1">
+    <div className="mx-auto flex w-full max-w-md flex-col gap-2 px-2 py-1">
+      {/* Row 1 — each primary control has its own individual pill border; no shared outer frame.
+          With a clip the row spans the full width (4 pills); without one it switches to a
+          narrower, centred 3-pill layout so it never looks empty or unbalanced. */}
+      {showPrimary && (
+      <div
+        className={
+          hasVideo && onToggleVideo
+            ? 'flex min-w-0 items-stretch gap-1.5'
+            : 'mx-auto flex w-[86%] max-w-[17rem] min-w-0 items-stretch gap-1.5'
+        }
+      >
         <ToolButton
           icon={<EqualizerIcon size={22} />}
           ariaLabel={t('eq.title')}
           active={eqPreset !== 'flat'}
+          pressed={eqPreset !== 'flat'}
           onClick={onOpenEq}
         />
-        {!lyricsOpen ? (
+        {hasVideo && onToggleVideo && (
+          <ToolButton
+            icon={<VideoIcon size={22} />}
+            ariaLabel={t('player.video')}
+            active={videoMode}
+            pressed={videoMode}
+            onClick={onToggleVideo}
+          />
+        )}
+        {!lyricsOpen && (
           <ToolButton
             icon={<LyricsIcon size={22} />}
             ariaLabel={t('lyrics.toggle')}
-            active={lyricsOpen}
             onClick={onToggleLyrics}
           />
-        ) : showVideo ? (
-          <ToolButton
-            icon={<VideoIcon size={22} />}
-            ariaLabel={t('lyrics.videoBg')}
-            active={videoEnabled}
-            onClick={() => setVideoEnabled(!videoEnabled)}
-          />
-        ) : null}
+        )}
         <ToolButton
           icon={<GaugeIcon size={22} />}
           ariaLabel={t('speed.open')}
           active={vibePreset !== 'normal'}
+          pressed={vibePreset !== 'normal'}
           onClick={onOpenSpeed}
         />
       </div>
-      {/* Row 2 — two secondary tools, centred and the same width as the row above. */}
-      <div className="mx-auto flex w-2/3 items-stretch gap-1">
+      )}
+      {/* Row 2 — sound quality and sleep timer, each with its own individual pill border. */}
+      {showSecondary && (
+      <div className="mx-auto flex w-2/3 items-stretch gap-1.5">
         <ToolButton
           icon={<QualityIcon size={22} />}
           ariaLabel={`${t('quality.title')}: ${qualityBadge}`}
@@ -199,32 +224,26 @@ export function PlayerToolRow({
           icon={<MoonIcon size={22} />}
           ariaLabel={t('sleep.open')}
           active={sleepPreset !== 'off'}
+          pressed={sleepPreset !== 'off'}
           onClick={onOpenSleep}
         />
       </div>
+      )}
     </div>
   )
 }
 
 /**
- * Artwork overlay tools: the video toggle, the `±0.5s` timing-offset control and the secondary
- * audio tools. Revealed by hovering/focusing the album artwork (or tapping it on touch), so the
- * main track controls stay clean and the sheet's bottom edge stays clear on laptops. No lyrics
- * button here: that toggle stays next to the track title.
+ * Desktop artwork overlay tools: equalizer, speed, sound quality and sleep timer, plus the
+ * `±0.5s` lyrics timing-offset control. Revealed by hovering/focusing the cover (or tapping it),
+ * so the desktop sheet stays clear at the bottom. Mobile tools live in the inline tool rows.
  */
 export function PlayerCoverTools({
-  videoEnabled,
-  onToggleVideo,
-  showVideo,
   onOpenEq,
   onOpenQuality,
   onOpenSleep,
   onOpenSpeed,
 }: {
-  videoEnabled: boolean
-  onToggleVideo: () => void
-  /** Only render the video button when the current track has a usable ambient video. */
-  showVideo: boolean
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
@@ -233,9 +252,6 @@ export function PlayerCoverTools({
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
 
   const tools = [
-    ...(showVideo
-      ? [{ icon: <VideoIcon size={20} />, label: t('lyrics.videoBg'), active: videoEnabled, pressed: true, onClick: onToggleVideo }]
-      : []),
     { icon: <EqualizerIcon size={20} />, label: t('eq.title'), active: eqPreset !== 'flat', pressed: false, onClick: onOpenEq },
     { icon: <GaugeIcon size={20} />, label: t('speed.open'), active: vibePreset !== 'normal', pressed: false, onClick: onOpenSpeed },
     { icon: <QualityIcon size={20} />, label: `${t('quality.title')}: ${qualityBadge}`, active: false, pressed: false, onClick: onOpenQuality },
@@ -255,7 +271,7 @@ export function PlayerCoverTools({
             title={tool.label}
             className={`grid h-11 w-11 place-items-center rounded-full border transition-all duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
               tool.active
-                ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_rgba(255,176,32,0.35)]'
+                ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_color-mix(in_srgb,var(--color-accent)_35%,transparent)]'
                 : 'border-white/10 bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
             }`}
           >

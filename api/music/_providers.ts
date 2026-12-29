@@ -28,6 +28,7 @@ export const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': 'Range, Content-Type',
+  'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Length, Content-Range',
   'Cache-Control': 'no-store',
 }
 /** Instances reject requests that don't look like they come from a browser. */

@@ -1,5 +1,10 @@
-import { memo } from 'react'
-import { ChevronDownIcon, ChevronUpIcon, PauseIcon, PlayIcon } from '@/components/icons'
+import { memo, useEffect, useState } from 'react'
+import { ChevronDownIcon, ChevronUpIcon, NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
+import { DownloadIcon, LinkIcon } from '@/components/icons-extra'
+import { getTrackNote, subscribeTrackNotes } from '@/services/trackNotes'
+import { chainFrom, subscribeTrackChains } from '@/services/trackChains'
+import { isTrackTrimmed, subscribeTrimSilence } from '@/services/trimSilence'
+import { isTrackCached, subscribeOfflineCache } from '@/services/offlineCache'
 import { Artwork } from '@/components/player/Artwork'
 import { SwipeToDelete } from '@/components/ui/SwipeToDelete'
 import { formatTime } from '@/lib/format'
@@ -35,6 +40,47 @@ function TrackDuration({ track, isCurrent }: { track: Track; isCurrent: boolean 
   const known = useTrackDuration(track) // [5] library.json value, or measured/probed
   const seconds = isCurrent && live > 0 ? live : known
   return <span className="tnum text-right font-mono text-xs text-dim">{seconds ? formatTime(seconds) : '–:––'}</span>
+}
+
+function useRowTick(subscribe: (listener: () => void) => () => void): void {
+  const [, setTick] = useState(0)
+  useEffect(() => subscribe(() => setTick((value) => value + 1)), [subscribe])
+}
+
+/**
+ * Fixed-width indicator slot (zero layout jump): note > chain > trim > cached. Each badge is
+ * compact and only that small slot re-renders when the feature state changes.
+ */
+function TrackIndicators({ track }: { track: Track }) {
+  const t = useT()
+  useRowTick(subscribeTrackNotes)
+  useRowTick(subscribeTrackChains)
+  useRowTick(subscribeTrimSilence)
+  useRowTick(subscribeOfflineCache)
+  const note = getTrackNote(track)
+  const chain = chainFrom(track)
+  const trimmed = isTrackTrimmed(track)
+  const cached = isTrackCached(track)
+  let icon: React.ReactNode = null
+  let title = ''
+  if (note) {
+    icon = <NoteIcon size={12} />
+    title = `${t('note.badge')}: ${note.text}`
+  } else if (chain) {
+    icon = <LinkIcon size={12} />
+    title = t('chain.badge')
+  } else if (trimmed) {
+    icon = <span aria-hidden="true">✂</span>
+    title = t('trim.badge')
+  } else if (cached) {
+    icon = <DownloadIcon size={12} />
+    title = t('offline.badge')
+  }
+  return (
+    <span title={title || undefined} aria-label={title || undefined} className="grid w-4 shrink-0 place-items-center text-dim/80">
+      {icon}
+    </span>
+  )
 }
 
 /** Muted play count, revealed next to the duration on hover so the row stays uncluttered. */
@@ -134,6 +180,7 @@ export const TrackRow = memo(function TrackRow({
 
       <span className="flex items-center justify-end gap-2.5">
         <TrackPlays plays={plays} />
+        <TrackIndicators track={track} />
         <TrackDuration track={track} isCurrent={isCurrent} />
       </span>
       <span className="flex items-center gap-0.5">

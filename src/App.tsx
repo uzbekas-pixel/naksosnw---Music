@@ -4,6 +4,7 @@ import { AppShell } from '@/components/shell/AppShell'
 import { BackdropLayer } from '@/components/shell/BackdropLayer'
 import { SplashScreen } from '@/components/shell/SplashScreen'
 import { AdminRoute } from '@/components/admin/AdminRoute'
+import { ChatGate } from '@/components/chat/ChatGate'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { NameOnboarding } from '@/components/auth/NameOnboarding'
 import { useAuth } from '@/store/auth'
@@ -24,6 +25,7 @@ const SettingsView = lazy(() => import('@/views/SettingsView').then((m) => ({ de
 const StatsView = lazy(() => import('@/views/StatsView').then((m) => ({ default: m.StatsView })))
 const HubView = lazy(() => import('@/views/HubView').then((m) => ({ default: m.HubView })))
 const ProfileView = lazy(() => import('@/views/ProfileView').then((m) => ({ default: m.ProfileView })))
+const PremiumView = lazy(() => import('@/views/PremiumView').then((m) => ({ default: m.PremiumView })))
 
 export default function App() {
   const available = useAuth((s) => s.available)
@@ -67,6 +69,8 @@ export default function App() {
                 <Route path="stats" element={<StatsView />} />
                 <Route path="hub" element={<HubView />} />
                 <Route path="profile" element={<ProfileView />} />
+                <Route path="premium" element={<PremiumView />} />
+                <Route path="chat" element={<ChatGate />} />
                 <Route path="admin" element={<AdminRoute />} />
               </Route>
               </Routes>

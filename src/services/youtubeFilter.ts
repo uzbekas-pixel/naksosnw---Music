@@ -14,6 +14,7 @@
  */
 
 import {
+  artistCreditMatches,
   cleanArtistName,
   cleanTrackTitle,
   DUPLICATE_WINDOW_SECONDS,
@@ -195,15 +196,19 @@ function normName(value: string): string {
  * falling back to the query's leading words.
  */
 function artistChannelMatch(entry: YouTubeEntry, query: string): boolean {
-  const channel = normName(cleanChannel(entry.channel) ?? '')
+  const rawChannel = cleanChannel(entry.channel) ?? ''
+  const channel = normName(rawChannel)
   if (!channel) return false
   const split = splitArtistTitle(entry.title ?? '')
-  const titleArtist = split.artist ? normName(split.artist) : ''
-  if (titleArtist && (titleArtist === channel || titleArtist.includes(channel) || channel.includes(titleArtist))) {
+  const titleArtist = normName(split.artist ?? '')
+  if (titleArtist && (titleArtist === channel || (split.artist ? artistCreditMatches(split.artist, rawChannel) : false))) {
     return true
   }
-  const q = normName(query)
-  return Boolean(q && q.includes(channel))
+  // The channel must be the query artist itself (every channel word is a query term), never a
+  // partial substring match ("AGA" must not match "Magazine").
+  const channelTokens = channel.split(' ').filter(Boolean)
+  const terms = queryTerms(query)
+  return channelTokens.length > 0 && channelTokens.every((token) => terms.includes(token))
 }
 
 /** Generic re-upload / fan channels and hashtag-stuffed reposts that should sink hard in the ranking. */
@@ -236,12 +241,21 @@ export function queryTerms(query: string): string[] {
   ]
 }
 
+/** Whole-word term match on normalised text; longer terms may match a word prefix. */
+function hasQueryTerm(hay: string, term: string): boolean {
+  for (const word of hay.split(' ')) {
+    if (word === term) return true
+    if (term.length >= 4 && word.startsWith(term)) return true
+  }
+  return false
+}
+
 /** Whether every meaningful query term appears in the given text (allowing filler-free matching). */
 export function textMatchesQuery(text: string, query: string): boolean {
   const terms = queryTerms(query)
   if (terms.length === 0) return true
   const hay = normName(text)
-  return terms.every((term) => hay.includes(term))
+  return terms.every((term) => hasQueryTerm(hay, term))
 }
 
 /**
@@ -258,8 +272,8 @@ function matchesQuery(entry: YouTubeEntry, query: string): boolean {
   const ownerHay = normName(`${artist} ${channel}`)
   const titleHay = normName(title)
   const allHay = normName(`${title} ${artist} ${channel}`)
-  if (!terms.every((term) => allHay.includes(term))) return false
-  return terms.some((term) => ownerHay.includes(term) || titleHay.startsWith(term))
+  if (!terms.every((term) => hasQueryTerm(allHay, term))) return false
+  return terms.some((term) => hasQueryTerm(ownerHay, term) || hasQueryTerm(titleHay, term))
 }
 
 /**
@@ -301,7 +315,7 @@ function relevance(entry: YouTubeEntry, query: string, position: number, targetD
   const terms = queryTerms(query)
   if (terms.length === 1) {
     const { artist } = parseTrackTitle(entry.title ?? '', entry.channel)
-    if (normName(artist).includes(terms[0])) score += 60
+    if (hasQueryTerm(normName(artist), terms[0])) score += 60
   }
 
   // Popular uploads are far likelier to be the real song than an obscure re-upload.

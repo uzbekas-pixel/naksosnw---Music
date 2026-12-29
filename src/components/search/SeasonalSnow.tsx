@@ -38,8 +38,9 @@ export function SeasonalSnow({ active }: { active: boolean }) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
+    const compact = window.innerWidth <= 767
     const rand = seeded(20251225)
-    const flakes: Flake[] = Array.from({ length: 34 }, () => ({
+    const flakes: Flake[] = Array.from({ length: compact ? 16 : 34 }, () => ({
       x: rand(),
       y: rand(),
       r: 0.7 + rand() * 1.7,
@@ -60,7 +61,7 @@ export function SeasonalSnow({ active }: { active: boolean }) {
     const resize = () => {
       const nextWidth = Math.max(1, window.innerWidth)
       const nextHeight = Math.max(1, window.innerHeight)
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      const dpr = Math.min(compact ? 1.5 : 2, window.devicePixelRatio || 1)
       width = nextWidth
       height = nextHeight
       canvas.width = Math.round(nextWidth * dpr)
@@ -101,7 +102,7 @@ export function SeasonalSnow({ active }: { active: boolean }) {
 
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame)
-      if (now - last < 33) return // ~30 fps: smooth drift without heavy CPU use
+      if (now - last < (compact ? 45 : 33)) return // ~30 fps desktop, ~22 fps on phones
       step()
     }
 

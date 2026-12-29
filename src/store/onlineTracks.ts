@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
+import { canPublishGlobally } from '@/lib/adminAccess'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
-import { defaultCover } from '@/services/defaultCovers'
+import { defaultCover, isGeneratedCover } from '@/services/defaultCovers'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
 import { usePlayer } from '@/store/player'
@@ -70,9 +71,9 @@ function youtubeId(id: string): string | null {
  * Applied on every read and add, so a previously saved remote thumbnail is repaired on next launch.
  */
 function withCover(track: Track): Track {
-  // Keep a custom uploaded cover (inline data URL) or a metadata catalogue album cover (https);
-  // only replace missing artwork. A broken remote image falls back to the generated cover in Artwork.
-  if (typeof track.artwork === 'string' && (track.artwork.startsWith('data:image/') || track.artwork.startsWith('https://'))) {
+  // Keep any existing real cover (custom upload, catalogue album cover, library artwork); only
+  // replace missing or generated artwork. A broken remote image falls back in Artwork.
+  if (typeof track.artwork === 'string' && track.artwork.trim() && !isGeneratedCover(track.artwork)) {
     return track
   }
   return { ...track, artwork: defaultCover(track.id) }
@@ -246,6 +247,8 @@ export const useOnlineTracks = create<OnlineTracksState>((set, get) => ({
   },
 
   updateMetadata: async (id, patch) => {
+    // Admin-only: refuse track metadata / cover edits from non-admin callers.
+    if (!canPublishGlobally()) return
     const track = get().tracks.find((t) => t.id === id)
     if (!track) return
 

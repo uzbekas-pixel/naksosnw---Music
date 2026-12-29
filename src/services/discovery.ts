@@ -26,8 +26,11 @@
 import type { Track } from '@/data/types'
 import { currentLanguage, t } from '@/lib/i18n'
 import { defaultCover } from '@/services/defaultCovers'
+import { findFallbackArtwork, preferArtwork } from '@/services/trackArtwork'
+import { isShortTrack } from '@/services/shortTracks'
 import { peek, put } from '@/services/onlineCache'
 import {
+  artistCreditMatches,
   cleanTrackMetadata,
   DUPLICATE_WINDOW_SECONDS,
   foldText,
@@ -38,6 +41,7 @@ import {
   trackIdentityKey,
   variantNoise,
 } from '@/services/trackMetadata'
+import { applyOverride } from '@/services/trackOverrides'
 import {
   isYouTubeUrl,
   parseTrackTitle,
@@ -88,6 +92,13 @@ const ARTIST_QUERY_LIMIT = 30
 const ARTIST_PAGE_LIMIT = 80
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
+/**
+ * How long a public Invidious / Piped host is skipped after a CORS / network / 401 / 403 / 5xx
+ * failure. Stops a dead or blocked mirror from being hammered by searches and video lookups.
+ */
+const INSTANCE_COOLDOWN_MS = 5 * 60 * 1000
+/** Session key so a page refresh in the same tab keeps skipping recently failed public hosts. */
+const INSTANCE_COOLDOWN_KEY = 'monolith:public-instance-cooldown:v1'
 /** Online search/artist/discovery results are cached this long before a background revalidation. */
 const SEARCH_TTL_MS = 12 * 60 * 1000
 /** The free Deezer / iTunes metadata search gets this long before a search proceeds without it. */
@@ -98,12 +109,6 @@ const METADATA_SEARCH_LIMIT = 10
 const MAX_DURATION_TOLERANCE_SECONDS = 15
 /** How long a metadata track -> verified YouTube video mapping stays warm in the session cache. */
 const FULL_LENGTH_MAPPING_TTL_MS = 6 * 60 * 60 * 1000
-/**
- * How long the local extractor gets on its own before the public YouTube providers are started in
- * parallel. A fast backend still wins outright; a slow one can no longer stall the answer.
- */
-const BACKEND_HEAD_START_MS = 1200
-
 /** A `yt-<videoId>` track id: a YouTube track whose stream is re-resolved right before playback. */
 const YT_TRACK_ID = /^yt-([\w-]{11})$/
 
@@ -280,6 +285,10 @@ export async function resolveStreamSrc(
       rememberStream(videoId, url)
       return url
     }
+    // The same-origin proxy already tried this video on the server. Public Invidious / Piped hosts
+    // do not send CORS headers, so a browser fallback only fills the console with CORS errors;
+    // stop here and let the player switch to its embedded YouTube fallback instead.
+    return null
   }
   // The Invidious and Piped families race side by side: whichever returns a usable, not-yet-tried
   // URL first wins, instead of paying Invidious's full timeout before Piped is even asked.
@@ -324,20 +333,9 @@ function cacheFullLength(trackId: string, value: FullLengthStream | null): void 
 
 /* --------------------------- strict artist / title / duration verification --------------------- */
 
-/** Tokens of a folded comparison string. */
-function foldedTokens(value: string): string[] {
-  return foldText(value).split(' ').filter(Boolean)
-}
-
-/** Strict artist ownership: the canonical and candidate artist credits must token-match. */
+/** Strict artist ownership: extreme exact match on the full credit or one primary/featured artist. */
 function artistMatchesExpected(candidateArtist: string, expectedArtist: string): boolean {
-  const candidate = foldedTokens(candidateArtist)
-  const expected = foldedTokens(expectedArtist)
-  if (candidate.length === 0 || expected.length === 0) return false
-  if (normalizeArtist(candidateArtist) === normalizeArtist(expectedArtist)) return true
-  const candidateSet = new Set(candidate)
-  const expectedSet = new Set(expected)
-  return expected.every((token) => candidateSet.has(token)) || candidate.every((token) => expectedSet.has(token))
+  return artistCreditMatches(candidateArtist, expectedArtist)
 }
 
 /** Strict title match on the canonical core title (folds punctuation, feat, sequel and edits). */
@@ -453,7 +451,7 @@ function mergeMetadataWithProvider(metadata: Track[], provider: Track[]): Track[
           src: full.src,
           title: meta.title,
           artist: meta.artist,
-          artwork: meta.artwork ?? full.artwork,
+          artwork: preferArtwork(meta.artwork, full.artwork),
           duration: meta.duration ?? full.duration,
         }
         out.push(carryQuality(meta, merged))
@@ -518,6 +516,7 @@ export async function resolveFullLength(
   const candidates = results.filter(
     (row) =>
       !isPreviewTrack(row) &&
+      !isShortTrack(row) &&
       songMatchesCanonical(row, canonical) &&
       durationMatchesOfficial(row.duration, targetDuration) &&
       !isNoisyUploadTitle(row.title, title),
@@ -553,29 +552,134 @@ export interface ImportResult {
   tracks: Track[]
 }
 
+/** Cooldown expiry per public Invidious / Piped origin (origin -> epoch ms). */
+const instanceCooldownUntil = new Map<string, number>()
+let instanceCooldownsLoaded = false
+
+/** Normalize a host or URL to its origin so paths never split one instance into several keys. */
+function instanceOrigin(hostOrUrl: string): string {
+  try {
+    return new URL(hostOrUrl).origin
+  } catch {
+    return hostOrUrl.replace(/\/+$/, '')
+  }
+}
+
+function loadInstanceCooldowns(): void {
+  if (instanceCooldownsLoaded) return
+  instanceCooldownsLoaded = true
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    const raw = sessionStorage.getItem(INSTANCE_COOLDOWN_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return
+    const now = Date.now()
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'number' && Number.isFinite(value) && value > now) {
+        instanceCooldownUntil.set(key, Math.min(value, now + INSTANCE_COOLDOWN_MS))
+      }
+    }
+  } catch {
+    /* storage disabled or corrupt: keep memory-only cooldowns */
+  }
+}
+
+function persistInstanceCooldowns(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    const now = Date.now()
+    const record: Record<string, number> = {}
+    for (const [key, until] of instanceCooldownUntil) {
+      if (until > now) record[key] = until
+      else instanceCooldownUntil.delete(key)
+    }
+    if (Object.keys(record).length === 0) sessionStorage.removeItem(INSTANCE_COOLDOWN_KEY)
+    else sessionStorage.setItem(INSTANCE_COOLDOWN_KEY, JSON.stringify(record))
+  } catch {
+    /* storage disabled: keep memory-only cooldowns */
+  }
+}
+
+/** True while a public host is in cooldown after a recent failure. */
+function isInstanceCooling(hostOrUrl: string): boolean {
+  loadInstanceCooldowns()
+  const key = instanceOrigin(hostOrUrl)
+  const until = instanceCooldownUntil.get(key)
+  if (until === undefined) return false
+  if (until > Date.now()) return true
+  instanceCooldownUntil.delete(key)
+  persistInstanceCooldowns()
+  return false
+}
+
+/** Skip a public host for a few minutes after it fails or blocks browser requests. */
+function coolDownInstance(hostOrUrl: string): void {
+  loadInstanceCooldowns()
+  const key = instanceOrigin(hostOrUrl)
+  const now = Date.now()
+  instanceCooldownUntil.set(key, now + INSTANCE_COOLDOWN_MS)
+  if (instanceCooldownUntil.size > 32) {
+    for (const [entry, until] of instanceCooldownUntil) {
+      if (until <= now) instanceCooldownUntil.delete(entry)
+    }
+  }
+  persistInstanceCooldowns()
+}
+
 /**
  * GET + parse, with a hard timeout. Any failure — offline, CORS, an error payload — resolves null.
  * An optional `signal` lets a caller cancel the request too: aborting it (a superseded search, a
- * losing race) resolves null immediately instead of waiting out the timeout.
+ * losing race) resolves null immediately instead of waiting out the timeout. When `instance` is
+ * given, a CORS / network / timeout / 401 / 403 / 429 / 5xx failure puts that public host into a
+ * short cooldown, so later lookups skip it quietly instead of repeating noisy failed requests.
  */
-async function getJson<T>(url: string, timeoutMs = TIMEOUT_MS, signal?: AbortSignal): Promise<T | null> {
+async function getJson<T>(
+  url: string,
+  timeoutMs = TIMEOUT_MS,
+  signal?: AbortSignal,
+  instance?: string,
+): Promise<T | null> {
   if (signal?.aborted) return null
+  if (instance && isInstanceCooling(instance)) return null
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort)
+  const noteFailure = (status?: number) => {
+    networkFailures++
+    if (!instance) return
+    // A losing race or user cancellation aborts the request; that is not a dead host.
+    if (!timedOut && signal?.aborted) {
+      const reason = (signal as AbortSignal & { reason?: unknown }).reason
+      if (reason !== 'timeout') return
+    }
+    if (status === undefined || status === 401 || status === 403 || status === 429 || status >= 500) {
+      coolDownInstance(instance)
+    }
+  }
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
     if (!res.ok) {
-      networkFailures++
+      noteFailure(res.status)
       return null
     }
-    const data = (await res.json()) as (T & { error?: unknown }) | null
+    let data: (T & { error?: unknown }) | null
+    try {
+      data = (await res.json()) as (T & { error?: unknown }) | null
+    } catch {
+      noteFailure()
+      return null
+    }
     // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
     if (!data || typeof data !== 'object' || 'error' in data) return null
     return data
   } catch {
-    networkFailures++
+    noteFailure()
     return null
   } finally {
     clearTimeout(timer)
@@ -607,14 +711,18 @@ async function firstSuccess<T>(
   run: (host: string, signal: AbortSignal) => Promise<T | null>,
   signal?: AbortSignal,
 ): Promise<{ host: string; value: T } | null> {
-  if (hosts.length === 0 || signal?.aborted) return null
-  const controllers = hosts.map(() => new AbortController())
-  const timers = controllers.map((controller) => setTimeout(() => controller.abort(), MIRROR_TIMEOUT_MS))
+  // Skip public hosts that failed recently; when every host is cooling, fail quietly at once.
+  const healthy = hosts.filter((host) => !isInstanceCooling(host))
+  if (healthy.length === 0 || signal?.aborted) return null
+  const controllers = healthy.map(() => new AbortController())
+  const timers = controllers.map((controller) =>
+    setTimeout(() => controller.abort('timeout'), MIRROR_TIMEOUT_MS),
+  )
   const onOuterAbort = () => controllers.forEach((controller) => controller.abort())
   signal?.addEventListener('abort', onOuterAbort)
   try {
     return await Promise.any(
-      hosts.map(async (host, i) => {
+      healthy.map(async (host, i) => {
         const value = await run(host, controllers[i].signal)
         if (value === null) throw new Error('no result')
         return { host, value }
@@ -624,25 +732,9 @@ async function firstSuccess<T>(
     return null
   } finally {
     for (const timer of timers) clearTimeout(timer)
-    for (const controller of controllers) controller.abort()
+    for (const controller of controllers) controller.abort('race')
     signal?.removeEventListener('abort', onOuterAbort)
   }
-}
-
-/**
- * Resolve with `promise`'s value, or with `fallback` once `ms` elapses — whichever comes first. Lets a
- * best-effort lookup (the search oracles) race a short deadline without ever being able to stall the
- * caller, which proceeds on its own results the moment the deadline passes.
- */
-function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return new Promise<T>((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
-    const settle = (value: T) => {
-      clearTimeout(timer)
-      resolve(value)
-    }
-    promise.then(settle, () => settle(fallback))
-  })
 }
 
 /**
@@ -669,11 +761,13 @@ async function firstNonEmpty<T>(promises: Array<Promise<T[]>>): Promise<T[]> {
 /* ------------------------------------ Deezer (chart + previews) --------------------------------- */
 
 interface DeezerArtist {
+  id?: number
   name?: string
 }
 
 interface DeezerAlbum {
   title?: string
+  cover_xl?: string
   cover_big?: string
   cover_medium?: string
 }
@@ -706,6 +800,7 @@ interface DeezerAlbumDetail extends DeezerTrackList {
 
 interface ItunesTrack {
   trackId?: number
+  artistId?: number
   artistName?: string
   trackName?: string
   previewUrl?: string
@@ -738,6 +833,7 @@ function itunesToTrack(hit: ItunesTrack): Track | null {
     artwork: artwork?.startsWith('https://') ? artwork : defaultCover(id),
     duration: hit.trackTimeMillis && hit.trackTimeMillis > 0 ? Math.round(hit.trackTimeMillis / 1000) : undefined,
     online: true,
+    ...(hit.artistId ? { artistId: `itunes:${hit.artistId}` } : {}),
     ...(Number.isFinite(parsedRelease) && parsedRelease > 0 ? { releaseDate: parsedRelease } : {}),
   })
 }
@@ -758,7 +854,7 @@ async function itunesSearch(query: string, limit: number, signal?: AbortSignal):
 function toTrack(dz: DeezerTrack): Track | null {
   if (!dz.id || !dz.title || !dz.preview) return null
   const id = `dz-${dz.id}`
-  const artwork = dz.album?.cover_big || dz.album?.cover_medium
+  const artwork = dz.album?.cover_xl || dz.album?.cover_big || dz.album?.cover_medium
   return sanitizeTrack({
     id,
     title: dz.title,
@@ -770,6 +866,7 @@ function toTrack(dz: DeezerTrack): Track | null {
     // matching YouTube video's length against the official track duration.
     duration: dz.duration && dz.duration > 0 ? dz.duration : undefined,
     online: true,
+    ...(dz.artist?.id ? { artistId: `deezer:${dz.artist.id}` } : {}),
   })
 }
 
@@ -799,35 +896,63 @@ export async function searchTracks(query: string, limit = PAGE_LIMIT, signal?: A
  * falls back to iTunes' general recent-music search; dated rows are never synthesized. Results are
  * cached with the same tiers as other online lookups.
  */
-const NEW_RELEASE_TTL_MS = 15 * 60 * 1000
+const NEW_RELEASE_TTL_MS = 30 * 60 * 1000
 
+/** Day bucket (local date), so a new day never reuses yesterday's cached shelf. */
+function releaseDayBucket(): string {
+  const now = new Date()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * New Releases shelf: uses the iTunes Search catalogue because its song rows carry a real ISO
+ * `releaseDate`. Each preferred artist is queried with the plain name AND with the current year,
+ * because iTunes ranks by relevance and the plain name alone keeps returning the same top-20
+ * catalogue forever. All rows then merge, keep only verified artist matches with a real release
+ * date, drop songs already outside the recent window, dedupe by song and sort newest first.
+ *
+ * The cache key includes today's date, so the shelf refreshes cleanly each day instead of
+ * sticking to old entries. Stale entries revalidate; failures fall back to the previous list.
+ */
 export async function searchNewReleases(
   preferredArtists: string[],
   limit = 10,
   signal?: AbortSignal,
 ): Promise<Track[]> {
   const artists = Array.from(new Set(preferredArtists.map((name) => name.trim()).filter(Boolean))).slice(0, 4)
-  const key = `new-releases:${limit}:${artists.join('|').toLowerCase()}`
+  const year = new Date().getFullYear()
+  const day = releaseDayBucket()
+  const key = `new-releases:v2:${day}:${limit}:${artists.join('|').toLowerCase()}`
   const hit = peek<Track[]>(key, NEW_RELEASE_TTL_MS)
   if (hit && !hit.stale) return hit.value
 
   const load = async (requestSignal?: AbortSignal): Promise<Track[]> => {
     let picks: Track[] = []
     if (artists.length > 0) {
-      const settled = await Promise.allSettled(artists.map((name) => itunesSearch(name, 20, requestSignal)))
-      for (let i = 0; i < settled.length; i++) {
-        const result = settled[i]
+      // Plain name, current year and recent-single wording widen the relevance page so fresh
+      // releases surface instead of the same old top-20 songs every time.
+      const requests = artists.flatMap((name) => [
+        itunesSearch(name, 50, requestSignal).then((rows) => ({ expected: name, rows })),
+        itunesSearch(`${name} ${year}`, 25, requestSignal).then((rows) => ({ expected: name, rows })),
+        itunesSearch(`${name} new single`, 15, requestSignal).then((rows) => ({ expected: name, rows })),
+      ])
+      const settled = await Promise.allSettled(requests)
+      for (const result of settled) {
         if (result.status !== 'fulfilled') continue
-        const expected = artists[i]
-        for (const track of result.value) {
+        const { expected, rows } = result.value
+        for (const track of rows) {
           if (typeof track.releaseDate !== 'number' || !Number.isFinite(track.releaseDate)) continue
+          // Ignore far-future placeholder dates providers sometimes report.
+          if (track.releaseDate > Date.now() + 7 * 24 * 60 * 60 * 1000) continue
           if (!artistMatchesExpected(track.artist, expected)) continue
           picks.push(track)
         }
       }
     }
     if (picks.length === 0) {
-      const fallback = await itunesSearch('new music releases', 25, requestSignal).catch(() => [])
+      const fallback = await itunesSearch(`new music releases ${year}`, 30, requestSignal).catch(() => [])
       picks = fallback.filter(
         (track) => typeof track.releaseDate === 'number' && Number.isFinite(track.releaseDate),
       )
@@ -934,16 +1059,31 @@ async function audiusOrigin(signal?: AbortSignal): Promise<string | null> {
   return audiusHost
 }
 
+/** Largest https artwork URL an Audius row carries, if any. */
+function audiusArtwork(artwork: Record<string, string> | null | undefined): string | undefined {
+  if (!artwork) return undefined
+  for (const key of ['1000x1000', '480x480', '640x640', 'large', 'medium', '150x150', 'small']) {
+    const value = artwork[key]
+    if (typeof value === 'string' && value.startsWith('https://')) return value
+  }
+  for (const value of Object.values(artwork)) {
+    if (typeof value === 'string' && value.startsWith('https://')) return value
+  }
+  return undefined
+}
+
 function audiusToTrack(host: string, tr: AudiusTrack): Track | null {
   if (!tr.id || !tr.title || tr.is_delete || tr.is_streamable === false) return null
   const id = `au-${tr.id}`
+  const cover = audiusArtwork(tr.artwork)
   return sanitizeTrack({
     id,
     title: tr.title,
     artist: tr.user?.name ?? tr.user?.handle ?? t('fallback.unknownArtist'),
     // The stream endpoint redirects to the content node; the audio element follows it for us.
     src: `${host}/v1/tracks/${tr.id}/stream?app_name=${AUDIUS_APP}`,
-    artwork: defaultCover(id),
+    // Keep the provider's real release cover; the generated cover is only a last resort.
+    artwork: cover ?? defaultCover(id),
     duration: tr.duration && tr.duration > 0 ? tr.duration : undefined,
     online: true,
   })
@@ -1175,7 +1315,12 @@ async function invidiousResolve(
   const winner = await firstSuccess(
     prefer(INVIDIOUS_INSTANCES, invidiousPreferred),
     async (host, attempt) => {
-      const data = await getJson<InvidiousVideo>(`${host}/api/v1/videos/${id}?local=true`, MIRROR_TIMEOUT_MS, attempt)
+      const data = await getJson<InvidiousVideo>(
+        `${host}/api/v1/videos/${id}?local=true`,
+        MIRROR_TIMEOUT_MS,
+        attempt,
+        host,
+      )
       const audio = (data?.adaptiveFormats ?? []).filter((f) => (f.type ?? '').startsWith('audio'))
       const best = bestAudio(audio, (f) => f.type, (f) => Number(f.bitrate ?? 0))
       if (!best?.url || exclude.has(best.url)) return null
@@ -1201,7 +1346,7 @@ async function pipedResolve(
   const winner = await firstSuccess(
     prefer(PIPED_INSTANCES, pipedPreferred),
     async (host, attempt) => {
-      const data = await getJson<PipedStreams>(`${host}/streams/${id}`, MIRROR_TIMEOUT_MS, attempt)
+      const data = await getJson<PipedStreams>(`${host}/streams/${id}`, MIRROR_TIMEOUT_MS, attempt, host)
       const audio = (data?.audioStreams ?? []).filter((s) => (s.mimeType ?? '').startsWith('audio'))
       const best = bestAudio(audio, (s) => s.mimeType, (s) => s.bitrate ?? 0)
       if (!best?.url || exclude.has(best.url)) return null
@@ -1334,28 +1479,27 @@ async function invidiousSearch(query: string, limit: number, signal?: AbortSigna
   const winner = await firstSuccess(
     prefer(INVIDIOUS_INSTANCES, invidiousPreferred),
     async (host, attempt) => {
-      const data = await Promise.all(
-        Array.from({ length: pages }, (_, index) =>
-          getJson<InvidiousSearchItem[]>(
-            `${host}/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance&page=${index + 1}`,
-            MIRROR_TIMEOUT_MS,
-            attempt,
-          ),
-        ),
-      )
-      if (!Array.isArray(data[0])) return null
       const seen = new Set<string>()
       const entries: YouTubeEntry[] = []
-      for (const page of data) {
-        if (!Array.isArray(page)) continue
+      // Fetch page by page and stop at once when the instance fails or returns an empty page.
+      for (let index = 0; index < pages; index++) {
+        if (attempt.aborted || signal?.aborted || entries.length >= ask) break
+        const page = await getJson<InvidiousSearchItem[]>(
+          `${host}/api/v1/search?q=${encodeURIComponent(query)}&type=video&sort_by=relevance&page=${index + 1}`,
+          MIRROR_TIMEOUT_MS,
+          attempt,
+          host,
+        )
+        if (!Array.isArray(page) || page.length === 0) break
         for (const item of page) {
           const entry = invidiousItemToEntry(item)
           if (!entry.videoId || seen.has(entry.videoId)) continue
           seen.add(entry.videoId)
           entries.push(entry)
+          if (entries.length >= ask) break
         }
       }
-      return entries.length > 0 ? entries.slice(0, ask) : null
+      return entries.length > 0 ? entries : null
     },
     signal,
   )
@@ -1385,7 +1529,7 @@ async function pipedSearch(query: string, limit: number, signal?: AbortSignal): 
   const winner = await firstSuccess(
     prefer(PIPED_INSTANCES, pipedPreferred),
     async (host, attempt) => {
-      const data = await getJson<PipedSearchResponse>(`${host}${path}`, MIRROR_TIMEOUT_MS, attempt)
+      const data = await getJson<PipedSearchResponse>(`${host}${path}`, MIRROR_TIMEOUT_MS, attempt, host)
       const items = data?.items
       if (!Array.isArray(items)) return null
       const entries = items.slice(0, ask).map(pipedItemToEntry).filter((e): e is YouTubeEntry => e !== null)
@@ -1530,8 +1674,14 @@ async function youtubeSearch(
  * `list=` id but no single video id, so a playlist import no longer fails outright.
  */
 async function youtubePlaylistTracks(listId: string): Promise<ImportResult | null> {
-  for (const host of INVIDIOUS_INSTANCES) {
-    const data = await getJson<InvidiousPlaylist>(`${host}/api/v1/playlists/${listId}`)
+  for (const host of prefer(INVIDIOUS_INSTANCES, invidiousPreferred)) {
+    if (isInstanceCooling(host)) continue
+    const data = await getJson<InvidiousPlaylist>(
+      `${host}/api/v1/playlists/${listId}`,
+      TIMEOUT_MS,
+      undefined,
+      host,
+    )
     const videos = data?.videos
     if (!Array.isArray(videos) || videos.length === 0) continue
     const tracks = videos.map(invidiousItemToEntry).map(youtubeEntryToTrack).filter((t): t is Track => t !== null)
@@ -1539,8 +1689,14 @@ async function youtubePlaylistTracks(listId: string): Promise<ImportResult | nul
       return { name: data?.title ?? t('fallback.youtubePlaylist'), tracks: normalizeResults(tracks, tracks.length, '') }
     }
   }
-  for (const host of PIPED_INSTANCES) {
-    const data = await getJson<PipedPlaylist>(`${host}/playlists/${listId}`)
+  for (const host of prefer(PIPED_INSTANCES, pipedPreferred)) {
+    if (isInstanceCooling(host)) continue
+    const data = await getJson<PipedPlaylist>(
+      `${host}/playlists/${listId}`,
+      TIMEOUT_MS,
+      undefined,
+      host,
+    )
     const streams = data?.relatedStreams
     if (!Array.isArray(streams) || streams.length === 0) continue
     const tracks = streams
@@ -1603,7 +1759,8 @@ export interface SearchOptions {
   category?: boolean
 }
 
-export async function searchOnline(
+/** Apply admin title / artist / cover edits to search output, whatever the cache or provider held. */
+async function searchOnlineRaw(
   query: string,
   limit = PAGE_LIMIT,
   signal?: AbortSignal,
@@ -1658,12 +1815,65 @@ export async function searchOnline(
   return request.catch(() => hit?.value ?? [])
 }
 
+/** How long the catalogue cover lookup may take before it quietly returns nothing. */
+const ARTWORK_LOOKUP_TIMEOUT_MS = 3500
+
+/**
+ * Real cover lookup for a track that has no usable artwork: asks the Deezer and iTunes metadata
+ * catalogues for the same song (matched by normalized title + artist) and returns the best usable
+ * cover URL they hold. It never returns a generated cover and never throws; offline or a slow
+ * provider returns undefined so the caller keeps its existing fallback.
+ */
+export async function searchOnlineArtwork(
+  track: Track,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return undefined
+  if (signal?.aborted) return undefined
+  const { title, artist } = cleanTrackMetadata(track.title, track.artist)
+  if (!title) return undefined
+  const query = [artist, title].filter(Boolean).join(' ').trim()
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = globalThis.setTimeout(() => controller.abort(), ARTWORK_LOOKUP_TIMEOUT_MS)
+  try {
+    const [deezer, itunes] = await Promise.all([
+      searchTracks(query, 6, controller.signal).catch(() => [] as Track[]),
+      itunesSearch(query, 6, controller.signal).catch(() => [] as Track[]),
+    ])
+    if (controller.signal.aborted) return undefined
+    const pool = [...deezer, ...itunes]
+    // A bare copy without its own artwork or album, so the matcher only scores the fresh catalogue
+    // rows by normalized title + artist (primary-artist overlap covers collaboration credits).
+    const bare: Track = { id: track.id, title: track.title, artist: track.artist, src: track.src }
+    return findFallbackArtwork(bare, pool, {})
+  } catch {
+    return undefined
+  } finally {
+    globalThis.clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/** Search online, with current admin edits applied to every returned track. */
+export async function searchOnline(
+  query: string,
+  limit = PAGE_LIMIT,
+  signal?: AbortSignal,
+  targetDuration = 0,
+  options: SearchOptions = {},
+): Promise<Track[]> {
+  const tracks = await searchOnlineRaw(query, limit, signal, targetDuration, options)
+  return tracks.map(applyOverride)
+}
+
 /**
  * Search with an explicit failure flag for the search UI. Same provider chain as `searchOnline`, but
  * reports `failed: true` when the query produced nothing because the providers/network failed (as
  * opposed to a genuine empty result).
  */
-export async function searchOnlineChecked(
+async function searchOnlineCheckedRaw(
   query: string,
   signal?: AbortSignal,
 ): Promise<{ tracks: Track[]; failed: boolean }> {
@@ -1685,6 +1895,15 @@ export async function searchOnlineChecked(
   }
 }
 
+/** Search online with a failure flag, with current admin edits applied to every returned track. */
+export async function searchOnlineChecked(
+  query: string,
+  signal?: AbortSignal,
+): Promise<{ tracks: Track[]; failed: boolean }> {
+  const result = await searchOnlineCheckedRaw(query, signal)
+  return { ...result, tracks: result.tracks.map(applyOverride) }
+}
+
 /** In-flight searches by cache key, so two callers asking the same thing share one request. */
 const inflightSearches = new Map<string, Promise<Track[]>>()
 
@@ -1700,7 +1919,8 @@ function searchCacheKey(query: string, limit: number, targetDuration = 0, option
  * it at 0 ms and let `searchOnline` revalidate in the background.
  */
 export function peekOnlineSearch(query: string, limit = PAGE_LIMIT, targetDuration = 0): Track[] | null {
-  return peek<Track[]>(searchCacheKey(query, limit, targetDuration), SEARCH_TTL_MS)?.value ?? null
+  const cached = peek<Track[]>(searchCacheKey(query, limit, targetDuration), SEARCH_TTL_MS)?.value
+  return cached ? cached.map(applyOverride) : null
 }
 
 /** The widened queries an artist profile runs: the name itself plus clean-audio and catalogue terms. */
@@ -1789,18 +2009,10 @@ async function providerTracks(
   // Only ask the local extractor when its health probe says it is there: a static deploy otherwise
   // waits out the whole backend timeout on every single search.
   if (await backendAvailable()) {
-    const fromBackend = backendSearch(query, limit, signal, targetDuration, category)
-    // Short head start for the local extractor; when it is slow, the public providers start in
-    // parallel and the first non-empty answer wins, so one slow provider cannot stall the search.
-    const quick = await withDeadline(fromBackend, BACKEND_HEAD_START_MS, null as Track[] | null)
-    if (quick && quick.length > 0) return quick
-    const raced = await firstNonEmpty([
-      withDeadline(fromBackend, BACKEND_TIMEOUT_MS - BACKEND_HEAD_START_MS, null as Track[] | null).then(
-        (tracks) => tracks ?? [],
-      ),
-      youtubeSearch(query, limit, signal, targetDuration, category),
-    ])
-    if (raced.length > 0) return raced
+    // Use the same-origin backend only. Racing the public browser providers here was the source of
+    // the production CORS errors (`yewtu.be`, `invidious.nerdvpn.de`, `inv.nadeko.net`).
+    const fromBackend = await backendSearch(query, limit, signal, targetDuration, category)
+    if (fromBackend && fromBackend.length > 0) return fromBackend
   } else {
     const youtube = await youtubeSearch(query, limit, signal, targetDuration, category)
     if (youtube.length > 0) return youtube

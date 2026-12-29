@@ -2,9 +2,16 @@ import { engine } from '@/audio/engine'
 import { youtubeAudio } from '@/audio/youtube'
 import { activateAudioGraph } from '@/audio/graph'
 import { initCrossfade } from '@/audio/crossfade'
+import { initAmbientMixer } from '@/audio/ambientMixer'
 import { initPrefetch } from '@/audio/prefetch'
+import { initAcousticProfiles } from '@/services/acousticProfiles'
+import { syncAudioBalance } from '@/services/audioBalance'
+import { initTrimSilence } from '@/services/trimSilence'
+import { initOfflineCache } from '@/services/offlineCache'
+import { initDiscoveryJournal } from '@/services/discoveryJournal'
 import { startOutputGuard } from '@/audio/outputGuard'
 import { startStatsTracking } from '@/audio/statsTracker'
+import { clearPlaybackIntent, isPlaybackWanted } from '@/audio/playbackIntent'
 import {
   clearPositionState,
   registerActions,
@@ -82,9 +89,13 @@ export function initAudio() {
   }
 
   // Online stream stall watchdog: give a buffering source a few seconds to recover by itself, then
-  // reload/reselect its URL at the live position using the existing player source.
+  // reload/reselect its URL at the live position using the existing player source. Bounded per
+  // track so a dead network can never cause an endless reload loop or battery drain in the
+  // background; the budget resets on the next track or the next explicit user play.
   const STALL_RECOVERY_MS = 8000
+  const MAX_STALL_RECOVERIES = 4
   let recoverTimer = 0
+  let stallRecoveries = 0
   const clearRecovery = () => {
     if (!recoverTimer) return
     window.clearTimeout(recoverTimer)
@@ -93,13 +104,16 @@ export function initAudio() {
   const scheduleRecovery = () => {
     if (recoverTimer) return
     const state = usePlayer.getState()
-    if (!state.current || state.status !== 'playing') return
+    if (!state.current || state.status !== 'playing' || !isPlaybackWanted()) return
     // Only streamed sources need network recovery; a local file stalling is not fixed by reloading.
     if (!state.current.online && youtubeAudio.activeVideoId === null) return
     recoverTimer = window.setTimeout(() => {
       recoverTimer = 0
       const latest = usePlayer.getState()
-      if (latest.current && latest.status === 'playing') latest.recoverStream()
+      if (!latest.current || latest.status !== 'playing' || !isPlaybackWanted()) return
+      if (stallRecoveries >= MAX_STALL_RECOVERIES) return
+      stallRecoveries++
+      latest.recoverStream()
     }, STALL_RECOVERY_MS)
   }
 
@@ -110,8 +124,15 @@ export function initAudio() {
     if (Date.now() - lastPositionSync >= 1000) syncPosition()
   })
   engine.on('seeked', () => progress.setTime(engine.currentTime))
-  engine.on('loadedmetadata', () => progress.setDuration(engine.duration))
-  engine.on('durationchange', () => progress.setDuration(engine.duration))
+  engine.on('loadedmetadata', () => {
+    progress.setDuration(engine.duration)
+    // A normal stream that reports a 30-second clip is a preview, not the song: skip it.
+    usePlayer.getState().handlePlaybackDuration(engine.duration)
+  })
+  engine.on('durationchange', () => {
+    progress.setDuration(engine.duration)
+    usePlayer.getState().handlePlaybackDuration(engine.duration)
+  })
   engine.on('progress', () => progress.setBuffered(engine.bufferedEnd))
 
   // 3b. Hidden IFrame fallback -> player / progress. Wired like the engine, so a track that fell
@@ -126,13 +147,25 @@ export function initAudio() {
     progress.setTime(youtubeAudio.currentTime)
     if (youtubeAudio.activeVideoId !== null) syncPosition()
   })
-  youtubeAudio.on('duration', () => progress.setDuration(youtubeAudio.duration))
+  youtubeAudio.on('duration', () => {
+    progress.setDuration(youtubeAudio.duration)
+    usePlayer.getState().handlePlaybackDuration(youtubeAudio.duration)
+  })
 
   // 4. Media Session: lock-screen buttons call the SAME store actions as the UI. The ±10s skip
   //    buttons seek relative to whichever source is live (the element or the hidden iframe).
   registerActions({
     play: () => usePlayer.getState().play(),
     pause: () => usePlayer.getState().pause(),
+    stop: () => {
+      // Stop clears the play intent and rewinds to the start; the lock-screen controls and scrubber
+      // are synced through the normal store/position updates.
+      const player = usePlayer.getState()
+      player.pause()
+      player.seek(0)
+      progress.setTime(0)
+      syncPosition()
+    },
     next: () => usePlayer.getState().next(),
     previous: () => usePlayer.getState().prev(),
     seekTo: (s) => usePlayer.getState().seek(s),
@@ -151,7 +184,10 @@ export function initAudio() {
   usePlayer.subscribe((state, prev) => {
     const trackChanged = state.current !== prev.current
     const contextChanged = state.current !== null && state.context !== prev.context
-    if (trackChanged) clearRecovery()
+    if (trackChanged) {
+      clearRecovery()
+      stallRecoveries = 0
+    }
     if (trackChanged || contextChanged) {
       if (trackChanged) clearPositionState()
       setMetadata(state.current, state.current ? metadataFor(state.current, state.context) : undefined)
@@ -192,24 +228,43 @@ export function initAudio() {
   youtubeAudio.on('ended', clearRecovery)
   youtubeAudio.on('error', clearRecovery)
 
-  // 7. Background transitions: keep the hidden iframe's silent audio session armed, and when the
-  //    page returns to the foreground recover an unexpected pause that the OS applied while hidden.
-  //    A pause requested by the user (status 'paused') is never overridden.
-  document.addEventListener('visibilitychange', () => {
-    if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
+  // 7. Background transitions: hiding the page never pauses or tears down the active source. The
+  //    hidden iframe's silent audio session stays armed, and on every return path (visibility,
+  //    pageshow, unfreeze/resume, network back, focus) reconcile the live source with the
+  //    listener's play intent — resuming an OS/network pause through the SAME source and recovering
+  //    a stream that made no progress while hidden. An explicit user pause clears the intent and is
+  //    never overridden.
+  let hiddenAt = 0
+  let hiddenPos = 0
+  const activeTime = () =>
+    youtubeAudio.activeVideoId !== null ? youtubeAudio.currentTime : engine.currentTime
+
+  const reconcileForeground = () => {
     if (document.visibilityState !== 'visible') return
+    if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
     const player = usePlayer.getState()
+    const wanted = isPlaybackWanted() && player.current !== null
+    const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0
+    const stalledWhileHidden =
+      awayMs > 12_000 && Math.abs(activeTime() - hiddenPos) < 1 && player.current?.online === true
+    hiddenAt = 0
     // The hidden IFrame is the source: the engine's fields are stale, so read from the iframe and
     // keep both the UI store and the lock-screen scrubber in sync with its real play state.
     if (youtubeAudio.activeVideoId !== null) {
       progress.setTime(youtubeAudio.currentTime)
       progress.setDuration(youtubeAudio.duration)
       if (player.current && !youtubeAudio.hasFailed) {
-        const shouldPlay = player.status === 'playing' && youtubeAudio.paused
-        usePlayer.setState({ status: youtubeAudio.paused ? 'paused' : 'playing' })
-        if (shouldPlay) {
-          youtubeAudio.resume()
+        if (youtubeAudio.paused) {
+          if (wanted) {
+            usePlayer.setState({ status: 'playing', loading: false })
+            youtubeAudio.resume()
+          } else {
+            usePlayer.setState({ status: 'paused', loading: false })
+          }
+        } else if (player.status !== 'playing') {
           usePlayer.setState({ status: 'playing' })
+        } else if (wanted && stalledWhileHidden) {
+          player.recoverStream()
         }
       }
       syncPosition()
@@ -219,21 +274,53 @@ export function initAudio() {
     progress.setDuration(engine.duration)
     progress.setBuffered(engine.bufferedEnd)
     if (player.current && !engine.isSwitching && !engine.ended) {
-      const shouldResume = player.status === 'playing' && engine.paused && !engine.failed
-      usePlayer.setState({ status: engine.paused ? 'paused' : 'playing' })
-      if (shouldResume) {
+      if (engine.paused && wanted && !engine.failed) {
         // Resume through the same element (keeps mobile background-playback permission) after an
         // OS/network interruption paused an online stream in the background.
+        usePlayer.setState({ status: 'playing', loading: false })
         void engine.play().then((result) => {
-          if (result === 'blocked') usePlayer.setState({ status: 'paused', loading: false })
+          if (result === 'blocked') {
+            clearPlaybackIntent()
+            usePlayer.setState({ status: 'paused', loading: false })
+          }
         })
+      } else if (!engine.failed) {
+        if (engine.paused) usePlayer.setState({ status: 'paused', loading: false })
+        else if (player.status !== 'playing') usePlayer.setState({ status: 'playing' })
+        if (!engine.paused && wanted && stalledWhileHidden) player.recoverStream()
       }
     }
     syncPosition()
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now()
+      hiddenPos = activeTime()
+      if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
+      syncPosition()
+      return
+    }
+    reconcileForeground()
   })
+  document.addEventListener('freeze', () => { capturePlaybackPosition() })
+  document.addEventListener('resume', reconcileForeground)
+  window.addEventListener('pageshow', reconcileForeground)
+  window.addEventListener('online', reconcileForeground)
+  window.addEventListener('focus', reconcileForeground)
 
   // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.
   initCrossfade()
+
+  // 8a. Personal audio features: acoustic profiles, soft mono/balance, trim/fade, focus ambience,
+  //     offline cache and the quiet discovery journal. Each one is wired to the single audio sources
+  //     above, so no feature ever spawns a second audio element or bypasses the generation tokens.
+  syncAudioBalance()
+  initAcousticProfiles()
+  initTrimSilence()
+  initAmbientMixer()
+  initOfflineCache()
+  initDiscoveryJournal()
 
   // 8b. Warm the next track's source ahead of time so auto-advance never stalls while the tab is
   //     backgrounded or the phone is locked.
@@ -245,7 +332,7 @@ export function initAudio() {
   // 10. Pause when the audio output disappears (headphones unplugged, Bluetooth dropped).
   startOutputGuard()
 
-  // 11. Session listening history: remember every track heard this session (cleared on restart).
+  // 11. Listening history: append every track heard per day, kept across sessions in localStorage.
   usePlayer.subscribe((state, prev) => {
     if (state.current && state.current !== prev.current) useHistory.getState().push(state.current)
   })
@@ -268,6 +355,7 @@ export function initAudio() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') savePosition()
   })
+  document.addEventListener('freeze', savePosition)
   window.addEventListener('pagehide', savePosition)
 
   // 12. Playback failures: turn a dead source into a visible toast instead of a silent skip. The

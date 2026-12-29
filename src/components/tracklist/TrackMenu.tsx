@@ -1,22 +1,43 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BackIcon, CheckIcon, DotsIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, ShareIcon, TrashIcon } from '@/components/icons-extra'
+import { BackIcon, CheckIcon, DotsIcon, DownloadIcon, LinkIcon, ListPlusIcon, MoreVerticalIcon, PencilIcon, PlusIcon, ShareIcon, TrashIcon } from '@/components/icons-extra'
+import { NextIcon, NoteIcon, SearchIcon } from '@/components/icons'
 import { TrackEditDialog } from '@/components/admin/TrackEditDialog'
 import { PlaylistNameForm } from '@/components/playlists/PlaylistNameForm'
 import { ShareSheet } from '@/components/share/ShareSheet'
-import { TrackInfoEditor } from '@/components/tracklist/TrackInfoEditor'
-import { NextIcon } from '@/components/icons'
+import { TrackNoteSheet } from '@/components/tracklist/TrackNoteSheet'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useT } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
+import {
+  cacheTrack,
+  isTrackCached,
+  removeCachedTrack,
+  subscribeOfflineCache,
+} from '@/services/offlineCache'
+import { chainFrom, removeChain, setChain } from '@/services/trackChains'
+import {
+  clearTrimOverride,
+  getTrimOverride,
+  setTrimOverride,
+  subscribeTrimSilence,
+} from '@/services/trimSilence'
+import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
-import { usePlayer } from '@/store/player'
+import { livePlaybackTime, usePlayer } from '@/store/player'
 import { useUserPlaylists } from '@/store/userPlaylists'
 import type { Track } from '@/data/types'
 import { useOnlineTracks } from '@/store/onlineTracks'
 import { useStats } from '@/store/stats'
 
-type View = 'main' | 'add' | 'new'
+type View = 'main' | 'add' | 'new' | 'chain' | 'trim'
+
+/** Re-render the menu when one of the small feature modules emits a change. */
+function useMenuTick(subscribe: (listener: () => void) => () => void): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => subscribe(() => setTick((value) => value + 1)), [subscribe])
+  return tick
+}
 
 const MENU_WIDTH = 248
 const ITEM =
@@ -43,9 +64,20 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
   const t = useT()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('main')
-  const [editing, setEditing] = useState(false)
   const [adminEditing, setAdminEditing] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [noteOpen, setNoteOpen] = useState(false)
+  const [chainQuery, setChainQuery] = useState('')
+  const [chainError, setChainError] = useState(false)
+  const [cacheBusy, setCacheBusy] = useState(false)
+  useMenuTick(subscribeOfflineCache)
+  useMenuTick(subscribeTrimSilence)
+  const cached = isTrackCached(track)
+  const outgoingChain = chainFrom(track)
+  const trimOverride = getTrimOverride(track)
+  const libraryTracks = useLibrary((s) => s.tracks)
+  const queue = usePlayer((s) => s.queue)
+  const historyEntries = useHistory((s) => s.entries)
   const isAdmin = useIsAdmin()
   const [desktop, setDesktop] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
@@ -67,7 +99,34 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
     setDesktop(window.matchMedia('(min-width: 768px)').matches)
     setPos(null)
     setView('main')
+    setChainQuery('')
+    setChainError(false)
     setOpen(true)
+  }
+
+  // Candidate tracks for the chain picker: library + active queue + session history, deduped.
+  const chainCandidates = (() => {
+    const map = new Map<string, Track>()
+    const add = (item: Track | undefined) => {
+      if (!item || item.id === track.id || map.has(item.id)) return
+      map.set(item.id, item)
+    }
+    libraryTracks.forEach(add)
+    queue.forEach(add)
+    for (let i = historyEntries.length - 1; i >= 0; i--) add(historyEntries[i].track)
+    const q = chainQuery.trim().toLowerCase()
+    const list = [...map.values()]
+    if (!q) return list.slice(0, 60)
+    return list
+      .filter((item) => `${item.title} ${item.artist}`.toLowerCase().includes(q))
+      .slice(0, 60)
+  })()
+
+  const toggleCache = () => {
+    if (cacheBusy) return
+    setCacheBusy(true)
+    const run = cached ? removeCachedTrack(track) : cacheTrack(track, true).then(() => undefined)
+    void run.finally(() => setCacheBusy(false))
   }
 
   // Dismiss on Escape only. Scroll and resize listeners are intentionally omitted: a stray scroll
@@ -184,20 +243,78 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                     <PlusIcon size={16} className="text-dim" />
                     {t('menu.addToQueue')}
                   </button>
+                  {isAdmin && (
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={ITEM}
+                      onClick={() => {
+                        // Admin-only: the shared metadata editor works by track id even when the
+                        // track is not saved in this library (a catalog / search result row).
+                        setOpen(false)
+                        setAdminEditing(true)
+                      }}
+                    >
+                      <PencilIcon size={16} className="text-dim" />
+                      {t('menu.editInfo')}
+                    </button>
+                  )}
                   <button
                     role="menuitem"
                     type="button"
                     className={ITEM}
                     onClick={() => {
                       setOpen(false)
-                      // Admins get the shared metadata editor, which works by track id even when
-                      // the track is not saved in this library (a catalog / search result row).
-                      if (isAdmin) setAdminEditing(true)
-                      else setEditing(true)
+                      setNoteOpen(true)
                     }}
                   >
-                    <PencilIcon size={16} className="text-dim" />
-                    {t('menu.editInfo')}
+                    <NoteIcon size={16} className="text-dim" />
+                    {t('note.add')}
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => {
+                      if (cached) {
+                        toggleCache()
+                        return
+                      }
+                      toggleCache()
+                    }}
+                  >
+                    <DownloadIcon size={16} className={cached ? 'text-accent' : 'text-dim'} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {cacheBusy ? t('offline.working') : cached ? t('offline.remove') : t('offline.download')}
+                    </span>
+                    {cached && <span className="shrink-0 text-[10px] text-accent">{t('offline.cached')}</span>}
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => {
+                      setChainError(false)
+                      setView('chain')
+                    }}
+                  >
+                    <LinkIcon size={16} className={outgoingChain ? 'text-accent' : 'text-dim'} />
+                    <span className="min-w-0 flex-1 truncate">{t('chain.link')}</span>
+                    {outgoingChain && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className={ITEM}
+                    onClick={() => setView('trim')}
+                  >
+                    <span aria-hidden="true" className="w-4 shrink-0 text-center text-dim">
+                      ✂
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{t('trim.menu')}</span>
+                    {trimOverride && (trimOverride.startSec || trimOverride.endSec || trimOverride.skipSilence) && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                    )}
                   </button>
                   <button
                     role="menuitem"
@@ -303,14 +420,177 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                   />
                 </div>
               )}
+
+              {view === 'chain' && (
+                <>
+                  <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+                    <button
+                      type="button"
+                      aria-label={t('action.back')}
+                      onClick={() => setView('main')}
+                      className="grid h-8 w-8 shrink-0 place-items-center text-dim hover:text-fg"
+                    >
+                      <BackIcon size={16} />
+                    </button>
+                    <span className="min-w-0 flex-1 truncate text-sm text-fg">{t('chain.title')}</span>
+                  </div>
+                  {outgoingChain && (
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={DESTRUCTIVE_ITEM}
+                      onClick={() => {
+                        removeChain(track)
+                        close()
+                      }}
+                    >
+                      <TrashIcon size={16} className="text-red-400" />
+                      {t('chain.unlink')}
+                    </button>
+                  )}
+                  <div className="border-b border-line p-2">
+                    <label className="flex items-center gap-2 rounded-lg border border-line bg-base/40 px-2.5 py-1.5">
+                      <SearchIcon size={15} className="shrink-0 text-dim" />
+                      <input
+                        type="search"
+                        value={chainQuery}
+                        onChange={(event) => setChainQuery(event.target.value)}
+                        placeholder={t('chain.search')}
+                        aria-label={t('chain.search')}
+                        className="min-w-0 flex-1 bg-transparent text-sm text-fg placeholder:text-dim focus:outline-none"
+                      />
+                    </label>
+                    {chainError && <p className="mt-2 px-1 text-xs text-accent">{t('chain.loop')}</p>}
+                  </div>
+                  {chainCandidates.length === 0 ? (
+                    <p className="px-4 py-3 text-sm text-dim">{t('chain.empty')}</p>
+                  ) : (
+                    <ul>
+                      {chainCandidates.map((candidate) => (
+                        <li key={candidate.id}>
+                          <button
+                            role="menuitem"
+                            type="button"
+                            className={ITEM}
+                            onClick={() => {
+                              if (setChain(track, candidate)) close()
+                              else setChainError(true)
+                            }}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm text-fg">{candidate.title}</span>
+                              <span className="block truncate text-xs text-dim">{candidate.artist}</span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+
+              {view === 'trim' && (
+                <div>
+                  <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+                    <button
+                      type="button"
+                      aria-label={t('action.back')}
+                      onClick={() => setView('main')}
+                      className="grid h-8 w-8 shrink-0 place-items-center text-dim hover:text-fg"
+                    >
+                      <BackIcon size={16} />
+                    </button>
+                    <span className="min-w-0 flex-1 truncate text-sm text-fg">{t('trim.title')}</span>
+                  </div>
+                  <div className="space-y-3 p-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs text-dim">{t('trim.start')}</span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          value={trimOverride?.startSec ?? ''}
+                          placeholder="0"
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            setTrimOverride(track, { startSec: Number.isFinite(value) && value > 0 ? value : undefined })
+                          }}
+                          className="w-24 min-w-0 rounded-lg border border-line bg-base/40 px-2.5 py-1.5 text-sm text-fg focus:border-accent/60 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = usePlayer.getState().current?.id === track.id ? livePlaybackTime() : 0
+                            setTrimOverride(track, { startSec: now > 0 ? now : undefined })
+                          }}
+                          className="min-w-0 flex-1 truncate rounded-lg border border-line px-2.5 py-1.5 text-xs text-dim hover:text-fg"
+                        >
+                          {t('trim.useCurrent')}
+                        </button>
+                      </div>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs text-dim">{t('trim.end')}</span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          value={trimOverride?.endSec ?? ''}
+                          placeholder={track.duration ? String(track.duration) : ''}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            setTrimOverride(track, { endSec: Number.isFinite(value) && value > 0 ? value : undefined })
+                          }}
+                          className="w-24 min-w-0 rounded-lg border border-line bg-base/40 px-2.5 py-1.5 text-sm text-fg focus:border-accent/60 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = usePlayer.getState().current?.id === track.id ? livePlaybackTime() : 0
+                            setTrimOverride(track, { endSec: now > 0 ? now : undefined })
+                          }}
+                          className="min-w-0 flex-1 truncate rounded-lg border border-line px-2.5 py-1.5 text-xs text-dim hover:text-fg"
+                        >
+                          {t('trim.useCurrent')}
+                        </button>
+                      </div>
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(trimOverride?.skipSilence)}
+                      onClick={() => setTrimOverride(track, { skipSilence: !trimOverride?.skipSilence })}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-left text-xs text-fg"
+                    >
+                      {t('trim.skipSilence')}
+                      <span
+                        aria-hidden="true"
+                        className={`h-4 w-4 shrink-0 rounded-full border ${
+                          trimOverride?.skipSilence ? 'border-accent bg-accent' : 'border-line'
+                        }`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => clearTrimOverride(track)}
+                      disabled={!trimOverride}
+                      className="w-full rounded-lg border border-line px-3 py-2 text-xs text-dim transition-colors hover:border-accent/50 hover:text-fg disabled:opacity-40"
+                    >
+                      {t('trim.reset')}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>,
           document.body,
         )}
 
-      {editing && <TrackInfoEditor track={track} onClose={() => setEditing(false)} />}
-      {adminEditing && <TrackEditDialog track={track} onClose={() => setAdminEditing(false)} />}
+      {isAdmin && adminEditing && <TrackEditDialog track={track} onClose={() => setAdminEditing(false)} />}
       {sharing && <ShareSheet track={track} onClose={() => setSharing(false)} />}
+      {noteOpen && <TrackNoteSheet track={track} onClose={() => setNoteOpen(false)} />}
     </>
   )
 }

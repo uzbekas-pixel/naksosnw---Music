@@ -1003,11 +1003,9 @@ function recordMatchesTrack(record: LrclibRecord, trackName: string, artistName:
   const recordArtist = lyricArtistKey(record.artistName ?? '')
   const wantArtist = lyricArtistKey(artistName)
   if (!recordArtist || !wantArtist) return false
-  return (
-    recordArtist === wantArtist ||
-    recordArtist.includes(wantArtist) ||
-    wantArtist.includes(recordArtist)
-  )
+  // Exact canonical equality only: "AGA" must never accept lyrics recorded for "BAGA" or
+  // "Magazine" just because one key contains the other as a substring.
+  return recordArtist === wantArtist
 }
 
 /** Whether a synced record's duration fits the track within a sensible tolerance. */

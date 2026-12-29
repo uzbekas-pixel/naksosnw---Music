@@ -8,6 +8,7 @@ import { buildTrackShareUrl } from '@/lib/trackLink'
 import { fetchLyrics, readCachedLyrics, readSubmittedLyrics, writeCachedLyrics } from '@/services/lyrics'
 import type { Lyrics } from '@/services/lyrics'
 import { cleanTrackMetadata } from '@/services/trackMetadata'
+import { hasTrackOverride } from '@/services/trackOverrides'
 import { isGeneratedCover, resolveArtwork } from '@/services/defaultCovers'
 import { artistKey, parseArtists, withImageVersion } from '@/lib/artists'
 import { useArtistOverrides } from '@/store/artistOverrides'
@@ -67,7 +68,13 @@ export function LyricsShareSheet({
   const accent = useSettings((s) => s.accent)
   const album = useLibrary((s) => (track.albumId ? s.albumsById[track.albumId] : undefined))
 
-  const { title, artist } = useMemo(() => cleanTrackMetadata(track.title, track.artist), [track.title, track.artist])
+  const { title, artist } = useMemo(
+    () =>
+      hasTrackOverride(track.id)
+        ? { title: track.title, artist: track.artist }
+        : cleanTrackMetadata(track.title, track.artist),
+    [track.id, track.title, track.artist],
+  )
   const cardTitle = title || track.title
   const cardArtist = artist || track.artist
 

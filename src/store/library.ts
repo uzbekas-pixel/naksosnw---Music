@@ -91,7 +91,13 @@ function parseLibrary(raw: unknown): Library {
 // [6] One place that merges imported + discovered + library.json tracks and rebuilds the lookup tables.
 function derive(local: Track[], online: Track[], remote: Track[], albumsById: Record<string, Album>) {
   // No built-in seed tracks: a new visitor starts with an empty library until they import or save tracks.
-  const tracks = [...local, ...online, ...remote.map(applyOverride)]
+  // Apply shared + device overrides to EVERY track source (imported, saved online and catalogue),
+  // so an admin cover / title edit shows up everywhere, not only on library.json rows.
+  const tracks = [
+    ...local.map(applyOverride),
+    ...online.map(applyOverride),
+    ...remote.map(applyOverride),
+  ]
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
@@ -206,13 +212,16 @@ export function useFilteredTracks(): Track[] {
  */
 export function useSavedTracks(): Track[] {
   const online = useLibrary((s) => s.onlineTracks)
-  return useMemo(() => [...online], [online])
+  const byId = useLibrary((s) => s.tracksById)
+  // Read the derived track (with admin edits applied), not the raw saved snapshot.
+  return useMemo(() => online.map((track) => byId[track.id] ?? applyOverride(track)), [online, byId])
 }
 
 /** Audio files imported on this device. Backs the dedicated "Imported" system playlist. */
 export function useImportedTracks(): Track[] {
   const local = useLibrary((s) => s.localTracks)
-  return useMemo(() => [...local], [local])
+  const byId = useLibrary((s) => s.tracksById)
+  return useMemo(() => local.map((track) => byId[track.id] ?? applyOverride(track)), [local, byId])
 }
 
 /** Album title + artwork fallback for a track (used by Media Session and UI). */

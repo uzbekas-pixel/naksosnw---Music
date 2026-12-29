@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { engine } from '@/audio/engine'
+import { clearPlaybackIntent } from '@/audio/playbackIntent'
 import { fadeOutAudio, resetAudioGain } from '@/audio/graph'
 
 /** 'off' disables the timer, 'end' stops after the current track, a number is a minutes countdown. */
@@ -43,6 +44,7 @@ export const useSleepTimer = create<SleepState>((set, get) => {
     // the clock jumps straight past zero (e.g. the tab was throttled), so we still fade cleanly.
     if (!wasFading) await fadeOutAudio(FADE_SECONDS)
     if (my !== token) return // cancelled or restarted while fading
+    clearPlaybackIntent() // the timer is a deliberate stop: never auto-resume on return
     engine.pause() // the engine 'pause' event updates the player store
     resetAudioGain()
     set({ preset: 'off', remaining: null, fading: false })

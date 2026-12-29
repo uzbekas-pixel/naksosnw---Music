@@ -101,20 +101,67 @@ export function readOverrides(id: string): { local?: TrackOverride; global?: Tra
   return { local: cache[id], global: globalCache[id] }
 }
 
-/** Replace every shared override (fresh copy from the database). */
+/** The override that currently wins for a track: the shared one with this device's edit on top. */
+export function readEffectiveOverride(id: string): TrackOverride | undefined {
+  const global = globalCache[id]
+  const local = cache[id]
+  if (!global && !local) return undefined
+  return { ...global, ...local }
+}
+
+/** True when a track has a custom title, artist or cover from the shared or device layer. */
+export function hasTrackOverride(id: string): boolean {
+  return Boolean(globalCache[id] || cache[id])
+}
+
+/**
+ * Replace every shared override (fresh copy from the database). A shared edit that is at least as
+ * new as a device-only edit supersedes that device edit, so a stale local copy can never hide a
+ * published change (the same rule artist overrides use).
+ */
 export function setGlobalTrackOverrides(store: Store): void {
+  let localChanged = false
+  for (const [id, global] of Object.entries(store)) {
+    const local = cache[id]
+    if (local && global.updatedAt && (!local.updatedAt || local.updatedAt <= global.updatedAt)) {
+      delete cache[id]
+      localChanged = true
+    }
+  }
   replace(globalCache, store)
   write(GLOBAL_KEY, globalCache)
+  if (localChanged) write(STORAGE_KEY, cache)
   notify()
 }
 
-/** Set or clear (`null`) the shared override of one track after the admin published it. */
+/**
+ * Set or clear (`null`) the shared override of one track after the admin published it. Publishing
+ * also drops any device-only override of that track, so the old local edit cannot shadow it.
+ */
 export function setGlobalTrackOverride(id: string, override: TrackOverride | null): void {
   if (override && (override.title || override.artist || override.cover)) {
     globalCache[id] = { ...override, updatedAt: override.updatedAt ?? Date.now() }
   } else delete globalCache[id]
   write(GLOBAL_KEY, globalCache)
+  if (cache[id]) {
+    delete cache[id]
+    write(STORAGE_KEY, cache)
+  }
   notify()
+}
+
+/** Append the edit timestamp as a cache-buster, so a replaced URL reloads past CDN/image caches. */
+function versionedCover(url: string | undefined, version: number | undefined): string | undefined {
+  if (!url || !version) return url
+  if (/^(?:data|blob):/i.test(url)) return url
+  const hashIndex = url.indexOf('#')
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : ''
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url
+  const queryIndex = base.indexOf('?')
+  const path = queryIndex >= 0 ? base.slice(0, queryIndex) : base
+  const params = new URLSearchParams(queryIndex >= 0 ? base.slice(queryIndex + 1) : '')
+  params.set('v', String(version))
+  return `${path}?${params.toString()}${hash}`
 }
 
 function applyLayer(track: Track, override: TrackOverride | undefined): Track {
@@ -124,7 +171,7 @@ function applyLayer(track: Track, override: TrackOverride | undefined): Track {
     ...track,
     title: override.title ?? track.title,
     artist: override.artist ?? track.artist,
-    artwork: hasCover ? (override.cover ?? undefined) : track.artwork,
+    artwork: hasCover ? versionedCover(override.cover ?? undefined, override.updatedAt) : track.artwork,
   }
 }
 

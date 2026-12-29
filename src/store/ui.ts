@@ -34,6 +34,9 @@ interface UiState {
   openLyrics: () => void
   closeLyrics: () => void
   toggleLyrics: () => void
+  /** True while a direct conversation thread is open in Chat; hides the mobile bottom nav. */
+  chatThreadOpen: boolean
+  setChatThreadOpen: (open: boolean) => void
 }
 
 /** Small cross-component UI state that is not worth lifting into a view's props. */
@@ -64,4 +67,6 @@ export const useUi = create<UiState>((set) => ({
   openLyrics: () => set({ lyricsOpen: true }),
   closeLyrics: () => set({ lyricsOpen: false }),
   toggleLyrics: () => set((s) => ({ lyricsOpen: !s.lyricsOpen })),
+  chatThreadOpen: false,
+  setChatThreadOpen: (open) => set({ chatThreadOpen: open }),
 }))

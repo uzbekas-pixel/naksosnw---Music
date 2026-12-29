@@ -1,8 +1,6 @@
 /**
- * Shared switch control. The track is a 24×44 px pill with a 18×18 px thumb placed 3 px inside
- * the outer edge in both states, so the thumb is centred vertically and has equal left/right gaps
- * when off and on. Used by every switch in the app for consistent sizing, focus rings and motion
- * handling.
+ * Shared switch control. All dimensions are in rem so the proportions hold at any root font size:
+ * track 2.75×1.5, padding 0.1875, thumb 1.125, travel 1.25 (= 2.75 − 2×0.1875 − 1.125).
  */
 export function Switch({
   checked,
@@ -23,14 +21,16 @@ export function Switch({
       aria-label={label}
       title={label}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg motion-reduce:transition-none ${
-        checked ? 'border-accent/60 bg-accent/30' : 'border-line bg-raised-2'
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-[0.1875rem] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg motion-reduce:transition-none ${
+        checked
+          ? 'bg-accent/30 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-accent)_60%,transparent)]'
+          : 'bg-raised-2 shadow-[inset_0_0_0_1px_var(--color-line)]'
       } ${className}`}
     >
       <span
         aria-hidden="true"
-        className={`absolute left-[2px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 rounded-full transition-transform duration-200 motion-reduce:transition-none ${
-          checked ? 'translate-x-[20px] bg-accent' : 'translate-x-0 bg-dim'
+        className={`pointer-events-none block h-[1.125rem] w-[1.125rem] shrink-0 rounded-full transition-transform duration-200 motion-reduce:transition-none ${
+          checked ? 'translate-x-[1.25rem] bg-accent' : 'translate-x-0 bg-dim'
         }`}
       />
     </button>

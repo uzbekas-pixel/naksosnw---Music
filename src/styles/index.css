@@ -56,6 +56,7 @@
   --animate-eq: eq 900ms ease-in-out infinite;
   --animate-eq-soft: eq-soft 1050ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
   --animate-dot: dot-wave 1.2s ease-in-out infinite;
+  --animate-reaction: reaction-pop 220ms cubic-bezier(0.2, 0.9, 0.25, 1.12);
 
 
   @keyframes sheet-up {
@@ -90,6 +91,11 @@
   @keyframes wave-ring {
     0%, 100% { transform: scale(1); opacity: 0.55; }
     50%      { transform: scale(1.06); opacity: 0.9; }
+  }
+  @keyframes reaction-pop {
+    0%   { opacity: 0; transform: translateY(3px) scale(0.86); }
+    60%  { opacity: 1; transform: translateY(0) scale(1.03); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
   }
 }
 
@@ -654,4 +660,99 @@
   /* Without motion the notes would stay invisible, so show a faint static row instead. */
   .auth-note { opacity: 0.35; }
   .lyric-row__inner { transition: none; }
+}
+
+/*
+ * Mobile performance (360–430 px): large animated blur layers and per-card backdrop blur are the
+ * main source of jank on phones. Keep the same light scene, switches and cards, but drop the heavy
+ * continuous blur animation and backdrop filters on small screens so scrolling and transitions stay
+ * smooth. Desktop and tablets keep the full effects.
+ */
+@media (max-width: 767px) {
+  .wave-plume {
+    filter: blur(42px);
+    animation: none;
+    will-change: auto;
+  }
+  .wave-beam-wrap { display: none; }
+  .wave-ring { animation: none; }
+  .aura-blob {
+    filter: blur(34px);
+    animation: none;
+    will-change: auto;
+  }
+  .glass {
+    background: var(--color-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .player-bar,
+  .backdrop-glass,
+  [data-backdrop='on'] .backdrop-glass,
+  .backdrop-blur-sm,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .auth-orb {
+    filter: blur(36px);
+    animation: none;
+  }
+}
+/*
+ * Story-style recap modal: progress fill, slide transitions, equalizer bars and floating light
+ * pools. Only transform/opacity animate, so the slides stay smooth on phones.
+ */
+@keyframes recap-progress {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+@keyframes recap-slide-next {
+  from { opacity: 0; transform: translate3d(26px, 0, 0) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes recap-slide-prev {
+  from { opacity: 0; transform: translate3d(-26px, 0, 0) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes recap-float {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(7%, -8%, 0) scale(1.12); }
+}
+@keyframes recap-eq {
+  0%, 100% { transform: scaleY(0.28); }
+  50%      { transform: scaleY(1); }
+}
+.recap-progress-fill {
+  transform-origin: left center;
+  animation: recap-progress var(--recap-duration, 6500ms) linear forwards;
+}
+.recap-paused .recap-progress-fill { animation-play-state: paused; }
+.recap-slide-next { animation: recap-slide-next 380ms cubic-bezier(0.22, 1, 0.36, 1); }
+.recap-slide-prev { animation: recap-slide-prev 380ms cubic-bezier(0.22, 1, 0.36, 1); }
+.recap-glow {
+  animation: recap-float 16s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.recap-glow-slow { animation-duration: 22s; animation-delay: -6s; }
+.recap-eq-bar {
+  transform-origin: center bottom;
+  animation: recap-eq 900ms ease-in-out infinite;
+}
+
+@media (max-width: 767px) {
+  /* Phones: no moving light pools, so the story stays cheap to render. */
+  .recap-glow { animation: none; will-change: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recap-slide-next,
+  .recap-slide-prev,
+  .recap-glow,
+  .recap-eq-bar { animation: none; }
+  .recap-glow { will-change: auto; }
+  .recap-eq-bar { transform: scaleY(0.55); }
 }

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
+import { useSettings } from '@/store/settings'
 
 /**
  * Branded launch overlay. It shows for a beat while the stores rehydrate and the library loads,
  * then fades out with a subtle scale — kept short enough that launch never feels blocked. The
- * equalizer pulses in the live accent colour (the `--color-accent` token, set before first paint),
- * `prefers-reduced-motion` drops the motion, and the surface is a fixed deep dark so it is seamless
- * regardless of the active theme.
+ * equalizer pulses in the active accent colour read straight from the settings store, and the
+ * surface matches the configured theme canvas (never a hardcoded dark or default colour), so the
+ * first frame already matches the user's accent/theme and no colour flash occurs. `prefers-reduced-
+ * motion` drops the motion.
  */
 
 /** Fully visible before the fade begins. HOLD + FADE stay within ~800ms so launch never stalls. */
@@ -24,6 +26,7 @@ type Phase = 'shown' | 'closing' | 'gone'
  * (or a signed-in player) is revealed exactly once, already resolved.
  */
 export function SplashScreen({ hold = false }: { hold?: boolean }) {
+  const accent = useSettings((s) => s.accent)
   const [phase, setPhase] = useState<Phase>('shown')
 
   useEffect(() => {
@@ -43,7 +46,8 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none fixed inset-0 z-[100] grid place-items-center bg-[#09090b] transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none ${
+      style={{ backgroundColor: 'var(--color-canvas, #0E0E10)' }}
+      className={`pointer-events-none fixed inset-0 z-[100] grid place-items-center transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none ${
         phase === 'closing' ? 'scale-[1.04] opacity-0' : 'scale-100 opacity-100'
       }`}
     >
@@ -53,8 +57,8 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
           {BARS.map((height, i) => (
             <span
               key={i}
-              className="w-1 animate-eq rounded-full bg-[var(--color-accent)] motion-reduce:animate-none"
-              style={{ height, animationDelay: `${i * 110}ms` }}
+              className="w-1 animate-eq rounded-full motion-reduce:animate-none"
+              style={{ height, animationDelay: `${i * 110}ms`, backgroundColor: accent }}
             />
           ))}
         </div>

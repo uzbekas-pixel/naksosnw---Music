@@ -3,6 +3,7 @@ import { CloseIcon, ShuffleIcon } from '@/components/icons'
 import { CheckIcon } from '@/components/icons-extra'
 import type { StarterArtistTag } from '@/data/starterArtists'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { buildArtistPortraitCandidates } from '@/services/artistPortrait'
 import { artistKey, parseArtists } from '@/lib/artists'
 import { useT, type TKey } from '@/lib/i18n'
 import {
@@ -54,43 +55,57 @@ function namesFromTracks(tracks: readonly { artist: string }[]): string[] {
   return out
 }
 
-/** Automatic portrait with a safe emerald-gradient initial fallback when no photo resolves. */
-function ArtistPortrait({ name, image }: { name: string; image?: string }) {
-  const { src, onError } = useArtistImage(name)
-  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+/** Up to two clean initials for the monogram fallback (symbols and emoji are ignored). */
+function monogram(name: string): string {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .map((word) => word.match(/\p{L}/u)?.[0] ?? '')
+    .filter(Boolean)
+  if (words.length === 0) return '?'
+  return (words[0] + (words[1] ?? '')).toLocaleUpperCase()
+}
 
-  // A live search can hand back its own portrait; otherwise the shared artist-image store resolves one.
-  const candidate =
-    image && failedSrc !== image ? image : src && failedSrc !== src ? src : null
+/** Automatic portrait with a safe, clean gradient monogram fallback when no verified photo exists. */
+function ArtistPortrait({ name, image }: { name: string; image?: string }) {
+  const { candidates, reportError } = useArtistImage(name)
+  const [failed, setFailed] = useState<readonly string[]>([])
+
+  // Clean fallback chain: manual override → verified automatic sizes → live-search portrait.
+  // Each URL is upgraded to a crisp resolution; Data Saver puts a moderate size first.
+  const ordered = buildArtistPortraitCandidates([...candidates, image])
+  const candidate = ordered.find((url) => !failed.includes(url)) ?? null
 
   if (candidate) {
     return (
       <img
+        key={candidate}
         src={candidate}
         alt=""
         draggable={false}
         loading="lazy"
         decoding="async"
+        referrerPolicy="no-referrer"
+        sizes="(min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw"
         onError={() => {
-          setFailedSrc(candidate)
-          if (candidate === src) onError()
+          setFailed((prev) => (prev.includes(candidate) ? prev : [...prev, candidate]))
+          reportError(candidate)
         }}
-        className="h-full w-full object-cover object-[center_20%] transition-transform duration-500 ease-out group-hover:scale-[1.04] motion-reduce:transition-none"
+        className="h-full w-full bg-raised-2 object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.04] motion-reduce:transition-none"
       />
     )
   }
 
   const hue = hashHue(name)
-  const initial = name.trim().charAt(0).toLocaleUpperCase()
   return (
     <span
       aria-hidden="true"
-      className="grid h-full w-full place-items-center text-3xl font-semibold text-white/95"
+      className="grid h-full w-full place-items-center text-2xl font-semibold tracking-tight text-white/95"
       style={{
-        backgroundImage: `linear-gradient(135deg, hsl(${hue} 52% 32%), hsl(${(hue + 38) % 360} 48% 14%))`,
+        backgroundImage: `linear-gradient(135deg, hsl(${hue} 46% 34%), hsl(${(hue + 38) % 360} 42% 16%))`,
       }}
     >
-      {initial}
+      {monogram(name)}
     </span>
   )
 }
@@ -109,13 +124,13 @@ function ArtistCard({
       type="button"
       aria-pressed={selected}
       onClick={onToggle}
-      className={`group relative overflow-hidden rounded-2xl border text-left transition duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+      className={`group relative flex h-full w-full flex-col overflow-hidden rounded-2xl border text-left transition-colors duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
         selected
           ? 'border-accent/80 bg-accent/10 shadow-[0_0_0_1px_var(--color-accent),0_14px_34px_-18px_var(--color-accent)]'
-          : 'border-line bg-raised/70 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-raised active:translate-y-0'
+          : 'border-line bg-raised/70 hover:border-accent/40 hover:bg-raised'
       }`}
     >
-      <span className="relative block aspect-[4/3] overflow-hidden bg-raised-2">
+      <span className="relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl bg-raised-2">
         <ArtistPortrait name={artist.name} image={artist.image} />
         <span
           aria-hidden="true"
@@ -132,8 +147,8 @@ function ArtistCard({
           <CheckIcon size={14} />
         </span>
       </span>
-      <span className="flex items-center gap-2 px-3 py-2.5">
-        <span className={`min-w-0 flex-1 truncate text-sm font-medium ${selected ? 'text-accent' : 'text-fg'}`}>
+      <span className="flex min-h-11 w-full flex-1 items-center px-3 py-2.5">
+        <span className={`block w-full truncate text-sm font-medium ${selected ? 'text-accent' : 'text-fg'}`}>
           {artist.name}
         </span>
       </span>
@@ -445,9 +460,9 @@ export function ArtistOnboarding() {
           )}
 
           {visible.length > 0 ? (
-            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            <ul className="grid grid-cols-2 items-stretch gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {visible.map((artist) => (
-                <li key={artistKey(artist.name)}>
+                <li key={artistKey(artist.name)} className="h-full">
                   <ArtistCard
                     artist={artist}
                     selected={isSelected(artist.name)}
@@ -459,11 +474,11 @@ export function ArtistOnboarding() {
           ) : liveLoading ? (
             <div role="status" aria-live="polite">
               <p className="sr-only">{t('onboarding.searchingArtists')}</p>
-              <ul aria-hidden="true" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              <ul aria-hidden="true" className="grid grid-cols-2 items-stretch gap-3 sm:grid-cols-3 lg:grid-cols-4">
                 {SKELETON_CARDS.map((key) => (
                   <li key={key} className="overflow-hidden rounded-2xl border border-line bg-raised/60">
-                    <span className="block aspect-[4/3] animate-pulse bg-raised-2 motion-reduce:animate-none" />
-                    <span className="block px-3 py-2.5">
+                    <span className="block aspect-[4/3] w-full animate-pulse bg-raised-2 motion-reduce:animate-none" />
+                    <span className="flex min-h-11 items-center px-3 py-2.5">
                       <span className="block h-3.5 w-3/4 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
                     </span>
                   </li>

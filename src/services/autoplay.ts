@@ -1,7 +1,8 @@
 import type { Track } from '@/data/types'
 import { isCuratedTrack } from '@/services/curation'
 import { searchOnline } from '@/services/discovery'
-import { cleanTrackMetadata, normalizeArtist, trackIdentityKey, variantPenalty } from '@/services/trackMetadata'
+import { isShortTrack } from '@/services/shortTracks'
+import { artistsOverlap, cleanTrackMetadata, normalizeArtist, trackIdentityKey, variantPenalty } from '@/services/trackMetadata'
 import {
   detectLanguage,
   matchesLanguage,
@@ -121,9 +122,7 @@ function candidateScore(
   seedArtists: readonly string[],
   keywords: readonly string[] = [],
 ): number {
-  const artist = normalizeArtist(track.artist)
-  const related =
-    artist.length > 0 && seedArtists.some((seed) => seed && (artist === seed || artist.includes(seed) || seed.includes(artist)))
+  const related = seedArtists.some((seed) => seed && artistsOverlap(track.artist, seed))
   let score = (related ? 100 : 0) - variantPenalty(track.title)
   const duration = track.duration
   if (typeof duration === 'number') score += duration >= MIN_SONG_SECONDS && duration <= MAX_SONG_SECONDS ? 10 : -60
@@ -202,6 +201,7 @@ export async function fetchAutoplayTracks(
     const ranked = raw
       .filter((track) => {
         if (excludeIds.has(track.id)) return false
+        if (isShortTrack(track)) return false
         if (!matchesLanguage(track, filter)) return false
         // A translation / locale re-upload is the same song in another language — never queue it.
         if (variantPenalty(track.title) >= 80) return false
@@ -210,10 +210,7 @@ export async function fetchAutoplayTracks(
         if (!fromSectionPool) {
           // Seed mode: only a track by/featuring the seed artist or sharing its song words is
           // related. Anything else the search returned is unrelated noise and is dropped.
-          const artist = normalizeArtist(track.artist)
-          const relatedArtist =
-            artist.length > 0 &&
-            seedArtists.some((seed) => artist === seed || artist.includes(seed) || seed.includes(artist))
+          const relatedArtist = seedArtists.some((seed) => seed && artistsOverlap(track.artist, seed))
           const candidateTokens = new Set(seedTokens(track))
           const sharesWords = tokens.some((token) => candidateTokens.has(token))
           if (!relatedArtist && !sharesWords) return false

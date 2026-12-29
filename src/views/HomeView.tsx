@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { CloseIcon, HeartIcon, ListIcon, MicIcon, NoteIcon, PauseIcon, PlayIcon, ShuffleIcon } from '@/components/icons'
 import {
@@ -16,9 +16,13 @@ import { onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { Artwork } from '@/components/player/Artwork'
 import { MeshAura } from '@/components/player/MeshAura'
-import type { QueueContext, Track } from '@/data/types'
+import type { Track } from '@/data/types'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { useArtistMusicVideos } from '@/hooks/useMusicVideos'
+import { MusicVideoRow } from '@/components/video/MusicVideoRow'
+import { STARTER_ARTISTS } from '@/data/starterArtists'
 import { useArtworkPalette } from '@/hooks/useArtworkPalette'
+import { useNearViewport } from '@/hooks/useNearViewport'
 import { useWaveScene } from '@/hooks/useWaveScene'
 import { hueOfColor } from '@/lib/dominantColors'
 import { artistHref, artistKey, parseArtists } from '@/lib/artists'
@@ -26,9 +30,15 @@ import { tCount, useT, type TKey } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
 import { isCuratedTrack, curateTracks } from '@/services/curation'
 import { resolveArtwork } from '@/services/defaultCovers'
-import { artistSeedKey, fetchArtistSeedTracks } from '@/services/artistSeed'
 import { searchNewReleases, searchOnline, searchPreviews } from '@/services/discovery'
-import { buildSmartWave } from '@/services/smartWave'
+import {
+  fetchRecommendations,
+  peekRecommendations,
+  recommendationSeedArtists,
+  recommendationSeedKey,
+} from '@/services/recommendations'
+import { startMyWave } from '@/services/myWave'
+import { clipsDeferredUntilTap, subscribeDataSaver } from '@/services/dataSaver'
 import { resolveDiscoverySection, type DiscoverySectionPlan } from '@/services/discoverySections'
 import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
 import {
@@ -43,32 +53,58 @@ import {
 import { useArtistOnboarding } from '@/store/artistOnboarding'
 import { useArtistOverrides } from '@/store/artistOverrides'
 import { useHistory } from '@/store/history'
-import { useLikedTracks } from '@/store/likes'
+import { useIsLiked, useLikedTracks, useLikes } from '@/store/likes'
 import { useSearchHistory } from '@/store/searchHistory'
 import { useLibrary } from '@/store/library'
 import { useLocalTracks } from '@/store/localTracks'
+import { useOnlineTracks } from '@/store/onlineTracks'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
 import { useStats } from '@/store/stats'
+import { useTrackWave } from '@/store/trackWave'
 import { useUi } from '@/store/ui'
 import { useUserPlaylists } from '@/store/userPlaylists'
 
-const LIBRARY_CONTEXT: QueueContext = { type: 'library' }
-
 /** Stable empty list, so PlaylistCover's store selector keeps a stable reference. */
 const NO_TRACK_IDS: string[] = []
-/** Stable empty seed list, so the starter shelf keeps a stable reference. */
-const NO_SEED_TRACKS: Track[] = []
 
-/** A quiet uppercase section label with an optional "See all" link, shared by every home shelf. */
-function SectionHeading({ title, to }: { title: string; to?: string }) {
+/**
+ * Strict cross-shelf dedupe: a track (by id or canonical artist+title family) can appear in only
+ * one Home shelf at a time. Each shelf claims its tracks in render order; lower shelves skip any
+ * key already claimed by another shelf, and duplicates inside one shelf are dropped too.
+ */
+type ShelfClaim = (shelf: string, tracks: Track[]) => Track[]
+const ShelfDedupeContext = createContext<ShelfClaim>((_, tracks) => {
+  const seenIds = new Set<string>()
+  const seenSongs = new Set<string>()
+  const out: Track[] = []
+  for (const track of tracks) {
+    const song = trackIdentityKey(track.artist, track.title)
+    if (seenIds.has(track.id) || seenSongs.has(song)) continue
+    seenIds.add(track.id)
+    seenSongs.add(song)
+    out.push(track)
+  }
+  return out
+})
+
+function useShelfTracks(shelf: string, tracks: Track[]): Track[] {
+  const claim = useContext(ShelfDedupeContext)
+  return useMemo(() => claim(shelf, tracks), [claim, shelf, tracks])
+}
+
+/** A quiet uppercase section label with an optional subtitle and "See all" link, shared by home shelves. */
+function SectionHeading({ title, to, hint }: { title: string; to?: string; hint?: string }) {
   const t = useT()
   const location = useLocation()
   return (
-    <div className="mb-3 flex items-center justify-between gap-3">
-      <h2 className="text-sm font-medium uppercase tracking-wider text-dim">{title}</h2>
+    <div className="mb-3 flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h2 className="text-sm font-medium uppercase tracking-wider text-dim">{title}</h2>
+        {hint && <p className="mt-0.5 truncate text-xs text-dim/80">{hint}</p>}
+      </div>
       {to && (
-        <Link to={to} state={{ from: location.pathname }} className="text-xs text-dim transition-colors hover:text-accent">
+        <Link to={to} state={{ from: location.pathname }} className="shrink-0 text-xs text-dim transition-colors hover:text-accent">
           {t('section.seeAll')}
         </Link>
       )}
@@ -89,89 +125,6 @@ const WAVE_BEAMS = [
   { left: '90%', angle: '42deg', hue: -22, gain: 0.84, width: '8%', delay: '-8s' },
 ] as const
 
-/**
- * Starter recommendations for a new empty-library listener: shows the tracks fetched from the
- * artists picked during Artist Onboarding, and quietly fetches them again after a reload.
- */
-function SeedTracksRow() {
-  const t = useT()
-  const tracks = useLibrary((s) => s.tracks)
-  const selected = useArtistOnboarding((s) => s.selected)
-  const seedTracks = useArtistOnboarding((s) => s.seedTracks)
-  const seedKey = useArtistOnboarding((s) => s.seedKey)
-  const currentId = usePlayer((s) => s.current?.id ?? null)
-  const playing = usePlayer((s) => s.status === 'playing')
-
-  const key = artistSeedKey(selected)
-  const usable = seedTracks.length > 0 && seedKey === key ? seedTracks : NO_SEED_TRACKS
-  const usableCount = usable.length
-
-  useEffect(() => {
-    if (tracks.length > 0 || selected.length === 0 || usableCount > 0) return
-    const controller = new AbortController()
-    let alive = true
-    const timer = window.setTimeout(() => {
-      void fetchArtistSeedTracks(selected, controller.signal)
-        .then((list) => {
-          if (alive && list.length > 0) {
-            useArtistOnboarding.getState().setSeedTracks(artistSeedKey(selected), list)
-          }
-        })
-        .catch(() => undefined)
-    }, 250)
-    return () => {
-      alive = false
-      window.clearTimeout(timer)
-      controller.abort()
-    }
-  }, [tracks.length, selected, usableCount])
-
-  if (tracks.length > 0 || usableCount === 0) return null
-  const list = usable.slice(0, 8)
-  const play = (index: number, active: boolean) => {
-    const player = usePlayer.getState()
-    if (active) player.togglePlay()
-    else player.playQueue(usable, index, LIBRARY_CONTEXT)
-  }
-
-  return (
-    <section aria-label={t('onboarding.starterMix')}>
-      <SectionHeading title={t('onboarding.starterMix')} />
-      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {list.map((track, index) => {
-          const active = currentId === track.id
-          const showPause = active && playing
-          return (
-            <li key={track.id}>
-              <button
-                type="button"
-                onClick={() => play(index, active)}
-                className={`glass flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors ${
-                  active ? 'border-accent/50' : 'hover:border-accent/40'
-                }`}
-              >
-                <Artwork track={track} className="h-11 w-11 shrink-0 rounded-lg" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-fg">{track.title}</span>
-                  <span className="block truncate text-xs text-dim">{track.artist}</span>
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform duration-150 ${
-                    active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg'
-                  }`}
-                >
-                  {showPause ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
-                </span>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
-}
-
 /** The hero: a Smart Wave player card that doubles as an interactive now-playing panel. */
 function SmartWaveCard({ onMessage }: { onMessage: (text: string) => void }) {
   const t = useT()
@@ -184,10 +137,8 @@ function SmartWaveCard({ onMessage }: { onMessage: (text: string) => void }) {
   const historyCount = useHistory((s) => s.entries.length)
   const searchCount = useSearchHistory((s) => s.entries.length)
   const openNowPlaying = useUi((s) => s.openNowPlaying)
+  const waveActive = useTrackWave((s) => s.active)
   const [starting, setStarting] = useState(false)
-  const waveController = useRef<AbortController | null>(null)
-
-  useEffect(() => () => waveController.current?.abort(), [])
 
   const playing = status === 'playing'
   const albums = useLibrary((s) => s.albumsById)
@@ -209,12 +160,8 @@ function SmartWaveCard({ onMessage }: { onMessage: (text: string) => void }) {
   const searchContextActive = searchQuery.length > 0 && !shortMixActive
   const pillLabel = shortMixActive ? t('home.shortHits') : t('home.wavePill')
   const PillIcon = shortMixActive ? ZapIcon : ShuffleIcon
+  // Both the search clear button and the My Wave pill re-anchor playback to the user's own wave.
   const exitSearch = () => {
-    if (tracks.length > 0) {
-      usePlayer.getState().resetToLibrary()
-      return
-    }
-    // No library tracks yet: start the wave from the chosen artists (or open the artist picker).
     void startWave()
   }
   const startWave = async () => {
@@ -225,29 +172,16 @@ function SmartWaveCard({ onMessage }: { onMessage: (text: string) => void }) {
       useArtistOnboarding.getState().openOnboarding({ launch: true })
       return
     }
-    waveController.current?.abort()
-    const controller = new AbortController()
-    waveController.current = controller
     setStarting(true)
     try {
-      const wave = await buildSmartWave(controller.signal)
-      if (controller.signal.aborted) return
-      if (wave.length === 0) {
+      const result = await startMyWave()
+      if (result === 'aborted') return
+      if (result === 'empty') {
         if (selectedArtists.length > 0) onMessage(t('onboarding.seedError'))
         else if (tracks.length === 0) useArtistOnboarding.getState().openOnboarding({ launch: true })
-        return
       }
-      // The wave builder already shuffled and spaced the queue. Keep that order instead of letting
-      // the player shuffle it again.
-      usePlayer.setState({ shuffle: false })
-      usePlayer.getState().playQueue(wave, 0, LIBRARY_CONTEXT)
-    } catch {
-      if (!controller.signal.aborted) onMessage(t('onboarding.seedError'))
     } finally {
-      if (waveController.current === controller) {
-        waveController.current = null
-        setStarting(false)
-      }
+      setStarting(false)
     }
   }
 
@@ -324,10 +258,21 @@ function SmartWaveCard({ onMessage }: { onMessage: (text: string) => void }) {
                   <CloseIcon size={18} />
                 </button>
               ) : (
-                <span className="inline-flex h-11 min-w-0 max-w-[calc(100vw-9rem)] items-center gap-2 rounded-full border border-line/70 bg-fg/[0.05] px-4 text-xs font-medium text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-sm">
+                <button
+                  type="button"
+                  onClick={() => void startWave()}
+                  disabled={starting}
+                  aria-label={t('home.wavePill')}
+                  title={t('home.wavePill')}
+                  className={`inline-flex h-11 min-w-0 max-w-[calc(100vw-9rem)] items-center gap-2 rounded-full border px-4 text-xs font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-sm transition-colors duration-150 hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-60 motion-reduce:transition-none ${
+                    waveActive
+                      ? 'border-accent/50 bg-accent/12 text-accent'
+                      : 'border-line/70 bg-fg/[0.05] text-fg'
+                  }`}
+                >
                   <PillIcon size={14} className="shrink-0 text-accent" />
                   <span className="truncate">{pillLabel}</span>
-                </span>
+                </button>
               )}
               <button
                 type="button"
@@ -392,7 +337,7 @@ function AlbumRow() {
   return (
     <section>
       <SectionHeading title={t('home.albums')} to="/albums" />
-      <ul data-no-swipe className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
+      <ul data-no-swipe className="flex gap-3 overflow-x-auto pb-3">
         {albums.map((album) => (
           <li key={album.id} className="w-36 shrink-0 sm:w-40">
             <Link to={`/albums/${album.id}`} state={{ from: location.pathname }} className="group block">
@@ -418,7 +363,7 @@ function PlaylistRow() {
   return (
     <section>
       <SectionHeading title={t('home.playlists')} to="/my-playlists" />
-      <ul data-no-swipe className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
+      <ul data-no-swipe className="flex gap-3 overflow-x-auto pb-3">
         {playlists.slice(0, 12).map((p) => (
           <li key={p.id} className="w-36 shrink-0 sm:w-40">
             <Link to={`/my-playlists/${p.id}`} state={{ from: location.pathname }} className="group block">
@@ -456,6 +401,7 @@ function ArtistAvatar({ name }: { name: string }) {
         draggable={false}
         loading="lazy"
         decoding="async"
+        referrerPolicy="no-referrer"
         onError={() => {
           setFailedSrc(photo)
           onError()
@@ -581,40 +527,247 @@ function QuickAccessRow() {
   )
 }
 
+/** One recommendation card: tap to play the row, quick-like saves + likes the track. */
+function RecommendationCard({
+  track,
+  index,
+  queue,
+  onToggleLike,
+}: {
+  track: Track
+  index: number
+  queue: Track[]
+  onToggleLike: (track: Track) => void
+}) {
+  const t = useT()
+  const currentId = usePlayer((s) => s.current?.id ?? null)
+  const playing = usePlayer((s) => s.status === 'playing')
+  const liked = useIsLiked(track.id)
+  const isCurrent = currentId === track.id
+  const showPause = isCurrent && playing
+  const actionLabel = showPause ? t('action.pause') : t('action.play')
+
+  const play = () => {
+    const player = usePlayer.getState()
+    if (player.current?.id === track.id) player.togglePlay()
+    else player.playQueue(queue, index, { type: 'search', query: 'for you', mixId: 'home.recommended' })
+  }
+
+  return (
+    <li className="w-36 shrink-0 snap-start sm:w-40">
+      <div
+        className={`group relative flex h-full flex-col overflow-hidden rounded-2xl border bg-raised/75 transition-[border-color,background-color] duration-200 hover:bg-raised-2/85 ${
+          isCurrent ? 'border-accent/50' : 'border-line/60'
+        }`}
+      >
+        <div className="relative aspect-square w-full overflow-hidden bg-raised">
+          <Artwork track={track} className="h-full w-full rounded-none" />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/70 to-transparent"
+          />
+          <button
+            type="button"
+            onClick={play}
+            aria-label={`${actionLabel}: ${track.title} — ${track.artist}`}
+            aria-pressed={showPause}
+            title={`${actionLabel}: ${track.title} — ${track.artist}`}
+            className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-accent/90 text-on-accent shadow-[0_6px_16px_-6px_rgba(0,0,0,0.65)] ring-1 ring-white/10 transition duration-150 hover:scale-[1.04] hover:bg-accent active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none motion-reduce:hover:scale-100"
+          >
+            {showPause ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleLike(track)
+            }}
+            aria-label={liked ? t('action.unlike') : t('action.like')}
+            aria-pressed={liked}
+            title={liked ? t('action.unlike') : t('action.like')}
+            className={`absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-black/45 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+              liked ? 'text-accent' : 'text-white/85 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+            }`}
+          >
+            <HeartIcon size={15} filled={liked} />
+          </button>
+        </div>
+        <div className="min-w-0 flex-1 px-3 pb-3 pt-2.5">
+          <p className={`truncate text-[13px] font-semibold ${isCurrent ? 'text-accent' : 'text-fg'}`}>
+            {track.title}
+          </p>
+          <p className="truncate text-[11px] text-dim">{track.artist}</p>
+        </div>
+      </div>
+    </li>
+  )
+}
+
+/**
+ * Personalized shelf below New Releases: seeds come from likes, recent history and top artists;
+ * the lookup only starts when the shelf nears the viewport, shows light skeletons while loading,
+ * and reuses the cached pool on later visits.
+ */
+function RecommendationsSection() {
+  const t = useT()
+  const liked = useLikedTracks()
+  const historyEntries = useHistory((s) => s.entries)
+  const artistPlays = useStats((s) => s.artists)
+  const libraryTracks = useLibrary((s) => s.tracks)
+  const { ref, near } = useNearViewport<HTMLDivElement>('420px 0px')
+  const [result, setResult] = useState<{ key: string; tracks: Track[] } | null>(null)
+
+  const seeds = useMemo(() => {
+    const recent = historyEntries
+      .slice(-16)
+      .reverse()
+      .map((entry) => entry.track)
+    const topArtists = Object.entries(artistPlays)
+      .map(([name, plays]) => ({ name, plays }))
+      .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name))
+      .slice(0, 8)
+    return recommendationSeedArtists({ liked, recent, topArtists, library: libraryTracks })
+  }, [liked, historyEntries, artistPlays, libraryTracks])
+
+  const seedKey = useMemo(() => recommendationSeedKey(seeds), [seeds])
+  const cached = useMemo(() => (seedKey ? peekRecommendations(seedKey) : null), [seedKey])
+  const exclude = useMemo(() => {
+    const list: Track[] = [...libraryTracks, ...liked]
+    for (const entry of historyEntries) list.push(entry.track)
+    return list
+  }, [libraryTracks, liked, historyEntries])
+
+  useEffect(() => {
+    if (!near || !seedKey) return
+    if (cached || result?.key === seedKey) return
+    const controller = new AbortController()
+    let alive = true
+    void fetchRecommendations(seeds, exclude, controller.signal)
+      .then((tracks) => {
+        if (alive && !controller.signal.aborted) setResult({ key: seedKey, tracks })
+      })
+      .catch(() => {
+        if (alive && !controller.signal.aborted) setResult({ key: seedKey, tracks: [] })
+      })
+    return () => {
+      alive = false
+      controller.abort()
+    }
+  }, [near, seedKey, seeds, exclude, cached, result])
+
+  const tracks = cached ?? (result?.key === seedKey ? result.tracks : null)
+  // Strict cross-shelf dedupe: never show a track another Home shelf already shows.
+  const visibleTracks = useShelfTracks('recommendations', tracks ?? [])
+
+  if (seeds.length === 0) return null
+  if (!near) return <div ref={ref} aria-hidden="true" className="h-px" />
+
+  if (tracks === null) {
+    // While the lookup runs, the shelf claims no tracks yet.
+    return (
+      <section ref={ref} aria-label={t('home.recommended')} aria-busy="true">
+        <SectionHeading title={t('home.recommended')} />
+        <ul
+          data-no-swipe
+          aria-hidden="true"
+          className="flex gap-3 overflow-x-auto pb-3"
+        >
+          {[0, 1, 2, 3, 4, 5].map((key) => (
+            <li key={key} className="w-36 shrink-0 sm:w-40">
+              <span className="block aspect-square w-full animate-pulse rounded-2xl bg-raised motion-reduce:animate-none" />
+              <span className="mt-2.5 block h-3 w-3/4 animate-pulse rounded-full bg-raised motion-reduce:animate-none" />
+              <span className="mt-1.5 block h-2.5 w-1/2 animate-pulse rounded-full bg-raised motion-reduce:animate-none" />
+            </li>
+          ))}
+        </ul>
+        <span className="sr-only">{t('common.loading')}</span>
+      </section>
+    )
+  }
+
+  if (visibleTracks.length === 0) return null
+
+  const toggleLike = (track: Track) => {
+    const likes = useLikes.getState()
+    if (track.id in likes.likedAt) {
+      likes.toggle(track.id)
+      return
+    }
+    if (!useLibrary.getState().tracksById[track.id]) useOnlineTracks.getState().add([track])
+    likes.toggle(track.id)
+  }
+
+  return (
+    <section ref={ref} aria-label={t('home.recommended')}>
+      <SectionHeading title={t('home.recommended')} />
+      <ul
+        data-no-swipe
+        className="flex snap-x gap-3 overflow-x-auto pb-3"
+      >
+        {visibleTracks.map((track, index) => (
+          <RecommendationCard
+            key={track.id}
+            track={track}
+            index={index}
+            queue={visibleTracks}
+            onToggleLike={toggleLike}
+          />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 /**
  * New Releases shelf: real iTunes Search rows ordered by their actual `releaseDate`, preferring the
- * user's top / liked / selected artists and falling back to other recent catalogue releases. The
- * section hides itself when no dated tracks are available.
+ * user's selected / most-played / liked / recently played artists and falling back to other recent
+ * catalogue releases only when no preferred artist has dated tracks. Defers its lookup until the
+ * shelf nears the viewport, and hides itself when no dated tracks are available.
  */
 function NewReleasesSection() {
   const t = useT()
   const liked = useLikedTracks()
+  const historyEntries = useHistory((s) => s.entries)
   const libraryTracks = useLibrary((s) => s.tracks)
   const selected = useArtistOnboarding((s) => s.selected)
   const artistPlays = useStats((s) => s.artists)
   const currentId = usePlayer((s) => s.current?.id ?? null)
   const playing = usePlayer((s) => s.status === 'playing')
+  const { ref: nearRef, near } = useNearViewport<HTMLDivElement>('400px 0px')
   const [releases, setReleases] = useState<Track[] | null>(null)
+  // Periodic + visibility refresh keeps the shelf current as new releases appear during a
+  // long-lived session, instead of freezing on the first fetched list.
+  const [releaseTick, setReleaseTick] = useState(0)
+  useEffect(() => {
+    const bump = () => setReleaseTick((value) => value + 1)
+    const timer = window.setInterval(bump, 30 * 60 * 1000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') bump()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
 
   const preferredArtists = useMemo(() => {
-    const names: string[] = []
-    const seen = new Set<string>()
-    const add = (raw: string) => {
+    const scores = new Map<string, { name: string; score: number }>()
+    const add = (raw: string, weight: number) => {
+      if (weight <= 0) return
       for (const name of parseArtists(raw)) {
         const key = artistKey(name)
-        if (seen.has(key)) continue
-        seen.add(key)
-        names.push(name)
+        if (!key) continue
+        const current = scores.get(key)
+        if (current) current.score += weight
+        else scores.set(key, { name, score: weight })
       }
     }
-    for (const name of selected) add(name)
-    for (const [name] of Object.entries(artistPlays)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 4)) {
-      add(name)
-    }
-    for (const track of liked.slice(0, 4)) add(track.artist)
-    if (names.length === 0) {
+    selected.forEach((name, index) => add(name, 12 - index))
+    for (const [name, plays] of Object.entries(artistPlays)) add(name, Math.min(10, plays))
+    liked.slice(0, 8).forEach((track) => add(track.artist, 3))
+    for (const entry of historyEntries.slice(-12)) add(entry.track.artist, 2)
+    if (scores.size === 0) {
       const counts = new Map<string, { name: string; count: number }>()
       for (const track of libraryTracks) {
         for (const name of parseArtists(track.artist)) {
@@ -625,13 +778,17 @@ function NewReleasesSection() {
         }
       }
       for (const entry of [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 4)) {
-        add(entry.name)
+        add(entry.name, entry.count)
       }
     }
-    return names.slice(0, 4)
-  }, [selected, artistPlays, liked, libraryTracks])
+    return [...scores.values()]
+      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+      .slice(0, 4)
+      .map((entry) => entry.name)
+  }, [selected, artistPlays, liked, historyEntries, libraryTracks])
 
   useEffect(() => {
+    if (!near) return
     const controller = new AbortController()
     let active = true
     searchNewReleases(preferredArtists, 10, controller.signal)
@@ -645,18 +802,35 @@ function NewReleasesSection() {
       active = false
       controller.abort()
     }
-  }, [preferredArtists])
+  }, [near, preferredArtists, releaseTick])
 
-  if (!releases || releases.length === 0) return null
+  // Only deduplicate inside the shelf itself. Library/history matches must not empty New Releases.
+  const freshReleases = useMemo(() => {
+    if (!releases) return []
+    const seenIds = new Set<string>()
+    const seenSongs = new Set<string>()
+    return releases.filter((track) => {
+      const song = trackIdentityKey(track.artist, track.title)
+      if (seenIds.has(track.id) || seenSongs.has(song)) return false
+      seenIds.add(track.id)
+      seenSongs.add(song)
+      return true
+    })
+  }, [releases])
+  // Strict cross-shelf dedupe; also clears this shelf's claim while loading or empty.
+  const visibleReleases = useShelfTracks('new-releases', freshReleases)
+
+  if (!near) return <div ref={nearRef} aria-hidden="true" className="h-px" />
+  if (visibleReleases.length === 0) return null
 
   return (
     <section aria-label={t('home.newReleases')}>
-      <SectionHeading title={t('home.newReleases')} />
+      <SectionHeading title={t('home.newReleases')} hint={t('home.newReleasesHint')} />
       <ul
         data-no-swipe
-        className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0"
+        className="flex gap-3 overflow-x-auto pb-2"
       >
-        {releases.map((track, index) => {
+        {visibleReleases.map((track, index) => {
           const isCurrent = currentId === track.id
           const showPause = isCurrent && playing
           const releaseLabel =
@@ -668,7 +842,7 @@ function NewReleasesSection() {
           const playTrack = () => {
             const player = usePlayer.getState()
             if (player.current?.id === track.id) player.togglePlay()
-            else player.playQueue(releases, index, { type: 'search', query: 'new music releases', mixId: 'home.new-releases' })
+            else player.playQueue(visibleReleases, index, { type: 'search', query: 'new music releases', mixId: 'home.new-releases' })
           }
           const eqActive = isCurrent && playing
           return (
@@ -840,7 +1014,7 @@ function TopArtistsRow() {
       <SectionHeading title={t('home.artists')} />
       <ul
         data-no-swipe
-        className="-mx-4 flex items-start gap-4 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0"
+        className="flex snap-x items-start gap-4 overflow-x-auto pb-3"
       >
         {artists.map((a) => {
           const artistOverride = overrides[artistKey(a.name)]
@@ -955,33 +1129,69 @@ const DISCOVER_WAVES: Record<DiscoverCategory, readonly DiscoveryWave[]> = {
     { id: 'top.uz', Icon: FlameIcon, labelKey: 'discover.uzTop', query: 'uzbek pop hits', keywords: [], lang: 'uz', hue: 150 },
     { id: 'top.ru', Icon: FlameIcon, labelKey: 'discover.ruTop', query: 'russian pop hits', keywords: [], lang: 'ru', hue: 210 },
     { id: 'top.en', Icon: FlameIcon, labelKey: 'discover.enTop', query: 'top english songs', keywords: [], lang: 'en', hue: 320 },
+    { id: 'top.editorial', Icon: NoteIcon, labelKey: 'discover.editorial', query: 'editor picks new music', keywords: ['editorial', 'new music', 'fresh'], lang: 'all', hue: 44 },
+    { id: 'top.trending', Icon: FlameIcon, labelKey: 'discover.trending', query: 'trending songs right now', keywords: ['trending', 'viral'], lang: 'all', hue: 345 },
+    { id: 'top.seasonal', Icon: MoonIcon, labelKey: 'discover.seasonal', query: 'seasonal hits', keywords: ['seasonal', 'holiday'], lang: 'all', hue: 175 },
+    { id: 'top.hiphopPop', Icon: MicIcon, labelKey: 'discover.hiphopPop', query: 'world hip hop pop hits', keywords: ['hip hop', 'pop'], lang: 'all', hue: 264 },
   ],
   genre: [
     { id: 'genre.pop', Icon: HeadphonesIcon, labelKey: 'mood.pop', query: 'pop music hits', keywords: ['pop', 'dance pop', 'synth pop'], lang: 'all', hue: 300 },
     { id: 'genre.rock', Icon: GuitarIcon, labelKey: 'mood.rock', query: 'rock music', keywords: ['rock', 'metal', 'punk', 'indie'], lang: 'all', hue: 0 },
     { id: 'genre.rap', Icon: MicIcon, labelKey: 'mood.rap', query: 'rap hip hop music', keywords: ['rap', 'hip hop', 'hiphop', 'trap'], lang: 'all', hue: 264 },
-    { id: 'genre.electronic', Icon: ZapIcon, labelKey: 'genre.electronic', query: 'electronic dance edm', keywords: ['electronic', 'edm', 'house', 'techno'], lang: 'all', hue: 190 },
+    { id: 'genre.acoustic', Icon: GuitarIcon, labelKey: 'discover.acoustic', query: 'acoustic indie folk songs', keywords: ['acoustic', 'indie', 'folk'], lang: 'all', hue: 95 },
+    { id: 'genre.electronic', Icon: ZapIcon, labelKey: 'discover.electronicBeats', query: 'electronic dance edm beats', keywords: ['electronic', 'edm', 'house', 'techno'], lang: 'all', hue: 190 },
+    { id: 'genre.classics', Icon: NoteIcon, labelKey: 'discover.classics', query: 'classic retro hits', keywords: ['classic', 'retro', 'oldies'], lang: 'all', hue: 40 },
     { id: 'genre.jazz', Icon: NoteIcon, labelKey: 'genre.jazz', query: 'jazz music', keywords: ['jazz', 'blues', 'soul', 'swing'], lang: 'all', hue: 44 },
   ],
   mood: [
-    { id: 'mood.energetic', Icon: ZapIcon, labelKey: 'mood.energetic', query: 'energetic upbeat dance music', keywords: ['energetic', 'upbeat', 'dance', 'party'], lang: 'all', hue: 20 },
-    { id: 'mood.night', Icon: MoonIcon, labelKey: 'mood.night', query: 'late night chill music', keywords: ['night', 'late', 'midnight', 'moon'], lang: 'all', hue: 235 },
-    { id: 'mood.chill', Icon: CoffeeIcon, labelKey: 'mood.chill', query: 'chill lo-fi music', keywords: ['chill', 'lo-fi', 'lofi', 'relax', 'calm'], lang: 'all', hue: 170 },
     { id: 'mood.romance', Icon: HeartIcon, labelKey: 'mood.romance', query: 'romantic love songs', keywords: ['love', 'romance', 'romantic', 'sevgi', 'muhabbat'], lang: 'all', hue: 340 },
+    { id: 'mood.soul', Icon: CoffeeIcon, labelKey: 'discover.soul', query: 'soul r&b songs', keywords: ['soul', 'r&b', 'rnb'], lang: 'all', hue: 270 },
   ],
   activity: [
-    { id: 'activity.workout', Icon: FlameIcon, labelKey: 'mood.workout', query: 'workout gym motivation music', keywords: ['workout', 'gym', 'motivation', 'training'], lang: 'all', hue: 12 },
     { id: 'activity.gaming', Icon: GamepadIcon, labelKey: 'mood.gaming', query: 'gaming music beats', keywords: ['gaming', 'game', 'arcade', 'phonk'], lang: 'all', hue: 280 },
-    { id: 'activity.study', Icon: CoffeeIcon, labelKey: 'mood.study', query: 'study focus instrumental music', keywords: ['study', 'focus', 'instrumental', 'piano', 'ambient'], lang: 'all', hue: 200 },
     { id: 'activity.party', Icon: HeadphonesIcon, labelKey: 'mood.party', query: 'party dance hits', keywords: ['party', 'dance', 'club', 'remix'], lang: 'all', hue: 48 },
   ],
   language: [
     { id: 'language.uz', Icon: GlobeIcon, labelKey: 'lang.uz', query: 'uzbek songs hits', keywords: [], lang: 'uz', hue: 150 },
     { id: 'language.ru', Icon: GlobeIcon, labelKey: 'lang.ru', query: 'russian songs hits', keywords: [], lang: 'ru', hue: 210 },
     { id: 'language.en', Icon: GlobeIcon, labelKey: 'lang.en', query: 'english songs hits', keywords: [], lang: 'en', hue: 320 },
-    { id: 'language.global', Icon: GlobeIcon, labelKey: 'lang.global', query: 'top world hits', keywords: [], lang: 'all', hue: 268 },
   ],
 }
+
+/**
+ * Waves used only by the "Picks for the moment" cards, so those six cards never duplicate a
+ * "More discoveries" card. Every card id here must exist in this list (or DISCOVER_WAVES),
+ * otherwise the card is skipped and the shelf would render only one leftover card.
+ */
+const MOMENT_ONLY_WAVES: readonly DiscoveryWave[] = [
+  { id: 'activity.study', Icon: CoffeeIcon, labelKey: 'home.moments.focus', query: 'study focus instrumental music', keywords: ['study', 'focus', 'instrumental', 'piano', 'ambient'], lang: 'all', hue: 200 },
+  { id: 'mood.night', Icon: MoonIcon, labelKey: 'home.moments.evening', query: 'late night chill music', keywords: ['night', 'late', 'midnight', 'moon'], lang: 'all', hue: 235 },
+  { id: 'activity.road', Icon: GlobeIcon, labelKey: 'home.moments.road', query: 'road trip driving songs', keywords: ['road', 'drive', 'trip', 'travel'], lang: 'all', hue: 200 },
+  { id: 'activity.workout', Icon: FlameIcon, labelKey: 'home.moments.workout', query: 'workout gym motivation music', keywords: ['workout', 'gym', 'motivation', 'training'], lang: 'all', hue: 12 },
+  { id: 'mood.chill', Icon: HeadphonesIcon, labelKey: 'home.moments.chill', query: 'chill lo-fi music', keywords: ['chill', 'lo-fi', 'lofi', 'relax', 'calm'], lang: 'all', hue: 170 },
+  { id: 'mood.energetic', Icon: ZapIcon, labelKey: 'home.moments.energy', query: 'energetic upbeat dance music', keywords: ['energetic', 'upbeat', 'dance', 'party'], lang: 'all', hue: 20 },
+]
+
+/** Flat lookup so quick-launch cards can address any discovery wave by its stable id. */
+const WAVE_BY_ID = new Map<string, DiscoveryWave>(
+  [...Object.values(DISCOVER_WAVES).flat(), ...MOMENT_ONLY_WAVES].map((wave) => [wave.id, wave]),
+)
+
+/** Six quick-launch "picks for the moment" cards, each wired to a real discovery wave. */
+const MOMENT_CARDS: readonly {
+  id: string
+  waveId: string
+  labelKey: TKey
+  hintKey: TKey
+  Icon: ChipIcon
+}[] = [
+  { id: 'focus', waveId: 'activity.study', labelKey: 'home.moments.focus', hintKey: 'home.moments.focusHint', Icon: CoffeeIcon },
+  { id: 'evening', waveId: 'mood.night', labelKey: 'home.moments.evening', hintKey: 'home.moments.eveningHint', Icon: MoonIcon },
+  { id: 'road', waveId: 'activity.road', labelKey: 'home.moments.road', hintKey: 'home.moments.roadHint', Icon: GlobeIcon },
+  { id: 'workout', waveId: 'activity.workout', labelKey: 'home.moments.workout', hintKey: 'home.moments.workoutHint', Icon: FlameIcon },
+  { id: 'chill', waveId: 'mood.chill', labelKey: 'home.moments.chill', hintKey: 'home.moments.chillHint', Icon: HeadphonesIcon },
+  { id: 'energy', waveId: 'mood.energetic', labelKey: 'home.moments.energy', hintKey: 'home.moments.energyHint', Icon: ZapIcon },
+]
 
 /**
  * How many tracks a discovery wave pulls from. Deliberately well beyond the ~20 the queue keeps, so
@@ -1166,20 +1376,80 @@ function sectionPlanFor(wave: DiscoveryWave, label: string, advance = false): Di
 // Kept across view remounts, so returning from an artist or album lands on the same discovery tab.
 let lastDiscoverCategory: DiscoverCategory = 'top'
 
-function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }) {
+// One shared in-flight wave request for every discovery card, so a quick second tap always
+// supersedes the first one instead of letting two queue lookups race.
+let activeWaveRequest: AbortController | null = null
+
+/**
+ * Shared launcher for every discovery, chart and mood/activity card: builds the same curated,
+ * deduplicated queue, tracks which mix is playing by its stable id, and aborts a superseded tap.
+ */
+function useWaveLauncher(onMessage: (text: string) => void) {
   const t = useT()
-  const [category, setCategory] = useState<DiscoverCategory>(lastDiscoverCategory)
-  const [loadingId, setLoadingId] = useState<string | null>(null)
   // The queue's origin and play state, so a card reflects what the player is *actually* doing. A
   // card is "active" only when the queue it started is the one playing — matched by the canonical
   // mix id, never by a localized title or the language-hinted query (two mixes can share a query).
   const context = usePlayer((s) => s.context)
   const status = usePlayer((s) => s.status)
   const activeMixId = context?.type === 'search' ? context.mixId : undefined
+  const [loadingId, setLoadingId] = useState<string | null>(null)
 
-  // The lookup in flight for the wave currently being opened; a second tap aborts it and starts the
-  // new one instead of the old one resolving into a queue the user has moved past.
-  const waveController = useRef<AbortController | null>(null)
+  useEffect(() => () => activeWaveRequest?.abort(), [])
+
+  const launch = useCallback(
+    async (wave: DiscoveryWave) => {
+      const player = usePlayer.getState()
+      if (activeMixId === wave.id) {
+        player.togglePlay()
+        return
+      }
+      activeWaveRequest?.abort()
+      const controller = new AbortController()
+      activeWaveRequest = controller
+      setLoadingId(wave.id)
+      try {
+        const plan = sectionPlanFor(wave, t(wave.labelKey), true)
+        const tracks = await collectMixedTracks(wave, plan, controller.signal)
+        if (controller.signal.aborted) return
+        if (tracks.length === 0) {
+          onMessage(t('mood.noResults', { mood: t(wave.labelKey) }))
+          return
+        }
+        player.playQueue(tracks, 0, {
+          type: 'search',
+          query: plan.queries[0] ?? wave.query,
+          mixId: wave.id,
+          lang: plan.lang,
+          keywords: plan.keywords.length > 0 ? plan.keywords : undefined,
+          category: true,
+        })
+        // Warm the next look-up while this mix plays on desktop; phones skip the extra request.
+        if (typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches) {
+          const nextPlan = sectionPlanFor(wave, t(wave.labelKey))
+          window.setTimeout(() => {
+            void searchOnline(nextPlan.queries[0] ?? wave.query, MIX_POOL_LIMIT, undefined, 0, {
+              skipOracles: true,
+              category: true,
+            }).catch(() => undefined)
+          }, 1500)
+        }
+      } finally {
+        if (activeWaveRequest === controller) {
+          activeWaveRequest = null
+          setLoadingId(null)
+        }
+      }
+    },
+    [t, onMessage, activeMixId],
+  )
+
+  return { activeMixId, status, loadingId, launch }
+}
+
+function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }) {
+  const t = useT()
+  const [category, setCategory] = useState<DiscoverCategory>(lastDiscoverCategory)
+  const { activeMixId, status, loadingId, launch } = useWaveLauncher(onMessage)
   const prefetchTimer = useRef<number | undefined>(undefined)
 
   // Warm a wave's online pool while the pointer / focus rests on it, so the tap is served from
@@ -1187,6 +1457,9 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
   // entry the click reads. Debounced, so sliding across the row doesn't fire a search per card.
   const prefetchWave = useCallback(
     (wave: DiscoveryWave) => {
+      // Only hover-capable desktop pointers warm pools ahead of a click; touch taps start the click
+      // itself, so no extra network lookups compete with rendering/scrolling on phones.
+      if (typeof window !== 'undefined' && !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
       if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current)
       prefetchTimer.current = window.setTimeout(() => {
         prefetchTimer.current = undefined
@@ -1203,6 +1476,9 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
   // Warm the visible category's pools shortly after it appears, so a tap on a touch device (where
   // there is no hover) starts from cache instead of waiting for a cold search.
   useEffect(() => {
+    // Phones do not warm every wave's online pool on mount; that burst of requests caused the Home
+    // view to stutter while scrolling. The tap itself still fetches the chosen wave.
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) return
     const timers = DISCOVER_WAVES[category].map((wave, index) =>
       window.setTimeout(() => {
         const plan = sectionPlanFor(wave, t(wave.labelKey))
@@ -1219,57 +1495,9 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
 
   useEffect(
     () => () => {
-      waveController.current?.abort()
       if (prefetchTimer.current !== undefined) window.clearTimeout(prefetchTimer.current)
     },
     [],
-  )
-
-  const onWaveClick = useCallback(
-    async (wave: DiscoveryWave) => {
-      // This very mix is the one playing: the button is a pause/resume toggle, so it must not rebuild
-      // the queue and restart from track 1.
-      const player = usePlayer.getState()
-      if (activeMixId === wave.id) {
-        player.togglePlay()
-        return
-      }
-      waveController.current?.abort()
-      const controller = new AbortController()
-      waveController.current = controller
-      setLoadingId(wave.id)
-      try {
-        // Resolve the section label/key/tags into primary + fallback queries, then collect its
-        // curated pool through category mode. A second open of the same card is served from the
-        // short section cache.
-        const plan = sectionPlanFor(wave, t(wave.labelKey), true)
-        const tracks = await collectMixedTracks(wave, plan, controller.signal)
-        if (controller.signal.aborted) return
-        if (tracks.length === 0) {
-          onMessage(t('mood.noResults', { mood: t(wave.labelKey) }))
-          return
-        }
-        player.playQueue(tracks, 0, {
-          type: 'search',
-          query: plan.queries[0] ?? wave.query,
-          mixId: wave.id,
-          lang: plan.lang,
-          keywords: plan.keywords.length > 0 ? plan.keywords : undefined,
-          category: true,
-        })
-        // Warm the next look-up while this mix plays, so re-opening it later starts instantly.
-        const nextPlan = sectionPlanFor(wave, t(wave.labelKey))
-        window.setTimeout(() => {
-          void searchOnline(nextPlan.queries[0] ?? wave.query, MIX_POOL_LIMIT, undefined, 0, {
-            skipOracles: true,
-            category: true,
-          }).catch(() => undefined)
-        }, 1500)
-      } finally {
-        if (waveController.current === controller) setLoadingId(null)
-      }
-    },
-    [t, onMessage, activeMixId],
   )
 
   return (
@@ -1278,7 +1506,7 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
 
       <ul
         data-no-swipe
-        className="-mx-4 mb-3 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0"
+        className="mb-3 flex items-center gap-2 overflow-x-auto pb-1"
       >
         {DISCOVER_TABS.map((tab) => {
           const active = tab.id === category
@@ -1304,7 +1532,7 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
         })}
       </ul>
 
-      <ul data-no-swipe className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
+      <ul data-no-swipe className="flex gap-3 overflow-x-auto pb-3">
         {DISCOVER_WAVES[category].map((wave) => {
           const loading = loadingId === wave.id
           // Active = this mix owns the current queue; playing = it is also actually playing (not
@@ -1313,49 +1541,133 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
           const playing = active && status === 'playing'
           const Icon = wave.Icon
           return (
-            <li key={wave.id} className="w-72 shrink-0 sm:w-80">
+            <li key={wave.id} className="flex w-[17.5rem] shrink-0 sm:w-[19rem]">
               <button
                 type="button"
-                onClick={() => onWaveClick(wave)}
+                onClick={() => void launch(wave)}
                 onPointerEnter={() => prefetchWave(wave)}
                 onFocus={() => prefetchWave(wave)}
                 disabled={loading}
                 aria-busy={loading}
-                className={`glass group relative block w-full overflow-hidden rounded-xl border p-4 text-left transition-shadow duration-300 hover:shadow-[var(--shadow-float)] ${
-                  active ? 'border-accent/60' : 'border-line'
+                aria-label={`${t(wave.labelKey)} — ${t('discover.blend')}`}
+                title={`${t(wave.labelKey)} — ${t('discover.blend')}`}
+                className={`group relative flex h-full w-full items-center gap-3 overflow-hidden rounded-2xl border bg-raised/70 p-3 text-left transition-[border-color,background-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:bg-raised-2/80 hover:shadow-[var(--shadow-float)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg motion-reduce:transform-none motion-reduce:transition-none ${
+                  active ? 'border-accent/60 bg-raised-2/80' : 'border-line/60 hover:border-accent/35'
                 }`}
               >
                 {/* Deterministic hue wash: every wave card reads as its own mood. */}
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 opacity-45 transition-opacity duration-300 group-hover:opacity-70"
+                  className="pointer-events-none absolute inset-0 opacity-40 transition-opacity duration-300 group-hover:opacity-60 motion-reduce:transition-none"
                   style={{
-                    backgroundImage: `linear-gradient(135deg, hsl(${wave.hue} 72% 46% / 0.6), hsl(${(wave.hue + 40) % 360} 60% 18% / 0.12))`,
+                    backgroundImage: `linear-gradient(135deg, hsl(${wave.hue} 72% 46% / 0.42), hsl(${(wave.hue + 40) % 360} 60% 18% / 0.08) 62%, transparent)`,
                   }}
                 />
-                <span className="relative flex items-center gap-3">
-                  <span
-                    className="grid h-12 w-12 shrink-0 place-items-center rounded-md bg-black/25 text-fg backdrop-blur-md"
-                    style={{ boxShadow: `inset 0 0 0 1px hsl(${wave.hue} 80% 72% / 0.4)` }}
-                  >
-                    {loading ? (
-                      <span className="h-5 w-5 animate-spin rounded-full border-2 border-fg/30 border-t-fg motion-reduce:animate-none" />
-                    ) : (
-                      <Icon size={22} />
-                    )}
+                <span
+                  aria-hidden="true"
+                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-black/25 text-fg"
+                  style={{ boxShadow: `inset 0 0 0 1px hsl(${wave.hue} 80% 72% / 0.4)` }}
+                >
+                  {loading ? (
+                    <span className="h-5 w-5 animate-spin rounded-full border-2 border-fg/30 border-t-fg motion-reduce:animate-none" />
+                  ) : (
+                    <Icon size={22} />
+                  )}
+                </span>
+                <span className="relative min-w-0 flex-1">
+                  <span className={`block truncate text-sm font-semibold ${active ? 'text-accent' : 'text-fg'}`}>
+                    {t(wave.labelKey)}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-fg">{t(wave.labelKey)}</span>
-                    <span className="block truncate text-xs text-dim">{t('discover.blend')}</span>
+                  <span className="mt-0.5 block truncate text-[11px] leading-snug text-dim">
+                    {t('discover.blend')}
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform duration-150 group-hover:scale-105 ${
-                      active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg'
-                    }`}
-                  >
-                    {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform duration-150 group-hover:scale-105 motion-reduce:transition-none motion-reduce:group-hover:scale-100 ${
+                    active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg group-hover:bg-fg/15'
+                  }`}
+                >
+                  {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/**
+ * "Picks for the moment": six curated quick-launch cards on Home, each wired to the same
+ * discovery-wave launcher as the mood / activity / chart cards in "More discoveries".
+ */
+function MomentsSection({ onMessage }: { onMessage: (text: string) => void }) {
+  const t = useT()
+  const { activeMixId, status, loadingId, launch } = useWaveLauncher(onMessage)
+
+  return (
+    <section aria-label={t('home.momentsTitle')}>
+      <SectionHeading title={t('home.momentsTitle')} />
+      <ul
+        data-no-swipe
+        className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1 sm:grid sm:grid-cols-2 sm:gap-2.5 sm:overflow-visible sm:pb-0"
+      >
+        {MOMENT_CARDS.map((card) => {
+          const wave = WAVE_BY_ID.get(card.waveId)
+          if (!wave) return null
+          const Icon = card.Icon
+          const loading = loadingId === wave.id
+          const active = activeMixId === wave.id
+          const playing = active && status === 'playing'
+          return (
+            <li key={card.id} className="flex w-[82vw] max-w-[310px] min-w-0 shrink-0 snap-start sm:w-auto sm:max-w-none">
+              <button
+                type="button"
+                onClick={() => void launch(wave)}
+                disabled={loading}
+                aria-busy={loading}
+                aria-label={`${t(card.labelKey)} — ${t(card.hintKey)}`}
+                title={`${t(card.labelKey)} — ${t(card.hintKey)}`}
+                className={`group relative flex h-full min-h-[4.5rem] w-full items-center gap-3 overflow-hidden rounded-2xl border bg-raised/75 p-3 text-left transition-[border-color,background-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:bg-raised-2/80 hover:shadow-[0_12px_28px_-20px_rgba(0,0,0,0.9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg motion-reduce:transform-none motion-reduce:transition-none ${
+                  active ? 'border-accent/60 bg-raised-2/85' : 'border-line/60 hover:border-accent/35'
+                }`}
+              >
+                {/* Tinted wash per moment, so each card has its own mood without heavy blur. */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 opacity-40 transition-opacity duration-200 group-hover:opacity-60 motion-reduce:transition-none"
+                  style={{
+                    backgroundImage: `linear-gradient(135deg, hsl(${wave.hue} 72% 46% / 0.42), hsl(${(wave.hue + 40) % 360} 60% 18% / 0.08) 62%, transparent)`,
+                  }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-black/25 text-fg"
+                  style={{ boxShadow: `inset 0 0 0 1px hsl(${wave.hue} 80% 72% / 0.4)` }}
+                >
+                  {loading ? (
+                    <span className="h-5 w-5 animate-spin rounded-full border-2 border-fg/30 border-t-fg motion-reduce:animate-none" />
+                  ) : (
+                    <Icon size={22} />
+                  )}
+                </span>
+                <span className="relative min-w-0 flex-1">
+                  <span className={`block truncate text-sm font-semibold ${active ? 'text-accent' : 'text-fg'}`}>
+                    {t(card.labelKey)}
                   </span>
+                  <span className="mt-0.5 block truncate text-[11px] leading-snug text-dim">
+                    {t(card.hintKey)}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform duration-200 group-hover:scale-105 motion-reduce:transition-none motion-reduce:group-hover:scale-100 ${
+                    active ? 'bg-accent text-on-accent' : 'bg-fg/10 text-fg group-hover:bg-fg/15'
+                  }`}
+                >
+                  {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
                 </span>
               </button>
             </li>
@@ -1559,12 +1871,145 @@ function ShortHitsCard({ onMessage }: { onMessage: (text: string) => void }) {
   )
 }
 
+/**
+ * Lazy "Music Videos" shelf: derives the user's most-listened artists from play counts, history and
+ * likes (strict canonical artist keys, no substring matches), with a clean fallback to selected and
+ * catalog artists when the history is still light. Fetches only when the shelf nears the viewport.
+ */
+function MusicVideosSection() {
+  const t = useT()
+  const { ref, near } = useNearViewport<HTMLDivElement>('420px 0px')
+  const [, setSaverTick] = useState(0)
+  useEffect(() => subscribeDataSaver(() => setSaverTick((value) => value + 1)), [])
+  const deferred = clipsDeferredUntilTap()
+  const [unlocked, setUnlocked] = useState(false)
+  const tracks = useLibrary((s) => s.tracks)
+  const historyEntries = useHistory((s) => s.entries)
+  const likedTracks = useLikedTracks()
+  const playCounts = useStats((s) => s.tracks)
+  const selectedArtists = useArtistOnboarding((s) => s.selected)
+
+  const artists = useMemo(() => {
+    const scores = new Map<string, { name: string; weight: number }>()
+    const add = (raw: string, weight: number) => {
+      if (!raw || weight <= 0) return
+      for (const name of parseArtists(raw)) {
+        const clean = name.trim()
+        if (!clean) continue
+        const key = artistKey(clean)
+        if (!key) continue
+        const existing = scores.get(key)
+        if (existing) existing.weight += weight
+        else scores.set(key, { name: clean, weight })
+      }
+    }
+    const knownTracks = new Map<string, Track>()
+    for (const track of tracks) knownTracks.set(track.id, track)
+    for (const entry of historyEntries) {
+      if (!knownTracks.has(entry.track.id)) knownTracks.set(entry.track.id, entry.track)
+    }
+    for (const track of likedTracks) {
+      if (!knownTracks.has(track.id)) knownTracks.set(track.id, track)
+    }
+    for (const track of likedTracks) add(track.artist, 2)
+    for (const entry of historyEntries) add(entry.track.artist, 1)
+    for (const [id, stat] of Object.entries(playCounts)) {
+      const track = knownTracks.get(id)
+      if (!track || !stat || stat.plays <= 0) continue
+      add(track.artist, Math.min(20, stat.plays * 1.5))
+    }
+    const ranked = [...scores.values()]
+      .sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name))
+      .map((entry) => entry.name)
+
+    const out: string[] = []
+    const seen = new Set<string>()
+    const push = (raw: string) => {
+      const clean = raw.trim()
+      const key = artistKey(clean)
+      if (!key || seen.has(key)) return
+      seen.add(key)
+      out.push(clean)
+    }
+    ranked.forEach(push)
+    if (out.length < 5) selectedArtists.forEach(push)
+    if (out.length < 5) {
+      const counts = new Map<string, { name: string; count: number }>()
+      for (const track of tracks) {
+        for (const name of parseArtists(track.artist)) {
+          const key = artistKey(name)
+          if (!key) continue
+          const existing = counts.get(key)
+          if (existing) existing.count += 1
+          else counts.set(key, { name, count: 1 })
+        }
+      }
+      ;[...counts.values()]
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+        .forEach((entry) => push(entry.name))
+    }
+    if (out.length < 5) for (const starter of STARTER_ARTISTS) push(starter.name)
+    return out.slice(0, 8)
+  }, [tracks, historyEntries, likedTracks, playCounts, selectedArtists])
+
+  const videos = useArtistMusicVideos(artists, near && (!deferred || unlocked))
+  if (deferred && !unlocked) {
+    return (
+      <section ref={ref} aria-label={t('home.videos')}>
+        <SectionHeading title={t('home.videos')} hint={t('home.videosHint')} />
+        <button
+          type="button"
+          onClick={() => setUnlocked(true)}
+          className="w-full max-w-md rounded-xl border border-line bg-raised/60 px-3 py-2.5 text-left text-xs text-dim transition-colors hover:border-accent/45 hover:text-fg"
+        >
+          {t('saver.clipsPrompt')}
+        </button>
+      </section>
+    )
+  }
+  if (videos.length === 0) return <div ref={ref} aria-hidden="true" className="h-px" />
+
+  return (
+    <section ref={ref} aria-label={t('home.videos')}>
+      <SectionHeading title={t('home.videos')} hint={t('home.videosHint')} />
+      <MusicVideoRow videos={videos} />
+    </section>
+  )
+}
+
 export function HomeView() {
   const current = usePlayer((s) => s.current)
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
   const accent = useSettings((s) => s.accent)
   const [message, setMessage] = useState<string | null>(null)
+
+  // Per-mount registry that lets each Home shelf claim its tracks so no track repeats across
+  // shelves. Shelves replace their own claim on every data change, so isolated re-renders work.
+  const shelfRegistry = useRef<Map<string, Set<string>>>(new Map())
+  const claimShelf = useCallback<ShelfClaim>((shelf, tracks) => {
+    // New Releases always has priority: cross-shelf claims can never hide or empty the shelf.
+    const claimed = new Set<string>()
+    if (shelf !== 'new-releases') {
+      for (const [key, owned] of shelfRegistry.current) {
+        if (key === shelf) continue
+        for (const item of owned) claimed.add(item)
+      }
+    }
+    const own = new Set<string>()
+    const out: Track[] = []
+    for (const track of tracks) {
+      const family = trackIdentityKey(track.artist, track.title)
+      const idKey = `id:${track.id}`
+      const songKey = `song:${family}`
+      if (claimed.has(idKey) || claimed.has(songKey) || own.has(idKey) || own.has(songKey)) continue
+      own.add(idKey)
+      own.add(songKey)
+      out.push(track)
+    }
+    shelfRegistry.current.set(shelf, own)
+    return out
+  }, [])
 
   // The whole page is tinted by the cover of whatever is playing right now. A generated cover is
   // re-rendered in the live accent so the aura never keeps the colour it was stored with.
@@ -1581,7 +2026,7 @@ export function HomeView() {
   }, [message])
 
   return (
-    <section className="pt-4 pb-8">
+    <section className="overflow-x-hidden pt-4 pb-8">
       <div className="pointer-events-none fixed inset-0 -z-10">
         <MeshAura
           src={artworkSrc}
@@ -1590,18 +2035,22 @@ export function HomeView() {
         />
       </div>
 
-      {/* Language-aware discovery waves, right after the artists the user listens to most. */}
-      <div className="mt-6 space-y-10">
-        <SmartWaveCard onMessage={setMessage} />
-        <SeedTracksRow />
-        <QuickAccessRow />
-        <NewReleasesSection />
-        <TopArtistsRow />
-        <DiscoveriesSection onMessage={setMessage} />
-        <ShortHitsCard onMessage={setMessage} />
-        <PlaylistRow />
-        <AlbumRow />
-      </div>
+      {/* Fresh discovery shelves only: played tracks are never echoed back as a Home shelf. */}
+      <ShelfDedupeContext.Provider value={claimShelf}>
+        <div className="mt-6 space-y-10">
+          <SmartWaveCard onMessage={setMessage} />
+          <QuickAccessRow />
+          <NewReleasesSection />
+          <RecommendationsSection />
+          <MomentsSection onMessage={setMessage} />
+          <TopArtistsRow />
+          <DiscoveriesSection onMessage={setMessage} />
+          <ShortHitsCard onMessage={setMessage} />
+          <PlaylistRow />
+          <AlbumRow />
+          <MusicVideosSection />
+        </div>
+      </ShelfDedupeContext.Provider>
 
       {message && (
         <div

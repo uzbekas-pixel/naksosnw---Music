@@ -6,17 +6,39 @@ import { IconButton } from '@/components/ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
 import { usePlayer } from '@/store/player'
+import { useProgress } from '@/store/progress'
 import { useUi } from '@/store/ui'
 import type { Track } from '@/data/types'
 import { Artwork } from './Artwork'
 import { LikeButton } from './LikeButton'
 import { NowPlayingModal } from './NowPlayingModal'
 import { QualityOptions, ToolSheet } from './PlayerTools'
-import { ProgressBar, ProgressLine } from './ProgressBar'
 import { QueueSheet } from './QueueSheet'
 import { SleepTimerBadge, SleepTimerOptions } from './SleepTimer'
 import { PlayPauseButton, TransportControls } from './TransportControls'
 import { VolumeControl } from './VolumeControl'
+
+/**
+ * In-card playback progress: a soft, lighter translucent fill that grows left to right across the
+ * whole mini-player card background (inside its rounded, overflow-hidden container), so the old
+ * thin top edge line is no longer needed.
+ */
+function CardProgressFill() {
+  const currentTime = useProgress((s) => s.currentTime)
+  const duration = useProgress((s) => s.duration)
+  const progress = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-2xl"
+    >
+      <div
+        className="h-full w-full origin-left bg-white/[0.09] transition-transform duration-300 ease-linear motion-reduce:transition-none"
+        style={{ transform: `scaleX(${progress})` }}
+      />
+    </div>
+  )
+}
 
 function TrackText({ track }: { track: Track }) {
   return (
@@ -42,6 +64,8 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   // Listening history lives in the ui store so the profile modal can open it too.
   const queueOpen = useUi((s) => s.queueOpen)
   const lyricsOpen = useUi((s) => s.lyricsOpen)
+  // Mobile: when a direct chat thread hides the bottom nav, the bar slides into that free space.
+  const chatThreadOpen = useUi((s) => s.chatThreadOpen)
   const [eqOpen, setEqOpen] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
@@ -81,15 +105,20 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         aria-busy={loading || undefined}
         aria-hidden={hidden || undefined}
         inert={hidden}
-        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)] z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[0_10px_30px_-14px_rgba(0,0,0,0.75)] transition-[transform,left] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
-          hidden ? 'pointer-events-none translate-y-[calc(100%+1rem)]' : 'translate-y-0'
-        }`}
+        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[0_10px_30px_-14px_rgba(0,0,0,0.75)] transition-[transform,left,bottom,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
+          chatThreadOpen
+            ? 'bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
+            : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)]'
+        } ${hidden ? 'pointer-events-none translate-y-[calc(100%+1rem)]' : 'translate-y-0'}`}
       >
+        {/* Soft in-card progress fill, above the card surface and below all controls. */}
+        <CardProgressFill />
+
         {/* Error / retry state: keeps a stalled or dead stream actionable instead of just skipping. */}
         {isError && (
           <div
             role="alert"
-            className="flex items-center justify-center gap-2 border-b border-line bg-red-500/10 px-3 py-1.5 text-xs text-fg"
+            className="relative z-10 flex items-center justify-center gap-2 border-b border-line bg-red-500/10 px-3 py-1.5 text-xs text-fg"
           >
             <span className="min-w-0 truncate">{t(error ?? 'player.error.generic')}</span>
             <button
@@ -104,11 +133,10 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
 
         {/* Mobile: mini-bar. Tap to expand, swipe left/right to skip. */}
         <div
-          className="relative touch-pan-y md:hidden"
+          className="relative z-10 touch-pan-y md:hidden"
           onTouchStart={swipe.onTouchStart}
           onTouchEnd={swipe.onTouchEnd}
         >
-          <ProgressLine />
           <div className="flex items-center gap-1.5 px-3.5 py-2.5">
             <button
               type="button"
@@ -128,7 +156,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         </div>
 
         {/* Desktop: info | scrubber + transport + quick seek | volume + lyrics + queue. */}
-        <div className="player-dock hidden grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-6 px-6 py-1.5 md:grid">
+        <div className="player-dock relative z-10 hidden grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-6 px-6 py-1.5 md:grid">
           <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
@@ -144,10 +172,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
             </button>
             <LikeButton trackId={current.id} size="sm" />
           </div>
-          <div className="flex flex-col items-center justify-center gap-1">
-            <div className="w-[320px] lg:w-[440px]">
-              <ProgressBar compact />
-            </div>
+          <div className="flex items-center justify-center">
             <TransportControls size="sm" showSeek />
           </div>
           <div className="flex items-center justify-end gap-1">

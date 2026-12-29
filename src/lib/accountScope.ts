@@ -41,6 +41,7 @@ const LOCAL_BASES = [
   'monolith:settings',
   'monolith:shortcuts',
   'monolith:stats',
+  'monolith:history',
 ] as const
 const SESSION_BASES = ['monolith:history'] as const
 

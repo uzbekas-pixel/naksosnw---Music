@@ -4,18 +4,25 @@ import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import { engine } from '@/audio/engine'
 import { audioGraphAllowed } from '@/audio/graph'
 import { youtubeAudio } from '@/audio/youtube'
+import { armPlaybackIntent, clearPlaybackIntent } from '@/audio/playbackIntent'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
 import { API_BASE, isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
 import { fetchAutoplayTracks, MAX_ARTIST_RUN, type AutoplayOptions } from '@/services/autoplay'
 import { isCuratedTrack } from '@/services/curation'
 import { recordMonitorEvent } from '@/services/monitoring'
+import { isShortTrack, SHORT_TRACK_MAX_SECONDS } from '@/services/shortTracks'
 import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
+import { findFallbackArtwork } from '@/services/trackArtwork'
+import { applyOverride } from '@/services/trackOverrides'
 import { detectLanguage, matchesLanguage, trackMatchesKeywords } from '@/services/trackLanguage'
+import { acquireCachedUrl, releaseCachedUrl } from '@/services/offlineCache'
+import { chainFrom } from '@/services/trackChains'
 import type { TKey } from '@/lib/i18n'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { useProgress } from '@/store/progress'
 import { useSleepTimer } from '@/store/sleepTimer'
+import { useTrackWave } from '@/store/trackWave'
 import type { PlayStatus, QueueContext, RepeatMode, Track } from '@/data/types'
 
 interface PlayerState {
@@ -80,6 +87,8 @@ interface PlayerState {
   toggleMute: () => void
   // called by engine event handlers
   handleEnded: () => void
+  /** Guard a freshly loaded stream duration: never play a 30-second preview in normal playback. */
+  handlePlaybackDuration: (duration: number) => void
   /** Report a dead source. `reason` is the i18n key naming the `MediaError`, rendered by the toast. */
   handleError: (reason: TKey) => void
   /** Recover a stalled/background-interrupted online stream at its current position. */
@@ -87,8 +96,14 @@ interface PlayerState {
 }
 
 let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
+/** Track id already skipped for reporting a 30-second stream, so one load cannot skip twice. */
+let shortSkipHandledFor = ''
+/** Track id that already tried to re-resolve a full-length source after a short stream loaded. */
+let shortUpgradeAttemptedFor = ''
 /** Bumped on every `startAt`, so a slow async stream resolution can't clobber a newer track. */
 let loadSeq = 0
+/** Bumped on every play request / source switch, so a stale play() result cannot touch a newer source. */
+let playRequestToken = 0
 /**
  * The stream URLs already tried for the playing YouTube track. A resolved public URL can 403 or
  * have expired by the time it is used, so on a failure the player asks for the next candidate (a
@@ -134,7 +149,7 @@ const AUTOPLAY_END_TIMEOUT_MS = 6000
 
 /** Recovery budget for one track's failed stream, so retries always end in a clear result. */
 const MAX_RECOVERY_ATTEMPTS = 4
-const MAX_BACKEND_RETRIES = 2
+const MAX_BACKEND_RETRIES = 1
 let recoveryAttempts = 0
 let backendRetries = 0
 let sourceReplays = 0
@@ -278,6 +293,24 @@ const AUTOPLAY_PREFETCH_WINDOW = 3
  */
 const songFamily = (track: Track): string => trackIdentityKey(track.artist, track.title)
 
+/** True only for the deliberate Short Tracks mode ("30s Hits" mix and its marked rows). */
+const isExplicitShortPlayback = (track: Track, context: QueueContext | null): boolean =>
+  track.isShortPreview === true ||
+  (context?.type === 'search' && context.mixId === 'mix.short')
+
+/**
+ * Preserve the clicked track's own cover. Only a missing/generated cover is filled from the
+ * library, saved online tracks and history, matched by normalized title + primary artist.
+ */
+function withPlaybackArtwork(track: Track): Track {
+  const library = useLibrary.getState()
+  const history = useHistory.getState().entries
+  const pool = [...library.tracks, ...history.map((entry) => entry.track)]
+  const found = findFallbackArtwork(track, pool, library.albumsById)
+  if (!found || found === track.artwork) return track
+  return { ...track, artwork: found }
+}
+
 /** The hidden YouTube IFrame is the active source when a track has fallen back to it. */
 const iframeActive = (): boolean => youtubeAudio.activeVideoId !== null
 
@@ -308,6 +341,7 @@ export const livePlaybackRate = (): number => {
 
 /** Rewind whichever source is playing (queue end / sleep-timer stop) and leave it paused. */
 const rewindActive = (): void => {
+  clearPlaybackIntent()
   if (iframeActive()) {
     youtubeAudio.seek(0)
     youtubeAudio.pause()
@@ -322,8 +356,17 @@ export const usePlayer = create<PlayerState>()(
   persist(
     (set, get) => {
       const tryPlay = async () => {
+        const token = ++playRequestToken
+        armPlaybackIntent()
+        // The audio element is the only allowed source here: stop any hidden iframe audio first.
+        youtubeAudio.stop()
         const result = await engine.play()
-        if (result === 'blocked') set({ status: 'paused', loading: false })
+        // A newer play, pause or track switch owns the sources now.
+        if (token !== playRequestToken) return
+        if (result === 'blocked') {
+          clearPlaybackIntent()
+          set({ status: 'paused', loading: false })
+        }
       }
 
       /**
@@ -333,11 +376,16 @@ export const usePlayer = create<PlayerState>()(
        * the persisted volume / mute so it starts at the user's level.
        */
       const playViaYouTube = async (videoId: string, autoplay: boolean, startAt = 0) => {
+        // Silence the audio element and any previous iframe video before the new one starts.
+        playRequestToken++
         engine.hold()
         engine.pause()
+        youtubeAudio.stop()
         activeStream = null
         iframeTried = true
         set({ status: autoplay ? 'playing' : 'paused', loading: true, error: null, fatal: false })
+        if (autoplay) armPlaybackIntent()
+        else clearPlaybackIntent()
         await youtubeAudio.play(videoId, autoplay, startAt)
         const { volume, muted } = get()
         youtubeAudio.setVolume(volume)
@@ -369,8 +417,22 @@ export const usePlayer = create<PlayerState>()(
         sourceReplays = 0
         previewResolves = 0
         handlingError = false
-        // Leaving a fallback track: tear the hidden iframe down before the next source starts.
-        if (iframeActive()) youtubeAudio.stop()
+        shortSkipHandledFor = ''
+        shortUpgradeAttemptedFor = ''
+        // Always silence the other source before this one resolves or starts.
+        playRequestToken++
+        youtubeAudio.stop()
+
+        // Offline cache first: a cached blob URL plays instantly, with no network resolution.
+        // This covers direct streams and preview rows; iframe-only fallbacks are never cached.
+        const cachedUrl = await acquireCachedUrl(track, () => seq === loadSeq)
+        if (seq !== loadSeq) return
+        if (cachedUrl) {
+          activeStream = { id: track.id, url: cachedUrl, cors: false }
+          engine.load(cachedUrl, false, resumeAt)
+          if (autoplay) void tryPlay()
+          return
+        }
 
         // A 30-second preview row (Deezer / iTunes). It plays as-is only when the queue deliberately
         // asked for previews — the "30s Hits" mix marks its tracks `isShortPreview`, so they stream
@@ -395,10 +457,10 @@ export const usePlayer = create<PlayerState>()(
             if (autoplay) void tryPlay()
             return
           }
-          // No full-length source anywhere: play the instant preview rather than skip the track.
-          activeStream = { id: track.id, url: src, cors }
-          engine.load(src, cors, resumeAt)
-          if (autoplay) void tryPlay()
+          // No full-length source anywhere: never play a 30-second preview in normal playback.
+          // Move straight to the next eligible full track instead (Short Tracks mode plays its
+          // own `isShortPreview` rows through the branch above).
+          skipShortPlayback(track.id)
           return
         }
 
@@ -450,6 +512,7 @@ export const usePlayer = create<PlayerState>()(
           state.urls.add(next)
           const cors = audioGraphAllowed()
           activeStream = { id: current.id, url: next, cors }
+          youtubeAudio.stop()
           engine.hold()
           engine.load(next, cors, resumeAt)
           set({ status: 'playing', loading: true, error: null })
@@ -464,6 +527,8 @@ export const usePlayer = create<PlayerState>()(
       /** Point the engine at a resolved URL and resume near `resumeAt`; clears the previous error. */
       const playResolved = (track: Track, url: string, cors: boolean, resumeAt = 0) => {
         activeStream = { id: track.id, url, cors }
+        playRequestToken++
+        youtubeAudio.stop()
         engine.hold()
         engine.load(url, cors, resumeAt)
         set({ status: 'playing', loading: true, error: null, fatal: false })
@@ -533,8 +598,16 @@ export const usePlayer = create<PlayerState>()(
           return true
         }
 
-        // 4. Any other online source (Audius, direct link, 30s clip): replay it once at the same
-        //    position to ride out a short network or CDN blip.
+        // 3b. A normal preview row that could not be upgraded to full length is never dropped back
+        //     to its 30-second clip; skip to the next eligible full track.
+        if (isPreviewTrack(current) && !isExplicitShortPlayback(current, get().context)) {
+          shortSkipHandledFor = current.id
+          skipShortPlayback(current.id)
+          return true
+        }
+
+        // 4. Any other online source (Audius, direct link, explicit short clip): replay it once at
+        //    the same position to ride out a short network or CDN blip.
         if (current.online && !videoId && sourceReplays < 1) {
           sourceReplays++
           recoveryAttempts++
@@ -542,30 +615,56 @@ export const usePlayer = create<PlayerState>()(
           return true
         }
 
-        // 5. A preview row whose full-length source failed everywhere: fall back to its instant clip.
-        if (
-          current.online &&
-          isPreviewTrack(current) &&
-          !current.isShortPreview &&
-          current.src &&
-          activeUrl !== current.src &&
-          sourceReplays < 2
-        ) {
-          sourceReplays++
-          recoveryAttempts++
-          playResolved(current, current.src, current.online === true && audioGraphAllowed(), resumeAt)
+        return false
+      }
+
+      /**
+       * Follow the outgoing track chain when one exists. Overrides shuffle and repeat order: the
+       * linked track is started immediately through the normal single-source load path.
+       */
+      const playChainedNext = (): boolean => {
+        const { current, queue, order, pos } = get()
+        if (!current) return false
+        const link = chainFrom(current)
+        if (!link) return false
+        // Look in the live queue first (by track id, then canonical family key).
+        let orderPos = order.findIndex((qi) => queue[qi]?.id === link.toTrackId)
+        if (orderPos < 0 && link.toSongKey) {
+          orderPos = order.findIndex((qi) => {
+            const candidate = queue[qi]
+            return candidate ? trackIdentityKey(candidate.artist, candidate.title) === link.toSongKey : false
+          })
+        }
+        if (orderPos >= 0) {
+          if (orderPos !== pos) startAt(orderPos)
           return true
         }
-
-        return false
+        // Not queued: pull the target from the library and insert it right after the current track.
+        const libraryTracks = useLibrary.getState().tracks
+        const target =
+          libraryTracks.find((candidate) => candidate.id === link.toTrackId) ??
+          (link.toSongKey
+            ? libraryTracks.find((candidate) => trackIdentityKey(candidate.artist, candidate.title) === link.toSongKey)
+            : undefined)
+        if (!target) return false
+        const queueIndex = queue.length
+        set({
+          queue: [...queue, target],
+          order: [...order.slice(0, pos + 1), queueIndex, ...order.slice(pos + 1)],
+        })
+        startAt(pos + 1)
+        return true
       }
 
       const startAt = (pos: number, autoplay = true) => {
         const { queue, order } = get()
-        const track = queue[order[pos]]
-        if (!track) return
+        const queued = queue[order[pos]]
+        if (!queued) return
+        const track = withPlaybackArtwork(queued)
         pendingRestore = null
         savedPosition = { trackId: track.id, time: 0 }
+        // Revoke the previous cached blob URL right away so it cannot leak across tracks.
+        releaseCachedUrl()
         // A new track started: any older continuation in flight is now stale.
         continuationSeq++
         activeContinuation = 0
@@ -574,11 +673,16 @@ export const usePlayer = create<PlayerState>()(
         set({
           pos,
           current: track,
+          queue: track === queued ? queue : queue.map((item, index) => (index === order[pos] ? track : item)),
           status: autoplay ? 'playing' : 'paused', // optimistic: UI flips instantly
           loading: true,
           error: null,
           fatal: false,
         })
+        // Record the listener's intent separately from `status`: an OS pause in the background must
+        // not erase it, so returning to the foreground can resume the same source.
+        if (autoplay) armPlaybackIntent()
+        else clearPlaybackIntent()
         useProgress.getState().reset(track.duration ?? 0)
         void load(track, ++loadSeq, autoplay)
         // Down to the penultimate track: warm the recommendations now, so the queue never runs dry.
@@ -592,7 +696,9 @@ export const usePlayer = create<PlayerState>()(
         // Hub queues are stories/episodes with their own flow: never top them up with library songs.
         if (!context || context.type === 'library' || context.type === 'autoplay' || context.type === 'hub') return []
         const inQueue = new Set(queue.map((t) => t.id))
-        const rest = useLibrary.getState().tracks.filter((t) => !inQueue.has(t.id) && !t.isShortPreview)
+        const rest = useLibrary
+          .getState()
+          .tracks.filter((t) => !inQueue.has(t.id) && !isShortTrack(t))
         if (rest.length === 0) return []
         if (context.type === 'search') {
           // A discovery / curated section only expands with library tracks that fit the same
@@ -654,6 +760,9 @@ export const usePlayer = create<PlayerState>()(
         let run = tail ? 1 : 0
         const out: Track[] = []
         for (const track of candidates) {
+          // Auto-queued top-ups never add 30-second snippets; a preview-backed row with full
+          // metadata is allowed because the player resolves its full-length stream before play.
+          if (isShortTrack(track)) continue
           const family = songFamily(track)
           if (families.has(family)) continue
           const artist = normalizeArtist(track.artist)
@@ -823,6 +932,37 @@ export const usePlayer = create<PlayerState>()(
         }
       }
 
+      /**
+       * Never keep playing a 30-second clip in normal playback: advance to the next full-length
+       * track in the play order (skipping known short/preview-backed rows), or hand off to Smart
+       * Autoplay at the end of the queue. Returns true when a skip or hand-off was started.
+       */
+      const skipShortPlayback = (trackId: string): boolean => {
+        const state = get()
+        const current = state.current
+        if (!current || current.id !== trackId) return false
+        if (isExplicitShortPlayback(current, state.context)) return false
+        const { pos, order, queue } = state
+        for (let i = pos + 1; i < order.length; i++) {
+          const candidate = queue[order[i]]
+          if (!candidate) continue
+          // Skip known short rows only. A preview-backed row with full-length metadata is still a
+          // valid full-track candidate: `load` resolves its full stream before playing.
+          if (isShortTrack(candidate)) continue
+          startAt(i)
+          return true
+        }
+        // No full track left in the forward order: let the end-of-queue hand-off fetch full-length
+        // tracks; otherwise stop cleanly instead of playing a clip.
+        if (pos === order.length - 1 && state.smartAutoplay && state.repeat === 'off') {
+          void continueAtEnd(pos)
+          return true
+        }
+        rewindActive()
+        set({ status: 'paused', loading: false })
+        return false
+      }
+
       return {
         queue: [],
         order: [],
@@ -847,6 +987,8 @@ export const usePlayer = create<PlayerState>()(
           queuedTopUp = null // a new queue invalidates any continuation pre-fetched for the old one
           const { order, pos } = buildOrder(tracks.length, startIndex, get().shuffle)
           set({ queue: tracks, order, context: context ?? null })
+          // My Wave is active only for the queue it started; any other source turns it off.
+          useTrackWave.getState().setActive(context?.type === 'library' && context.wave === true)
           startAt(pos)
         },
 
@@ -926,6 +1068,7 @@ export const usePlayer = create<PlayerState>()(
         play: () => {
           const { current, status, pos } = get()
           if (!current) return
+          armPlaybackIntent()
           // A queue restored from the last session has no loaded source yet: load it now, at the
           // saved position, and start playback (the user gesture makes autoplay allowed).
           if (pendingRestore && pendingRestore.trackId === current.id) {
@@ -946,13 +1089,23 @@ export const usePlayer = create<PlayerState>()(
             return
           }
           if (status === 'error') { startAt(pos); return } // source is dead: reload the track
-          if (iframeActive()) { youtubeAudio.resume(); return }
+          if (iframeActive()) {
+            // The iframe is the only active source: keep the element stopped.
+            engine.hold()
+            engine.pause()
+            youtubeAudio.resume()
+            return
+          }
           void tryPlay()
         },
 
         pause: () => {
-          if (iframeActive()) { youtubeAudio.pause(); return }
+          clearPlaybackIntent()
+          playRequestToken++
+          // Pause BOTH sources, so an accidental second source can never keep playing.
+          youtubeAudio.pause()
           engine.pause()
+          if (get().current) set({ status: 'paused', loading: false })
         },
 
         togglePlay: () =>
@@ -961,6 +1114,8 @@ export const usePlayer = create<PlayerState>()(
             : (engine.paused ? get().play() : get().pause()),
 
         next: () => {
+          // A linked track chain always wins over shuffle / normal order.
+          if (playChainedNext()) return
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, false)
           if (p !== null) { startAt(p); return }
@@ -1004,6 +1159,7 @@ export const usePlayer = create<PlayerState>()(
           queuedTopUp = null // a new queue invalidates any continuation pre-fetched for the old one
           const { order, pos } = buildOrder(library.length, 0, get().shuffle)
           set({ queue: library, order, context: { type: 'library' } })
+          useTrackWave.getState().setActive(false)
           startAt(pos, wasPlaying)
         },
 
@@ -1059,6 +1215,51 @@ export const usePlayer = create<PlayerState>()(
           set({ muted })
         },
 
+        handlePlaybackDuration: (duration) => {
+          const state = get()
+          const track = state.current
+          if (!track || track.online !== true) return
+          if (!Number.isFinite(duration) || duration <= 0 || duration > SHORT_TRACK_MAX_SECONDS) return
+          if (isExplicitShortPlayback(track, state.context)) return
+          if (shortSkipHandledFor === track.id) return
+          const mySeq = loadSeq
+          const activeUrl = activeStream?.id === track.id ? activeStream.url : track.src
+          const activeVideoId = iframeActive() ? youtubeAudio.activeVideoId : null
+          const resumeAt =
+            iframeActive()
+              ? youtubeAudio.currentTime
+              : Number.isFinite(engine.currentTime) && engine.currentTime > 0
+                ? engine.currentTime
+                : 0
+          // A 30-second stream loaded in normal playback: try to resolve the full-length source for
+          // this same track first. Only skip to another track when no full source exists.
+          if (shortUpgradeAttemptedFor !== track.id) {
+            shortUpgradeAttemptedFor = track.id
+            void (async () => {
+              const full = await resolveFullLength(track, undefined, true).catch(() => null)
+              if (mySeq !== loadSeq || get().current?.id !== track.id) return
+              const sameVideo = Boolean(
+                full?.videoId && (full.videoId === youtubeIdOf(track.id) || full.videoId === activeVideoId),
+              )
+              if (full && !sameVideo && full.url !== activeUrl) {
+                if (full.videoId) {
+                  previewStream = { id: track.id, videoId: full.videoId }
+                  streamTried = { id: track.id, urls: new Set([full.url]) }
+                }
+                shortSkipHandledFor = track.id
+                playResolved(track, full.url, audioGraphAllowed(), resumeAt)
+                return
+              }
+              if (shortSkipHandledFor === track.id) return
+              shortSkipHandledFor = track.id
+              skipShortPlayback(track.id)
+            })()
+            return
+          }
+          shortSkipHandledFor = track.id
+          skipShortPlayback(track.id)
+        },
+
         handleEnded: () => {
           // Sleep timer set to "end of current track": stop here instead of advancing.
           if (useSleepTimer.getState().consumeEndOfTrack()) {
@@ -1066,6 +1267,8 @@ export const usePlayer = create<PlayerState>()(
             set({ status: 'paused', loading: false })
             return
           }
+          // A linked track chain overrides the natural next position and shuffle.
+          if (playChainedNext()) return
           const { pos, order, repeat } = get()
           const p = nextPosition(pos, order.length, repeat, true)
           if (p !== null) { startAt(p); return }
@@ -1077,6 +1280,7 @@ export const usePlayer = create<PlayerState>()(
         recoverStream: () => {
           const state = get()
           if (!state.current || state.status !== 'playing' || recovering) return
+          armPlaybackIntent()
           const targetId = state.current.id
           recovering = true
           void (async () => {
@@ -1090,6 +1294,8 @@ export const usePlayer = create<PlayerState>()(
                 return
               }
               const time = engine.currentTime || useProgress.getState().currentTime
+              // Any iframe audio is stopped before the element retries.
+              youtubeAudio.stop()
               // A YouTube-backed direct stream can rotate to another instance at the same position.
               if (await retryStream(time)) return
               if (get().current?.id !== targetId) return
@@ -1149,7 +1355,10 @@ export const usePlayer = create<PlayerState>()(
             const fatal = errorStreak >= MAX_CONSECUTIVE_ERRORS || order.length <= 1
             // `errorSeq` bumps on every failure so the toast listener can react even to repeats.
             set((s) => ({ status: 'error', loading: false, error: reason, fatal, errorSeq: s.errorSeq + 1 }))
-            if (fatal) return
+            if (fatal) {
+              clearPlaybackIntent()
+              return
+            }
             const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
             if (p !== null) startAt(p)
           })()
@@ -1186,9 +1395,12 @@ export const usePlayer = create<PlayerState>()(
         if (typeof raw.smartAutoplay === 'boolean') next.smartAutoplay = raw.smartAutoplay
         const snapshot = validatePersistedSnapshot(raw.snapshot)
         if (snapshot) {
-          const currentTrack = snapshot.queue[snapshot.order[snapshot.pos]]
+          // A saved queue snapshot holds the metadata from when it was stored. Apply the latest
+          // shared / device edits before restoring it, so edits never revert after a reload.
+          const queue = snapshot.queue.map(applyOverride)
+          const currentTrack = queue[snapshot.order[snapshot.pos]]
           if (currentTrack) {
-            next.queue = snapshot.queue
+            next.queue = queue
             next.order = snapshot.order
             next.pos = snapshot.pos
             next.current = currentTrack
@@ -1233,8 +1445,11 @@ export function isPlaybackActive(): boolean {
 // Account switch: stop playback, drop the queue and load the new account's own preferences, so no
 // track from the previous account stays queued or exposed.
 onScopeChange(() => {
+  clearPlaybackIntent()
   loadSeq++
   errorStreak = 0
+  shortSkipHandledFor = ''
+  shortUpgradeAttemptedFor = ''
   pendingRestore = null
   savedPosition = { trackId: '', time: 0 }
   queuedTopUp = null

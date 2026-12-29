@@ -13,6 +13,8 @@ export interface Track {
   addedAt?: number
   /** Discovered track streamed from a public metadata API (its `src` is a remote preview URL). */
   online?: boolean
+  /** Provider artist identity (`deezer:…`, `itunes:…`) used to separate same-name artists. */
+  artistId?: string
   /** Provider release timestamp (epoch ms) when the catalogue supplies one; never invented. */
   releaseDate?: number
   /**
@@ -53,7 +55,8 @@ export type PlayStatus = 'idle' | 'playing' | 'paused' | 'error'
 
 // Where the current queue came from (for highlighting / "playing from ...")
 export type QueueContext =
-  | { type: 'library' }
+  // `wave` marks the queue that My Wave itself started; any other source is not the wave.
+  | { type: 'library'; wave?: boolean }
   | { type: 'liked' }
   | { type: 'saved' }
   | { type: 'imported' }

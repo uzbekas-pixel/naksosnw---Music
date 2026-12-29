@@ -23,8 +23,8 @@ function isTyping(target: EventTarget | null): boolean {
 /**
  * Global playback shortcuts, ignored while the user is typing in any field. Every key is resolved
  * through the persisted shortcuts store (`useShortcuts`), so rebinding a key in the cheatsheet takes
- * effect immediately; the defaults are Space: play/pause · ←/→: seek ∓5s · ↑/↓: volume (with a
- * toast) · M: mute · N: next · P: previous · L: lyrics panel · R: repeat · F: full-screen player ·
+ * effect immediately; the defaults are Space: play/pause · ←/→: seek ∓5s · ↑/↓: volume ·
+ * M: mute · N: next · P: previous · L: lyrics panel · R: repeat · F: full-screen player ·
  * S: settings · /: search · ? (Shift+/): help · Esc: close the open overlay. The media-player
  * convention Alt+←/→: previous/next is kept as a fixed extra alongside the rebindable keys.
  */
@@ -89,9 +89,8 @@ export function useGlobalShortcuts() {
           e.preventDefault()
           const step = action === 'volumeUp' ? VOLUME_STEP : -VOLUME_STEP
           const level = Math.min(1, Math.max(0, player.volume + step))
+          // The player's own volume control is the single volume indicator; no extra toast.
           player.setVolume(level)
-          // A toast confirms the level even when the mini-bar is hidden or scrolled away.
-          tell(t('shortcuts.volumeToast', { n: Math.round(level * 100) }))
           return
         }
         case 'mute': {

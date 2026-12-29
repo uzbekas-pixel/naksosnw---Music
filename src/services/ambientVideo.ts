@@ -1,6 +1,6 @@
 import type { Track } from '@/data/types'
 import { searchYouTubeVideoEntries } from '@/services/discovery'
-import { cleanArtistName, cleanTrackMetadata, foldText, normalizeArtist, normalizeCoreTitle } from '@/services/trackMetadata'
+import { artistCreditMatches, cleanArtistName, cleanTrackMetadata, normalizeArtist, normalizeCoreTitle, splitArtistNames } from '@/services/trackMetadata'
 import { parseTrackTitle, VIDEO_ID } from '@/services/youtubeFilter'
 import type { YouTubeEntry } from '@/services/youtubeFilter'
 
@@ -133,19 +133,10 @@ function store(key: string, value: AmbientVideoMatch | null): void {
   }
 }
 
-function tokens(value: string): string[] {
-  return foldText(value).split(' ').filter(Boolean)
-}
-
-/** Strict artist ownership: both credits must token-match in one direction. */
+/** Strict artist ownership: exact full credit or an exact credited artist name. */
 function artistMatches(candidateArtist: string, expectedArtist: string): boolean {
-  const candidate = tokens(candidateArtist)
-  const expected = tokens(expectedArtist)
-  if (candidate.length === 0 || expected.length === 0) return false
-  if (normalizeArtist(candidateArtist) === normalizeArtist(expectedArtist)) return true
-  const candidateSet = new Set(candidate)
-  const expectedSet = new Set(expected)
-  return expected.every((token) => candidateSet.has(token)) || candidate.every((token) => expectedSet.has(token))
+  if (artistCreditMatches(candidateArtist, expectedArtist)) return true
+  return splitArtistNames(expectedArtist).some((name) => artistCreditMatches(candidateArtist, name))
 }
 
 /** Strict title match on the canonical core title. */

@@ -1,12 +1,14 @@
 {
   "functions": {
     "api/music/*.ts": { "maxDuration": 60 },
+    "api/artist-image.ts": { "maxDuration": 15 },
+    "api/artist-search.ts": { "maxDuration": 15 },
     "api/feedback.ts": { "maxDuration": 60 },
     "api/telegram-webhook.ts": { "maxDuration": 30 }
   },
   "rewrites": [
     {
-      "source": "/((?!assets|icons|audio|api|manifest.json|sw.js|workbox-.*).*)",
+      "source": "/((?!assets|icons|audio|api|library.json|manifest.json|manifest.webmanifest|registerSW.js|favicon.ico|sw.js|workbox-.*).*)",
       "destination": "/index.html"
     }
   ],
@@ -23,7 +25,7 @@
         { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+          "value": "default-src 'self'; script-src 'self' https://api.deezer.com https://itunes.apple.com https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
         }
       ]
     }

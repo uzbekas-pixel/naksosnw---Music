@@ -1,5 +1,5 @@
 import { Outlet, useLocation, useNavigationType, useNavigate } from 'react-router-dom'
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { PlayerBar } from '@/components/player/PlayerBar'
 import { usePlayer } from '@/store/player'
 import { Header } from '@/components/shell/Header'
@@ -19,7 +19,10 @@ import { SeasonalSnow } from '@/components/search/SeasonalSnow'
 import { TrackDeepLink } from '@/components/shell/TrackDeepLink'
 import { GuessGame } from '@/components/game/GuessGame'
 import { Onboarding } from '@/components/onboarding/Onboarding'
-import { ArtistOnboarding } from '@/components/onboarding/ArtistOnboarding'
+// The favorite-artists picker loads on demand so its artwork helpers stay out of the main chunk.
+const ArtistOnboarding = lazy(() =>
+  import('@/components/onboarding/ArtistOnboarding').then((m) => ({ default: m.ArtistOnboarding })),
+)
 import { AuthSheet } from '@/components/auth/AuthSheet'
 import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
@@ -133,7 +136,7 @@ export function AppShell() {
 
   return (
     <div
-      className="flex h-dvh animate-fade flex-col md:flex-row"
+      className="flex h-dvh animate-fade flex-col overflow-x-hidden md:flex-row"
       style={sidebarCollapsed ? ({ '--sidebar-width': '0rem' } as CSSProperties) : undefined}
     >
       {/* Seasonal light snow: fixed, pointer-events-none layer that drifts across every screen. */}
@@ -173,7 +176,9 @@ export function AppShell() {
       <DropOverlay />
       <GuessGame />
       <Onboarding />
-      <ArtistOnboarding />
+      <Suspense fallback={null}>
+        <ArtistOnboarding />
+      </Suspense>
       <KeyboardShortcuts />
       <AuthSheet />
       <ImportToast />

@@ -122,6 +122,8 @@ class YouTubeAudio {
   private apiPromise: Promise<YTNamespace | null> | null = null
   private readyPromise: Promise<boolean> | null = null
   private videoId: string | null = null
+  /** Bumped on every play/pause/stop, so a late play() can never start a superseded video. */
+  private seq = 0
   private tick = 0
   private lastDuration = 0
   private failed = false
@@ -164,6 +166,11 @@ class YouTubeAudio {
     return this.failed
   }
 
+  /** Load the shared IFrame API script on demand (used by the custom clip player). */
+  async ensureApi(): Promise<boolean> {
+    return Boolean(await this.loadApi())
+  }
+
   get currentTime(): number {
     return this.player?.getCurrentTime() ?? 0
   }
@@ -196,22 +203,31 @@ class YouTubeAudio {
    * been asked to play — not necessarily once sound is audible (the browser may still be buffering).
    */
   async play(videoId: string, autoplay = true, startAt = 0): Promise<void> {
+    const token = ++this.seq
     this.failed = false
     if (!(await this.ensurePlayer())) {
+      if (token !== this.seq) return
       this.failed = true
       this.emit('error')
       return
     }
+    // Superseded by a newer play, pause or stop while the API was loading.
+    if (token !== this.seq) return
     this.videoId = videoId
     try {
       const resumeAt = Number.isFinite(startAt) && startAt > 0 ? startAt : undefined
       this.player?.loadVideoById(videoId, resumeAt)
-      if (autoplay) this.player?.playVideo()
-      else this.player?.pauseVideo()
-      // Request the silent keep-alive element while the user gesture is still warm, so mobile
-      // browsers keep the page's audio session alive when the screen turns off.
-      if (autoplay) this.startKeepAlive()
+      if (autoplay) {
+        this.player?.playVideo()
+        // Request the silent keep-alive element while the user gesture is still warm, so mobile
+        // browsers keep the page's audio session alive when the screen turns off.
+        this.startKeepAlive()
+      } else {
+        this.player?.pauseVideo()
+        this.stopKeepAlive()
+      }
     } catch {
+      if (token !== this.seq) return
       this.failed = true
       this.emit('error')
     }
@@ -232,6 +248,8 @@ class YouTubeAudio {
   }
 
   pause(): void {
+    this.seq++
+    this.stopKeepAlive()
     try {
       this.player?.pauseVideo()
     } catch {
@@ -259,6 +277,7 @@ class YouTubeAudio {
 
   /** Detach the current video and stop the progress ticker (used when switching to a stream). */
   stop(): void {
+    this.seq++
     this.videoId = null
     this.stopTick()
     this.stopKeepAlive()

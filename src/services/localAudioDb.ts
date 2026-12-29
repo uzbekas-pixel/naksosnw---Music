@@ -89,12 +89,56 @@ function request<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => ID
   )
 }
 
-export async function putLocalTrack(record: LocalTrackRecord): Promise<void> {
-  await request('readwrite', (store) => store.put(record))
+/**
+ * Durable deletion tombstones, one list per account database. Deleting an imported track writes its
+ * id here after the IndexedDB delete commits, so no reload, stale store merge or legacy recovery can
+ * ever bring the track back. Scoped by `dbName()` so accounts never share tombstones.
+ */
+function deletedKey(): string {
+  return `monolith-local-deleted:${dbName()}`
 }
 
-export function getAllLocalTracks(): Promise<LocalTrackRecord[]> {
-  return request<LocalTrackRecord[]>('readonly', (store) => store.getAll())
+function readDeletedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(deletedKey())
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeDeletedIds(ids: Set<string>): void {
+  try {
+    // Keep the list bounded; newest ids are kept at the end.
+    const list = [...ids].slice(-500)
+    localStorage.setItem(deletedKey(), JSON.stringify(list))
+  } catch {
+    /* storage disabled/unavailable: the IndexedDB delete itself already persisted */
+  }
+}
+
+function markDeleted(id: string): void {
+  const ids = readDeletedIds()
+  ids.delete(id)
+  ids.add(id)
+  writeDeletedIds(ids)
+}
+
+function unmarkDeleted(id: string): void {
+  const ids = readDeletedIds()
+  if (ids.delete(id)) writeDeletedIds(ids)
+}
+
+export async function putLocalTrack(record: LocalTrackRecord): Promise<void> {
+  await request('readwrite', (store) => store.put(record))
+  unmarkDeleted(record.id)
+}
+
+export async function getAllLocalTracks(): Promise<LocalTrackRecord[]> {
+  const stored = await request<LocalTrackRecord[]>('readonly', (store) => store.getAll())
+  const deleted = readDeletedIds()
+  return deleted.size > 0 ? stored.filter((record) => !deleted.has(record.id)) : stored
 }
 
 /** Remembers which signed-in account claimed the pre-scope imported tracks. */
@@ -176,12 +220,17 @@ export async function recoverLegacyLocalTracks(userId: string): Promise<LocalTra
     } catch {
       return []
     }
-    if (claimedBy !== null && claimedBy !== userId) return []
+    // Recovery runs at most once per legacy database: the claim stays set after the copy, so
+    // emptying the account library (deleting every imported track) never re-seeds old songs.
+    if (claimedBy !== null) return []
     if (!(await legacyDbExists())) return []
     const legacy = await readLegacyRecords()
     if (legacy.length === 0 || currentScope() !== userId) return []
+    const deleted = readDeletedIds()
     for (const rec of legacy) {
       if (currentScope() !== userId) return []
+      // A track the user already deleted is never copied back from the legacy database.
+      if (deleted.has(rec.id)) continue
       await putLocalTrack(rec)
     }
     if (claimedBy === null) {
@@ -200,6 +249,9 @@ export async function recoverLegacyLocalTracks(userId: string): Promise<LocalTra
 
 export async function deleteLocalTrack(id: string): Promise<void> {
   await request('readwrite', (store) => store.delete(id))
+  // The transaction has committed (resolved on `complete`); record the tombstone so the deletion
+  // survives a refresh, legacy recovery, or any re-hydration from stale store data.
+  markDeleted(id)
 }
 
 export interface TrackMetaPatch {

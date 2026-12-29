@@ -1,7 +1,8 @@
 import type { Track } from '@/data/types'
 import { curateTracks } from '@/services/curation'
 import { searchArtistOnline, searchOnline } from '@/services/discovery'
-import { normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
+import { isShortTrack } from '@/services/shortTracks'
+import { artistCreditMatches, normalizeArtist, trackIdentityKey } from '@/services/trackMetadata'
 import { trackKey } from '@/services/trackLanguage'
 
 /** How many clean songs one chosen artist may add to the starter queue. */
@@ -31,12 +32,9 @@ export function artistSeedKey(artists: readonly string[]): string {
     .join('|')
 }
 
-/** Only rows that really belong to the requested artist (the widened search is already strict). */
+/** Only rows that really belong to the requested artist (exact primary or featured credit). */
 function belongsToArtist(track: Track, artist: string): boolean {
-  const wanted = normalizeArtist(artist)
-  const actual = normalizeArtist(track.artist)
-  if (!wanted || !actual) return false
-  return actual === wanted || actual.includes(wanted) || wanted.includes(actual)
+  return artistCreditMatches(track.artist, artist)
 }
 
 async function tracksForArtist(name: string, signal?: AbortSignal): Promise<Track[]> {
@@ -49,7 +47,8 @@ async function tracksForArtist(name: string, signal?: AbortSignal): Promise<Trac
   }
   if (signal?.aborted) return []
 
-  const owned = raw.filter((track) => belongsToArtist(track, name))
+  // Automatic starter pools never use 30-second snippets.
+  const owned = raw.filter((track) => belongsToArtist(track, name) && !isShortTrack(track))
   const curated = curateTracks(owned, {})
   if (curated.length > 0) return curated.slice(0, PER_ARTIST)
 
@@ -58,7 +57,7 @@ async function tracksForArtist(name: string, signal?: AbortSignal): Promise<Trac
     const extra = await searchOnline(name, 24, signal, 0, { category: true })
     if (signal?.aborted) return []
     const fallback = curateTracks(
-      extra.filter((track) => belongsToArtist(track, name)),
+      extra.filter((track) => belongsToArtist(track, name) && !isShortTrack(track)),
       {},
     )
     if (fallback.length > 0) return fallback.slice(0, PER_ARTIST)

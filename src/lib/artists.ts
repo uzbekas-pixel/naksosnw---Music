@@ -1,5 +1,5 @@
 import { normalize } from '@/store/library'
-import { isKnownAmpersandGroupName } from '@/services/trackMetadata'
+import { splitArtistNames } from '@/services/trackMetadata'
 import { isGeneratedCover } from '@/services/defaultCovers'
 import type { Track } from '@/data/types'
 
@@ -7,17 +7,6 @@ interface ArtworkAlbum {
   artwork?: string
 }
 
-
-/**
- * Separators between artists in a credit string: a comma, a semicolon, or a feature tag
- * (\"feat.\", \"feat\", \"featuring\", \"ft.\", \"ft\"). Case-insensitive, and surrounding whitespace is
- * swallowed. A space alone is never a separator, so stage names such as \"ANNA ASTI\" stay whole.
- * The `\\b` guards keep \"ft\" from matching inside a word (\"Soft\").
- */
-const SEPARATORS = /\s*(?:[,;]|\b(?:feat(?:uring)?|ft)\b\.?)\s*/i
-
-/** The collaboration ampersand, including full-width and HTML-entity spellings. */
-const AMPERSAND_SEPARATOR = /\s*(?:&|＆|&amp;)\s*/i
 
 /** Collapse whitespace and normalise ampersand spacing in a display name. */
 function tidyArtistName(raw: string): string {
@@ -31,37 +20,15 @@ function tidyArtistName(raw: string): string {
 
 /**
  * Split a raw artist credit into individual names. \"Каспийский Груз feat. Гио Пика\" yields two
- * artists; \"Баста & Гуф\" yields Баста and Гуф so both solo pages and charts merge cleanly.
- * \"ANNA ASTI\" stays one stage name (spaces never split). Known duo/group names such as
- * \"Simon & Garfunkel\" and \"ARTIK & ASTI\" stay whole despite the ampersand. Duplicates
- * (case/diacritic/punctuation-insensitive) are dropped and the original casing is kept.
+ * artists; \"Баста & Гуф\" yields Баста and Гуф; \"A x B\" and \"A и B\" also split. \"ANNA ASTI\"
+ * stays one stage name (spaces never split). Known duo/group names such as "Simon & Garfunkel"
+ * stay whole. Duplicates are dropped and the original casing is kept.
  */
 export function parseArtists(raw: string): string[] {
-  const source = tidyArtistName(raw)
-  if (!source) return []
-  const seen = new Set<string>()
-  const names: string[] = []
-
-  const add = (value: string) => {
-    const name = tidyArtistName(value)
-    if (!name) return
-    const key = artistKey(name)
-    if (!key || seen.has(key)) return
-    seen.add(key)
-    names.push(name)
-  }
-
-  for (const part of source.split(SEPARATORS)) {
-    const trimmed = tidyArtistName(part)
-    if (!trimmed) continue
-    if (isKnownAmpersandGroupName(trimmed)) {
-      add(trimmed)
-      continue
-    }
-    for (const segment of trimmed.split(AMPERSAND_SEPARATOR)) add(segment)
-  }
-  return names
+  return splitArtistNames(raw).map(tidyArtistName)
 }
+
+export { artistCreditMatches, artistsOverlap } from '@/services/trackMetadata'
 
 /**
  * Stable lookup key for an artist name — shared by grouping, overrides and matching. It folds

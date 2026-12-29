@@ -33,7 +33,16 @@ export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props
   return (
     <div className={`hairline relative overflow-hidden rounded-sm bg-raised ${className}`}>
       {showImage ? (
-        <img src={src} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setFailedSrc(src ?? null)} />
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover"
+          onError={() => setFailedSrc(src ?? null)}
+        />
       ) : (
         <CoverArt seed={`playlist:${name}`} accent={accent} className="h-full w-full" />
       )}

@@ -353,6 +353,85 @@ export function normalizeArtist(artist: string): string {
   return fold(cleanArtistName(artist))
 }
 
+/** Collapse whitespace and normalise ampersand spacing in an artist credit string. */
+function tidyArtistCredit(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, '&')
+    .replace(/＆/g, '&')
+    .replace(/\s*&\s*/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Split an artist credit into individual names. Handles `feat.` / `ft.` / `featuring` / `with`,
+ * commas, semicolons, `&`, and the collaboration `x` / `и` forms (space-separated, so a stage
+ * name like "Malcolm X" stays whole). Known duo names such as "Simon & Garfunkel" stay whole.
+ * Original casing and wording are preserved; duplicates are dropped by canonical identity.
+ */
+export function splitArtistNames(raw: string): string[] {
+  let source = raw
+    .replace(/&amp;/gi, '&')
+    .replace(/＆/g, '&')
+  // A bracketed featuring/with credit ("AGA (feat. Basta)") becomes a normal separator; other
+  // bracketed text ("(Official Video)") is noise and is dropped.
+  source = source.replace(/\([^()]*\)|\[[^[\]]*\]/g, (group) =>
+    /\b(?:feat(?:uring)?|ft|with)\b/i.test(group) ? ` ${group.replace(/[()[\]]/g, ' ')} ` : ' ',
+  )
+  source = tidyArtistCredit(source)
+  if (!source) return []
+
+  const names: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string) => {
+    const name = tidyArtistCredit(value)
+    if (!name) return
+    const key = normalizeArtist(name) || name.toLowerCase()
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    names.push(name)
+  }
+
+  const creditSeparator = /\s*(?:[,;]|\b(?:feat(?:uring)?|with|ft)\b\.?)\s*/i
+  const joinSeparator = /\s*(?:&)\s*|\s+(?:x|×|и)\s+/i
+  for (const part of source.split(creditSeparator)) {
+    const trimmed = tidyArtistCredit(part)
+    if (!trimmed) continue
+    if (isKnownAmpersandGroupName(trimmed)) {
+      add(trimmed)
+      continue
+    }
+    for (const segment of trimmed.split(joinSeparator)) add(segment)
+  }
+  return names
+}
+
+/**
+ * Strict artist ownership: true only when the credit is exactly the target artist (as the full
+ * credit, primary artist or a featured/collaborating artist). No substring or partial-token
+ * matching, so short names ("AGA") can never pick up "BAGA" or "Magazine", and a duo page
+ * ("Rauf & Faik") never picks up a member's solo track.
+ */
+export function artistCreditMatches(credit: string, target: string): boolean {
+  const targetKey = normalizeArtist(target)
+  if (!targetKey) return false
+  if (normalizeArtist(credit) === targetKey) return true
+  return splitArtistNames(credit).some((name) => normalizeArtist(name) === targetKey)
+}
+
+/** True when two credits name the same artist or share at least one credited artist exactly. */
+export function artistsOverlap(a: string, b: string): boolean {
+  const aKey = normalizeArtist(a)
+  const bKey = normalizeArtist(b)
+  if (!aKey || !bKey) return false
+  if (aKey === bKey) return true
+  const bNames = new Set(splitArtistNames(b).map(normalizeArtist).filter(Boolean))
+  return splitArtistNames(a).some((name) => {
+    const key = normalizeArtist(name)
+    return Boolean(key) && (key === bKey || bNames.has(key))
+  })
+}
+
 /**
  * A trailing sequel / part marker folded away before the core key is compared, so "Буйно голова",
  * "Буйно Голова 2" and "Буйно Голова (Part 2)" all collapse onto one song family. Deliberately
