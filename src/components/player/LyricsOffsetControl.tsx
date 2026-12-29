@@ -60,7 +60,7 @@ export function LyricsOffsetControl({
         aria-controls={controlsId}
         aria-label={t(open ? 'lyrics.offsetHide' : 'lyrics.offsetShow')}
         title={t(open ? 'lyrics.offsetHide' : 'lyrics.offsetShow')}
-        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 text-[11px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-sm transition-colors hover:border-white/30 hover:bg-black/60 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors hover:bg-white/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
           offset !== 0 ? 'text-accent' : 'text-white/85'
         }`}
       >
@@ -96,7 +96,7 @@ export function LyricsOffsetControl({
           <div
             role="toolbar"
             aria-label={t('lyrics.offsetLabel')}
-            className="flex max-w-full items-center gap-1 rounded-full border border-white/10 bg-black/55 p-1 text-xs text-white/90 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md"
+            className="flex max-w-full items-center gap-1 rounded-full bg-base/60 p-1 text-xs text-white/90"
           >
             <button
               type="button"

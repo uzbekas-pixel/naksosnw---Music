@@ -14,10 +14,13 @@ export type ShortcutAction =
   | 'prev'
   | 'lyrics'
   | 'repeat'
+  | 'shuffle'
   | 'fullscreen'
   | 'settings'
   | 'search'
   | 'help'
+  | 'queue'
+  | 'like'
   | 'close'
 
 /** The `KeyboardEvent.key` bound to each action. An empty string means "unbound". */
@@ -35,10 +38,13 @@ export const DEFAULT_BINDINGS: Bindings = {
   prev: 'p',
   lyrics: 'l',
   repeat: 'r',
+  shuffle: 'z',
   fullscreen: 'f',
   settings: 's',
-  search: '/',
-  help: '?',
+  search: 'k',
+  help: 'h',
+  queue: 'q',
+  like: 'v',
   close: 'Escape',
 }
 
@@ -48,6 +54,18 @@ export const DEFAULT_BINDINGS: Bindings = {
  */
 export function normalizeKey(key: string): string {
   return key.length === 1 && /[a-zA-Z]/.test(key) ? key.toLowerCase() : key
+}
+
+/**
+ * Layout-independent key for a keyboard event: letters and digits are taken from the physical key
+ * (`event.code`), so the same shortcut fires on English, Russian, Uzbek and other layouts. Other
+ * keys fall back to `event.key` (Space, arrows, Escape, …).
+ */
+export function eventKey(e: KeyboardEvent): string {
+  const code = e.code
+  if (code.startsWith('Key') && code.length === 4) return code.charAt(3).toLowerCase()
+  if (code.startsWith('Digit') && code.length === 6) return code.charAt(5)
+  return e.key
 }
 
 /** The action currently bound to `key`, or `undefined` when nothing matches. */
@@ -100,10 +118,22 @@ export const useShortcuts = create<ShortcutsState>()(
       storage: createScopedStorage(() => localStorage),
       // Only the bindings are durable; the transient rebinding flag stays in memory.
       partialize: (state) => ({ bindings: state.bindings }),
+      version: 1,
+      // Migrate older persisted bindings (search '/' and help '?') to the new single-press defaults.
+      migrate: (persisted) => {
+        const state = (persisted as { bindings?: Partial<Bindings> } | undefined) ?? {}
+        const bindings = { ...(state.bindings ?? {}) }
+        if (bindings.search === '/') bindings.search = 'k'
+        if (bindings.help === '?') bindings.help = 'h'
+        return { ...state, bindings }
+      },
       // Merge over the defaults so an older save (or a newly added action) is always complete.
       merge: (persisted, current) => {
         const saved = (persisted as { bindings?: Partial<Bindings> } | undefined)?.bindings
-        return { ...current, bindings: { ...DEFAULT_BINDINGS, ...saved } }
+        const migrated: Partial<Bindings> = { ...saved }
+        if (migrated.search === '/') migrated.search = 'k'
+        if (migrated.help === '?') migrated.help = 'h'
+        return { ...current, bindings: { ...DEFAULT_BINDINGS, ...migrated } }
       },
     },
   ),

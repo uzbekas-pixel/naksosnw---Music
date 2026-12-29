@@ -6,6 +6,7 @@ import { initAudio } from '@/audio/init'
 import { isPlaybackWanted } from '@/audio/playbackIntent'
 import { startCloudSync } from '@/services/cloudSync'
 import { startGlobalOverrides } from '@/services/globalOverrides'
+import { startPromosSync } from '@/store/promos'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import { startOverridePropagation } from '@/store/overridePropagation'
@@ -25,6 +26,7 @@ void useLibrary.getState().load()
 useAuth.getState().init()
 startCloudSync()
 startGlobalOverrides()
+startPromosSync()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

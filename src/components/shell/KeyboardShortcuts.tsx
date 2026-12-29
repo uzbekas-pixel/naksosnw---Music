@@ -4,7 +4,7 @@ import { CloseIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT, type TKey } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
-import { useShortcuts, type ShortcutAction } from '@/store/shortcuts'
+import { eventKey, useShortcuts, type ShortcutAction } from '@/store/shortcuts'
 
 interface Shortcut {
   action: ShortcutAction
@@ -31,12 +31,15 @@ const GROUPS: Group[] = [
       { action: 'prev', label: 'shortcuts.prevTrack' },
       { action: 'lyrics', label: 'shortcuts.lyrics' },
       { action: 'repeat', label: 'shortcuts.repeat' },
+      { action: 'shuffle', label: 'shortcuts.shuffle' },
+      { action: 'like', label: 'shortcuts.like' },
     ],
   },
   {
     title: 'shortcuts.group.navigation',
     items: [
       { action: 'fullscreen', label: 'shortcuts.fullscreen' },
+      { action: 'queue', label: 'shortcuts.queue' },
       { action: 'settings', label: 'shortcuts.settings' },
       { action: 'search', label: 'shortcuts.search' },
       { action: 'help', label: 'shortcuts.help' },
@@ -69,7 +72,7 @@ function displayKey(key: string): string {
 /** A lone modifier press is not a bindable target. */
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'])
 
-/** Cheatsheet of every global shortcut; click a key to rebind it. Toggled from anywhere with "?". */
+/** Cheatsheet of every global shortcut; click a key to rebind it. Toggled from anywhere with "H". */
 export function KeyboardShortcuts() {
   const t = useT()
   const open = useUi((s) => s.shortcutsOpen)
@@ -93,7 +96,7 @@ export function KeyboardShortcuts() {
         e.preventDefault()
         e.stopPropagation()
         if (e.key === 'Escape') cancelRebind()
-        else if (!MODIFIER_KEYS.has(e.key)) assign(rebinding, e.key)
+        else if (!MODIFIER_KEYS.has(e.key)) assign(rebinding, eventKey(e))
         return
       }
       if (e.key === 'Escape') close()

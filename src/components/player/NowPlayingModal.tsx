@@ -339,7 +339,7 @@ export function NowPlayingModal({
                       <div
                         onTouchStart={(event) => event.stopPropagation()}
                         onTouchEnd={(event) => event.stopPropagation()}
-                        className="absolute inset-0 overflow-hidden rounded-lg border border-white/[0.06] bg-[#12151c]"
+                        className="absolute inset-0 overflow-hidden rounded-lg bg-base/60 backdrop-blur-md"
                       >
                         <Suspense fallback={<LyricsFallback />}>
                           <LyricsView
@@ -356,7 +356,7 @@ export function NowPlayingModal({
                           }}
                           aria-label={t('lyrics.expand')}
                           title={t('lyrics.expand')}
-                          className="absolute right-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/55 text-white/90 shadow-[0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-sm transition-colors hover:border-white/30 hover:bg-black/70 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                          className="absolute right-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full text-white/80 transition-colors hover:bg-white/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
                         >
                           <ExpandIcon size={17} />
                         </button>
@@ -555,7 +555,7 @@ export function NowPlayingModal({
           aria-label={t('lyrics.title')}
           onTouchStart={(event) => event.stopPropagation()}
           onTouchEnd={(event) => event.stopPropagation()}
-          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#0d0f14] text-white md:hidden"
+          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-base text-white md:hidden"
         >
           {/* Persistent top header, identical to the compact player header: dismiss chevron,
               context pill and queue button all stay intact while lyrics are expanded. */}
@@ -581,7 +581,7 @@ export function NowPlayingModal({
                 onClick={() => setLyricsExpanded(false)}
                 aria-label={t('lyrics.collapse')}
                 title={t('lyrics.collapse')}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 bg-white/[0.08] text-white shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-sm transition-colors hover:border-white/30 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/80 transition-colors hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
               >
                 <CollapseIcon size={18} />
               </button>
@@ -596,7 +596,7 @@ export function NowPlayingModal({
               </Suspense>
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0d0f14] via-[#0d0f14]/70 to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-base via-base/70 to-transparent"
               />
             </div>
           </div>

@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { TKey } from '@/lib/i18n'
 import { currentScope } from '@/lib/accountScope'
+import { supabase, isCloudEnabled } from '@/lib/supabase'
+import { useAuth } from '@/store/auth'
 import { usePremium } from '@/store/premium'
 
-/** One promo code managed by an admin. Shared on this device by every account. */
+/** One promo code managed by an admin. Shared across devices when cloud is on. */
 export interface PromoCode {
   id: string
   /** Normalized uppercase code string. */
@@ -56,11 +58,28 @@ interface PromoState {
   createPromo: (input: PromoCreateInput) => CreateResult
   toggleDisabled: (id: string) => void
   deletePromo: (id: string) => void
-  redeemPromo: (rawCode: string) => RedeemResult
+  redeemPromo: (rawCode: string) => Promise<RedeemResult>
+  /** Pull the shared codes from Supabase (no-op when cloud is off). */
+  pullPromos: () => Promise<void>
 }
 
 const STORAGE_KEY = 'monolith:promo-codes'
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{2,23}$/
+
+/** Map a Supabase row to a PromoCode. */
+function rowToPromo(row: Record<string, unknown>): PromoCode {
+  return {
+    id: String(row.id),
+    code: String(row.code),
+    days: Number(row.days),
+    maxUses: row.max_uses == null ? null : Number(row.max_uses),
+    expiresAt: row.expires_at == null ? null : Number(row.expires_at),
+    usedCount: Number(row.used_count ?? 0),
+    disabled: Boolean(row.disabled),
+    createdAt: Number(row.created_at),
+    redeemedBy: Array.isArray(row.redeemed_by) ? (row.redeemed_by as string[]) : [],
+  }
+}
 
 export const usePromos = create<PromoState>()(
   persist(
@@ -91,19 +110,101 @@ export const usePromos = create<PromoState>()(
           redeemedBy: [],
         }
         set((state) => ({ promos: [promo, ...state.promos] }))
+        // Push to the shared store when cloud is configured (best-effort; errors are logged).
+        if (isCloudEnabled && supabase) {
+          void supabase
+            .from('promo_codes')
+            .insert({
+              id: promo.id,
+              code: promo.code,
+              days: promo.days,
+              max_uses: promo.maxUses,
+              expires_at: promo.expiresAt,
+              used_count: promo.usedCount,
+              disabled: promo.disabled,
+              created_at: promo.createdAt,
+              redeemed_by: promo.redeemedBy,
+            })
+            .then(({ error }) => {
+              if (error) console.warn('[promos] cloud create failed', error.message)
+            })
+        }
         return { ok: true, promo }
       },
-      toggleDisabled: (id) =>
+      toggleDisabled: (id) => {
+        let nextDisabled: boolean | null = null
         set((state) => ({
-          promos: state.promos.map((promo) =>
-            promo.id === id ? { ...promo, disabled: !promo.disabled } : promo,
-          ),
-        })),
-      deletePromo: (id) =>
-        set((state) => ({ promos: state.promos.filter((promo) => promo.id !== id) })),
-      redeemPromo: (rawCode) => {
+          promos: state.promos.map((promo) => {
+            if (promo.id !== id) return promo
+            nextDisabled = !promo.disabled
+            return { ...promo, disabled: nextDisabled }
+          }),
+        }))
+        if (isCloudEnabled && supabase && nextDisabled != null) {
+          void supabase
+            .from('promo_codes')
+            .update({ disabled: nextDisabled })
+            .eq('id', id)
+            .then(({ error }) => {
+              if (error) console.warn('[promos] cloud toggle failed', error.message)
+            })
+        }
+      },
+      deletePromo: (id) => {
+        set((state) => ({ promos: state.promos.filter((promo) => promo.id !== id) }))
+        if (isCloudEnabled && supabase) {
+          void supabase
+            .from('promo_codes')
+            .delete()
+            .eq('id', id)
+            .then(({ error }) => {
+              if (error) console.warn('[promos] cloud delete failed', error.message)
+            })
+        }
+      },
+      redeemPromo: async (rawCode) => {
         const code = normalizePromoCode(rawCode)
         if (!code) return { ok: false, error: 'premium.redeem.error.missing' }
+
+        // Shared path: validate and redeem through Supabase so it works across devices.
+        if (isCloudEnabled && supabase) {
+          try {
+            // Make sure we have the latest codes before deciding "not found".
+            await get().pullPromos()
+            const { data, error } = await supabase.rpc('redeem_promo_code', {
+              p_code: code,
+              p_scope: currentScope(),
+            })
+            if (error) throw error
+            const row = Array.isArray(data) ? data[0] : data
+            if (row && row.ok === true) {
+              const days = Number(row.days)
+              await get().pullPromos()
+              const expiresAt = usePremium.getState().grantPremium(days)
+              return { ok: true, days, expiresAt }
+            }
+            const err = String(row?.error ?? 'notFound')
+            // A definitive cloud answer (not a missing table / network error) is authoritative.
+            if (err !== 'notFound') {
+              const key =
+                err === 'inactive'
+                  ? 'premium.redeem.error.inactive'
+                  : err === 'expired'
+                    ? 'premium.redeem.error.expired'
+                    : err === 'limit'
+                      ? 'premium.redeem.error.limit'
+                      : err === 'used'
+                        ? 'premium.redeem.error.used'
+                        : 'premium.redeem.error.notFound'
+              return { ok: false, error: key as TKey }
+            }
+            // notFound in cloud: fall through to local fallback in case the code is device-local.
+          } catch (err) {
+            console.warn('[promos] cloud redeem unavailable; using local fallback', err)
+          }
+        }
+
+        // Local fallback (no cloud configured).
         const promo = get().promos.find((item) => item.code === code)
         if (!promo) return { ok: false, error: 'premium.redeem.error.notFound' }
         const now = Date.now()
@@ -123,10 +224,37 @@ export const usePromos = create<PromoState>()(
         const expiresAt = usePremium.getState().grantPremium(promo.days)
         return { ok: true, days: promo.days, expiresAt }
       },
+      pullPromos: async () => {
+        if (!isCloudEnabled || !supabase) return
+        const { data, error } = await supabase.from('promo_codes').select('*')
+        if (error) {
+          console.warn('[promos] cloud pull failed', error.message)
+          return
+        }
+        const promos = (data ?? []).map((row) => rowToPromo(row as Record<string, unknown>))
+        set({ promos })
+      },
     }),
     { name: STORAGE_KEY, version: 1 },
   ),
 )
+
+let promosSyncStarted = false
+
+/** Pull shared promo codes on start, sign-in/sign-out and when the app returns to the foreground. */
+export function startPromosSync(): void {
+  if (promosSyncStarted || !isCloudEnabled) return
+  promosSyncStarted = true
+  void usePromos.getState().pullPromos()
+  useAuth.subscribe((state, prev) => {
+    if (state.userId !== prev.userId) void usePromos.getState().pullPromos()
+  })
+  const onResume = () => {
+    if (document.visibilityState === 'visible') void usePromos.getState().pullPromos()
+  }
+  document.addEventListener('visibilitychange', onResume)
+  window.addEventListener('focus', onResume)
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {

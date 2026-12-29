@@ -64,14 +64,14 @@ export function PremiumView() {
     }
   }, [])
 
-  const onRedeem = (event: FormEvent<HTMLFormElement>) => {
+  const onRedeem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setPromoError(null)
     setPromoSuccess('')
     setCancelNotice('')
     const before = usePremium.getState()
     const wasActive = before.active && before.expiresAt != null && before.expiresAt > Date.now()
-    const result = redeemPromo(normalizePromoCode(promoCode))
+    const result = await redeemPromo(normalizePromoCode(promoCode))
     if (!result.ok) {
       // `redeemPromo` is typed as a discriminated union; assert the failure shape so the
       // editor and compiler agree even when narrowing is not applied.
