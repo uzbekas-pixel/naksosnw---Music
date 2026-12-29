@@ -30,6 +30,8 @@ import { tCount, useT, type TKey } from '@/lib/i18n'
 import { presentTrackIds } from '@/lib/playlists'
 import { isCuratedTrack, curateTracks } from '@/services/curation'
 import { resolveArtwork } from '@/services/defaultCovers'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
+import { usableArtwork } from '@/services/trackArtwork'
 import { searchNewReleases, searchOnline, searchPreviews } from '@/services/discovery'
 import {
   fetchRecommendations,
@@ -469,17 +471,54 @@ function diverseArtists(artists: ArtistEntry[]): ArtistEntry[] {
   return ordered
 }
 
+/** Small square cover for the quick-access cards; a broken image falls back to the icon chip. */
+function QuickCover({ src, stacked = false }: { src: string; stacked?: boolean }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (failedSrc === src) return null
+  return (
+    <span aria-hidden="true" className="relative block h-9 w-9 shrink-0">
+      {stacked && (
+        <>
+          <span className="absolute inset-0 translate-x-1 translate-y-0.5 rotate-3 rounded-lg border border-line bg-raised-2 shadow-[0_4px_10px_-6px_rgba(0,0,0,0.8)]" />
+          <span className="absolute inset-0 translate-x-0.5 rotate-1 rounded-lg border border-line/80 bg-raised-2/80" />
+        </>
+      )}
+      <span className="relative block h-9 w-9 overflow-hidden rounded-lg border border-white/10 bg-raised">
+        <img
+          src={imageSrc(src)}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover object-center"
+          onLoad={(event) => {
+            if (isProxyFailure(event.currentTarget, src)) setFailedSrc(src)
+          }}
+          onError={() => setFailedSrc(src)}
+        />
+      </span>
+    </span>
+  )
+}
+
 /**
  * Two compact quick-access cards (Liked and History) placed just before New Releases. They use the
  * app's own obsidian/charcoal surface, subtle border and accent icon chip; a two-column grid keeps
- * both labels readable on 360–430 px phones without truncating the titles.
+ * both labels readable on 360–430 px phones without truncating the titles. When the list has a real
+ * cover, the chip shows it instead of the icon: the newest liked track for Liked, and the newest
+ * played track with a small stacked-card layer behind it for History. Empty lists keep the icons.
  */
 function QuickAccessRow() {
   const t = useT()
   const location = useLocation()
   const liked = useLikedTracks()
+  const historyEntries = useHistory((s) => s.entries)
   const likedHint = tCount('count.track', liked.length)
   const historyHint = t('home.historyHint')
+  const likedCover = usableArtwork(liked[0]?.artwork)
+  const latestHistoryTrack = historyEntries.length > 0 ? historyEntries[historyEntries.length - 1]?.track : undefined
+  const historyCover = usableArtwork(latestHistoryTrack?.artwork)
   const cardClass =
     'group flex min-h-[4.5rem] min-w-0 items-center gap-3 rounded-xl border border-line/80 bg-raised/65 p-3 text-left text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-sm transition-[border-color,background-color] duration-200 hover:border-accent/45 hover:bg-raised-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 focus-visible:ring-offset-2 focus-visible:ring-offset-bg motion-reduce:transition-none'
   const iconClass =
@@ -502,9 +541,13 @@ function QuickAccessRow() {
             title={`${t('home.liked')} — ${likedHint}`}
             className={`${cardClass} h-full w-full`}
           >
-            <span aria-hidden="true" className={iconClass}>
-              <HeartIcon size={17} />
-            </span>
+            {likedCover ? (
+              <QuickCover src={likedCover} />
+            ) : (
+              <span aria-hidden="true" className={iconClass}>
+                <HeartIcon size={17} />
+              </span>
+            )}
             {text(t('home.liked'), likedHint)}
           </Link>
         </li>
@@ -516,9 +559,13 @@ function QuickAccessRow() {
             title={`${t('home.history')} — ${historyHint}`}
             className={`${cardClass} h-full w-full`}
           >
-            <span aria-hidden="true" className={iconClass}>
-              <ListIcon size={17} />
-            </span>
+            {historyCover ? (
+              <QuickCover src={historyCover} stacked />
+            ) : (
+              <span aria-hidden="true" className={iconClass}>
+                <ListIcon size={17} />
+              </span>
+            )}
             {text(t('home.history'), historyHint)}
           </Link>
         </li>

@@ -1,6 +1,6 @@
 import type { BadgeId } from '@/lib/badges'
 
-/** A chat contact. Premium members can message other Premium contacts only. */
+/** A chat contact. Only Premium members can appear in the people list. */
 export interface ChatPartner {
   id: string
   name: string
@@ -11,9 +11,13 @@ export interface ChatPartner {
   badge: BadgeId | null
 }
 
-/** Local contacts: two Premium members and one free account, so gating is easy to test. */
-export const CHAT_PARTNERS: readonly ChatPartner[] = [
-  { id: 'aria', name: 'Aria Vale', handle: 'ariavale', premium: true, badge: 'aura' },
-  { id: 'nova', name: 'Nova Lane', handle: 'novalane', premium: true, badge: 'pulse' },
-  { id: 'mira', name: 'Mira Sol', handle: 'mirasol', premium: false, badge: null },
-]
+/** True only for contacts whose Premium status is active. */
+export function isPremiumPartner(partner: ChatPartner): boolean {
+  return partner.premium === true
+}
+
+/**
+ * Real Premium contacts. The old seeded demo directory was removed, so this starts empty and
+ * the people list only shows contacts that pass `isPremiumPartner`.
+ */
+export const CHAT_PARTNERS: readonly ChatPartner[] = []

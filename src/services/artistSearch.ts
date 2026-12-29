@@ -23,8 +23,6 @@ export interface ArtistSearchOutcome {
   offline: boolean
 }
 
-const DEEZER_API = 'https://api.deezer.com'
-const ITUNES_API = 'https://itunes.apple.com'
 const TIMEOUT_MS = 5000
 const CACHE_TTL_MS = 5 * 60 * 1000
 const CACHE_PREFIX = 'artist-search:v3:'
@@ -39,16 +37,8 @@ interface DeezerArtistHit {
   nb_album?: number
 }
 
-interface DeezerArtistResponse {
-  data?: DeezerArtistHit[]
-}
-
 interface ItunesArtistHit {
   artistName?: string
-}
-
-interface ItunesArtistResponse {
-  results?: ItunesArtistHit[]
 }
 
 function isHttpUrl(value: unknown): value is string {
@@ -178,48 +168,6 @@ async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown | n
   }
 }
 
-let jsonpSeq = 0
-
-/**
- * JSONP loader: Deezer and iTunes do not always send CORS headers for direct browser fetch, and a
- * script tag is not blocked by CORS. The callback resolves with the parsed payload or `null` on
- * timeout, error or abort.
- */
-function fetchJsonp(buildUrl: (callback: string) => string, signal?: AbortSignal): Promise<unknown | null> {
-  return new Promise((resolve) => {
-    if (typeof document === 'undefined' || signal?.aborted || isOffline()) {
-      resolve(null)
-      return
-    }
-    const callbackName = `__monolithArtistSearch${++jsonpSeq}`
-    const script = document.createElement('script')
-    const win = window as unknown as Record<string, unknown>
-    let timer = 0
-    let done = false
-    const finish = (value: unknown | null) => {
-      if (done) return
-      done = true
-      window.clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      script.remove()
-      try {
-        delete win[callbackName]
-      } catch {
-        win[callbackName] = undefined
-      }
-      resolve(value)
-    }
-    const onAbort = () => finish(null)
-    win[callbackName] = (data: unknown) => finish(data ?? null)
-    timer = window.setTimeout(() => finish(null), TIMEOUT_MS)
-    signal?.addEventListener('abort', onAbort)
-    script.onerror = () => finish(null)
-    script.async = true
-    script.src = buildUrl(callbackName)
-    document.head.appendChild(script)
-  })
-}
-
 function imageSizeBonus(url: string): number {
   const parsed = new URL(url)
   const match = /\/(\d{2,4})x(\d{2,4})[-/]/i.exec(parsed.pathname)
@@ -299,31 +247,6 @@ async function serverArtists(
   }
 }
 
-/** Free artist name lookup from Deezer. `null` means the provider failed or was unreachable. */
-async function deezerArtists(query: string, signal?: AbortSignal): Promise<ArtistOption[] | null> {
-  const base = `${DEEZER_API}/search/artist?q=${encodeURIComponent(query)}&limit=15`
-  let data = (await fetchJson(base, signal)) as DeezerArtistResponse | null
-  if (!data && !signal?.aborted) {
-    data = (await fetchJsonp(
-      (callback) => `${base}&output=jsonp&callback=${callback}`,
-      signal,
-    )) as DeezerArtistResponse | null
-  }
-  if (!data || !Array.isArray(data.data)) return null
-  return mapDeezerHits(data.data)
-}
-
-/** Free artist name lookup from iTunes (strong for regional catalogues). `null` on failure. */
-async function itunesArtists(query: string, signal?: AbortSignal): Promise<ArtistOption[] | null> {
-  const base = `${ITUNES_API}/search?term=${encodeURIComponent(query)}&entity=musicArtist&limit=15`
-  let data = (await fetchJson(base, signal)) as ItunesArtistResponse | null
-  if (!data && !signal?.aborted) {
-    data = (await fetchJsonp((callback) => `${base}&callback=${callback}`, signal)) as ItunesArtistResponse | null
-  }
-  if (!data || !Array.isArray(data.results)) return null
-  return mapItunesHits(data.results)
-}
-
 /**
  * Search Deezer and iTunes for artists in parallel, cache successful non-empty results for a few
  * minutes, and merge them without duplicates. Never throws: failures are reported through `failed`
@@ -340,22 +263,11 @@ export async function searchArtistsOnline(query: string, signal?: AbortSignal): 
   if (cached && !cached.stale) return { artists: cached.value, failed: false, offline: false }
   if (signal?.aborted) return { artists: [], failed: false, offline: false }
 
-  // Prefer the same-origin server endpoint (works on Vercel without CORS / CSP issues); fall back
-  // to the direct provider calls only when that endpoint is not available.
-  let deezer: ArtistOption[] | null = null
-  let itunes: ArtistOption[] | null = null
+  // Only the same-origin server endpoint is used. Direct browser calls to Deezer / iTunes fail
+  // with CORS errors, so a missing endpoint counts as a clean provider failure.
   const fromServer = await serverArtists(q, signal)
-  if (fromServer) {
-    deezer = fromServer.deezer
-    itunes = fromServer.itunes
-  } else {
-    const [directDeezer, directItunes] = await Promise.all([
-      deezerArtists(q, signal),
-      itunesArtists(q, signal),
-    ])
-    deezer = directDeezer
-    itunes = directItunes
-  }
+  const deezer: ArtistOption[] | null = fromServer ? fromServer.deezer : null
+  const itunes: ArtistOption[] | null = fromServer ? fromServer.itunes : null
   if (signal?.aborted) return { artists: [], failed: false, offline: false }
 
   const failed = deezer === null && itunes === null

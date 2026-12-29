@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { registerSW } from 'virtual:pwa-register'
 import '@/styles/index.css'
 import { initAudio } from '@/audio/init'
+import { isPlaybackWanted } from '@/audio/playbackIntent'
 import { startCloudSync } from '@/services/cloudSync'
 import { startGlobalOverrides } from '@/services/globalOverrides'
 import { useAuth } from '@/store/auth'
@@ -41,7 +42,9 @@ let updateSW: ((reloadPage?: boolean) => Promise<void>) | undefined
 
 const applyUpdateWhenSafe = () => {
   if (!pendingUpdate || !updateSW) return
-  if (isPlaybackActive()) return
+  // Never reload while any source is playing or playback is armed (including a temporary OS pause
+  // in the background): a reload would stop the music. Only apply the update after a deliberate stop.
+  if (isPlaybackActive() || isPlaybackWanted()) return
   pendingUpdate = false
   void updateSW(true)
 }

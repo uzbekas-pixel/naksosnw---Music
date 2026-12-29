@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { CloseIcon, SearchIcon } from '@/components/icons'
 import { BackIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
@@ -67,7 +67,19 @@ export function SavedTracksView() {
         {status !== 'ready' ? (
           <LibraryPending status={status} />
         ) : saved.length === 0 ? (
-          <EmptyState title={t('saved.empty.title')} body={t('saved.empty.body')} />
+          <EmptyState
+            icon={<SearchIcon size={20} />}
+            title={t('saved.empty.title')}
+            body={t('saved.empty.body')}
+            action={
+              <Link
+                to="/"
+                className="inline-flex h-10 items-center rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              >
+                {t('empty.explore')}
+              </Link>
+            }
+          />
         ) : (
           <>
             {/* Mini filter: narrows the saved list as you type, without touching online search. */}
@@ -106,6 +118,7 @@ export function SavedTracksView() {
 
             {filtered.length === 0 ? (
               <EmptyState
+                icon={<SearchIcon size={20} />}
                 title={t('library.noMatches.title')}
                 body={t('library.noMatches.body', { query: trimmed })}
               />

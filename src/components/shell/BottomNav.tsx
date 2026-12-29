@@ -38,14 +38,15 @@ function activeTabIndex(pathname: string): number {
 }
 
 /**
- * Mobile (< md) bottom navigation bar: five equal tabs with a compact icon + short label and the
- * safe-area inset at the bottom. Each tab is `min-w-0` with a truncating label, so all five fit
- * cleanly down to 360 px with no horizontal scroll. The active state is a subtle accent icon plus
- * one shared top rail/glow that slides smoothly between tabs (instant when reduced motion is on).
- * The player bar sits directly above it (see PlayerBar's bottom offset), and scrollable views
- * reserve `--spacing-nav` so the last row is reachable. Hidden from md up, where `Sidebar` shows.
- * Inside a mobile direct chat thread the bar slides down and fades out, then slides back up when
- * the chat list returns, so the conversation gets the full height.
+ * Mobile (< md) bottom navigation bar: five equal icon-only tabs with the safe-area inset at the
+ * bottom. Each tab keeps its accessible name through `aria-label` (and a hover `title`), so screen
+ * readers and desktop-width tooltips still announce it while the bar stays compact and uncluttered.
+ * All five icons fit cleanly down to 360 px with no horizontal scroll. The active state is a
+ * subtle accent icon plus one shared top rail/glow that slides smoothly between tabs (instant when
+ * reduced motion is on). The player bar sits directly above it (see PlayerBar's bottom offset),
+ * and scrollable views reserve `--spacing-nav` so the last row is reachable. Hidden from md up,
+ * where `Sidebar` shows. Inside a mobile direct chat thread the bar slides down and fades out, then
+ * slides back up when the chat list returns, so the conversation gets the full height.
  */
 export function BottomNav() {
   const t = useT()
@@ -58,7 +59,7 @@ export function BottomNav() {
       aria-label={t('nav.primary')}
       aria-hidden={threadOpen || undefined}
       inert={threadOpen}
-      className={`pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-raised/85 backdrop-blur-xl transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:hidden ${
+      className={`pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 overflow-hidden border-t border-line bg-raised/85 backdrop-blur-xl transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:hidden ${
         threadOpen ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
       }`}
     >
@@ -71,8 +72,8 @@ export function BottomNav() {
             opacity: activeIndex >= 0 ? 1 : 0,
           }}
         >
-          <span className="absolute left-1/2 top-0 h-[2px] w-8 -translate-x-1/2 rounded-b-full bg-accent shadow-[0_0_10px_color-mix(in_srgb,var(--color-accent)_50%,transparent)]" />
-          <span className="absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,color-mix(in_srgb,var(--color-accent)_16%,transparent)_0%,transparent_72%)]" />
+          {/* Subtle top rail only: no large halo disc, so the glow never bleeds above the bar. */}
+          <span className="absolute left-1/2 top-0 h-[2px] w-8 -translate-x-1/2 rounded-b-full bg-accent shadow-[0_0_8px_color-mix(in_srgb,var(--color-accent)_45%,transparent)]" />
         </span>
       </span>
 
@@ -94,12 +95,14 @@ export function BottomNav() {
             {({ isActive }) => (
               <span
                 aria-hidden="true"
-                className={`flex min-w-0 max-w-full flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-1 transition-[transform,color] duration-200 ease-out group-focus-visible:ring-2 group-focus-visible:ring-accent/70 motion-reduce:transition-none ${
-                  isActive ? 'scale-105 text-accent' : 'scale-100 group-hover:text-fg group-active:scale-95'
+                className={`grid h-10 w-10 place-items-center transition-[transform,color] duration-200 ease-out group-focus-visible:ring-2 group-focus-visible:ring-accent/70 motion-reduce:transition-none ${
+                  isActive
+                    ? 'scale-105 text-accent'
+                    : 'scale-100 text-dim group-hover:text-fg group-active:scale-95'
                 }`}
               >
                 <Icon
-                  size={21}
+                  size={22}
                   strokeWidth={isActive ? 2.15 : 1.85}
                   className={`shrink-0 transition-[filter] duration-200 ease-out motion-reduce:transition-none ${
                     isActive
@@ -107,9 +110,6 @@ export function BottomNav() {
                       : ''
                   }`}
                 />
-                <span className="w-full truncate text-center text-[10px] font-medium leading-none">
-                  {label}
-                </span>
               </span>
             )}
           </NavLink>

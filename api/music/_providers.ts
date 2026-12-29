@@ -45,11 +45,13 @@ const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://yewtu.be',
+  'https://yt.chocolatemoo53.com',
 ]
+// Dead Piped mirrors (410 Gone / 502 Bad Gateway) are retired; current public API mirrors are raced.
 const PIPED_INSTANCES = [
   'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
   'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party',
 ]
 
 /** The wire shape the frontend's `backendSearch` / `backendVideo` consume. */
@@ -59,6 +61,8 @@ export interface ApiTrack {
   artist: string
   duration?: number
   thumbnail?: string
+  /** Original upload title before cleaning, so the Hub can parse episode markers. */
+  rawTitle?: string
 }
 
 /** One resolved import row: either a YouTube track (`yt-` id) or a direct-link stream. */
@@ -216,6 +220,7 @@ function toApiTrack(entry: YouTubeEntry): ApiTrack | null {
     artist,
     duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
     thumbnail: thumbnailFor(id, pickThumbnail(entry.thumbnails)),
+    rawTitle: entry.title,
   }
 }
 
@@ -322,12 +327,20 @@ export async function searchYouTube(
   limit: number,
   targetDuration = 0,
   category = false,
+  hub = false,
 ): Promise<ApiTrack[]> {
   const ask = Math.min(limit * 3, 100)
   const entries = await firstResult<YouTubeEntry[]>([
     ...INVIDIOUS_INSTANCES.map((host) => invidiousSearchHost(host, query, ask)),
     ...PIPED_INSTANCES.map((host) => pipedSearchHost(host, query, ask)),
   ])
+  // Hub searches keep long-form / non-music rows; skip the music-only ranking filter.
+  if (hub) {
+    return (entries ?? [])
+      .map(toApiTrack)
+      .filter((t): t is ApiTrack => t !== null)
+      .slice(0, limit)
+  }
   return rankEntries(entries ?? [], query, limit, targetDuration, { category })
     .map(toApiTrack)
     .filter((t): t is ApiTrack => t !== null)
@@ -491,7 +504,7 @@ export async function videoInfo(id: string): Promise<ApiTrack | null> {
  * a datacenter IP (Vercel), and handing such a URL to the audio element is precisely what surfaced
  * as "Source not found or not supported" — so only a URL that really answers 200/206 is accepted.
  */
-async function verifyStream(url: string, timeoutMs = 6000): Promise<boolean> {
+async function verifyStream(url: string, timeoutMs = 4000): Promise<boolean> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -515,17 +528,55 @@ async function verifyStream(url: string, timeoutMs = 6000): Promise<boolean> {
  * stream, because iOS, Safari and Android WebViews reject webm/opus outright (see `codecPreference`);
  * the winning MIME travels with the URL so the proxy can forward it verbatim.
  */
+/** Resolved streams are cached briefly: public instance URLs stay valid for minutes, and Range
+ * retries / adjacent-track prefetch then skip the whole instance race. */
+const STREAM_CACHE_TTL_MS = 5 * 60_000
+const STREAM_CACHE_MAX = 100
+const resolvedStreams = new Map<string, { stream: AudioStream; at: number }>()
+/** Concurrent resolutions of one video share a single race (prefetch + first play). */
+const resolvingStreams = new Map<string, Promise<AudioStream | null>>()
+
+/** Drop a cached stream whose upstream URL went stale, so the next request re-resolves it. */
+export function forgetStream(id: string): void {
+  resolvedStreams.delete(id)
+}
+
+function rememberResolvedStream(id: string, stream: AudioStream): void {
+  resolvedStreams.set(id, { stream, at: Date.now() })
+  if (resolvedStreams.size > STREAM_CACHE_MAX) {
+    const oldest = [...resolvedStreams.entries()]
+      .sort((a, b) => a[1].at - b[1].at)
+      .slice(0, resolvedStreams.size - STREAM_CACHE_MAX)
+    for (const [key] of oldest) resolvedStreams.delete(key)
+  }
+}
+
 export async function audioStreamUrl(id: string): Promise<AudioStream | null> {
   if (!VIDEO_ID.test(id)) return null
-  const tasks = [
-    ...INVIDIOUS_INSTANCES.map((host) => invidiousVideoHost(host, id)),
-    ...PIPED_INSTANCES.map((host) => pipedVideoHost(host, id)),
-  ].map(async (video) => {
-    const stream = (await video)?.stream
-    if (!stream) return null
-    return (await verifyStream(stream.url)) ? stream : null
-  })
-  return firstPreferred<AudioStream>(tasks, (stream) => codecPreference(stream.mime) >= 1)
+  const cached = resolvedStreams.get(id)
+  if (cached && Date.now() - cached.at < STREAM_CACHE_TTL_MS) return cached.stream
+  if (cached) resolvedStreams.delete(id)
+  const pending = resolvingStreams.get(id)
+  if (pending) return pending
+  const task = (async (): Promise<AudioStream | null> => {
+    const tasks = [
+      ...INVIDIOUS_INSTANCES.map((host) => invidiousVideoHost(host, id)),
+      ...PIPED_INSTANCES.map((host) => pipedVideoHost(host, id)),
+    ].map(async (video) => {
+      const stream = (await video)?.stream
+      if (!stream) return null
+      return (await verifyStream(stream.url)) ? stream : null
+    })
+    const stream = await firstPreferred<AudioStream>(tasks, (value) => codecPreference(value.mime) >= 1)
+    if (stream) rememberResolvedStream(id, stream)
+    return stream
+  })()
+  resolvingStreams.set(id, task)
+  try {
+    return await task
+  } finally {
+    if (resolvingStreams.get(id) === task) resolvingStreams.delete(id)
+  }
 }
 
 /* ------------------------------------------ playlists ------------------------------------------ */

@@ -56,6 +56,7 @@ function TrackText({ track }: { track: Track }) {
 export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
+  const context = usePlayer((s) => s.context)
   const status = usePlayer((s) => s.status)
   const loading = usePlayer((s) => s.loading)
   const error = usePlayer((s) => s.error)
@@ -179,15 +180,18 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
             <SleepTimerBadge />
             <VolumeControl />
             <span aria-hidden="true" className="mx-1.5 h-5 w-px shrink-0 bg-fg/10" />
-            <IconButton
-              size="sm"
-              label={t('lyrics.toggle')}
-              active={lyricsOpen}
-              aria-pressed={lyricsOpen}
-              onClick={openLyrics}
-            >
-              <LyricsIcon size={18} />
-            </IconButton>
+            {/* Hub audio (cartoons, audiobooks, podcasts) has no lyrics, so the button is omitted. */}
+            {context?.type !== 'hub' && (
+              <IconButton
+                size="sm"
+                label={t('lyrics.toggle')}
+                active={lyricsOpen}
+                aria-pressed={lyricsOpen}
+                onClick={openLyrics}
+              >
+                <LyricsIcon size={18} />
+              </IconButton>
+            )}
             <IconButton
               size="sm"
               label={t('queue.open')}

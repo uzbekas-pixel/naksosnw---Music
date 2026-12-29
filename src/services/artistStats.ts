@@ -4,16 +4,14 @@ import { artistKey } from '@/lib/artists'
  * Public artist audience lookup.
  *
  * Data source: Deezer's public artist search (`nb_fan`, the artist's fan count). The project
- * already talks to Deezer for artist portraits and search; here it is queried through the
- * same-origin `/api/artist-search` proxy when available, then directly through Deezer's JSONP
- * endpoint, which works in the browser without CORS or an API key.
+ * already talks to Deezer for artist portraits and search; here it is queried only through the
+ * same-origin `/api/artist-search` proxy, so the browser never makes a CORS-blocked request.
  *
  * Results are cached per normalized artist name in memory and in localStorage for 24 hours.
  * Offline, a failed request, a missing match or an API error all resolve to `null`, so the card
  * falls back to the honest local play count.
  */
 
-const DEEZER_API = 'https://api.deezer.com'
 const TIMEOUT_MS = 5000
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const CACHE_PREFIX = 'monolith:artist-fans-v1:'
@@ -21,10 +19,6 @@ const CACHE_PREFIX = 'monolith:artist-fans-v1:'
 interface DeezerArtistHit {
   name?: string
   nb_fan?: number
-}
-
-interface DeezerArtistResponse {
-  data?: DeezerArtistHit[]
 }
 
 interface CacheEntry {
@@ -84,44 +78,6 @@ async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown | n
   }
 }
 
-let jsonpSeq = 0
-
-/** JSONP loader for Deezer, which does not always send CORS headers to browser fetches. */
-function fetchJsonp(buildUrl: (callback: string) => string, signal?: AbortSignal): Promise<unknown | null> {
-  return new Promise((resolve) => {
-    if (typeof document === 'undefined' || signal?.aborted || isOffline()) {
-      resolve(null)
-      return
-    }
-    const callbackName = `__monolithArtistFans${++jsonpSeq}`
-    const script = document.createElement('script')
-    const win = window as unknown as Record<string, unknown>
-    let timer = 0
-    let done = false
-    const finish = (value: unknown | null) => {
-      if (done) return
-      done = true
-      window.clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      script.remove()
-      try {
-        delete win[callbackName]
-      } catch {
-        win[callbackName] = undefined
-      }
-      resolve(value)
-    }
-    const onAbort = () => finish(null)
-    win[callbackName] = (data: unknown) => finish(data ?? null)
-    timer = window.setTimeout(() => finish(null), TIMEOUT_MS)
-    signal?.addEventListener('abort', onAbort)
-    script.onerror = () => finish(null)
-    script.async = true
-    script.src = buildUrl(callbackName)
-    document.head.appendChild(script)
-  })
-}
-
 function compact(value: string): string {
   return artistKey(value).replace(/[^\p{L}\p{N}]+/gu, '')
 }
@@ -163,25 +119,14 @@ export async function fetchArtistFans(name: string, signal?: AbortSignal): Promi
   if (cached) return cached.fans
   if (isOffline()) return null
 
-  // Prefer the same-origin proxy (already used for artist search), then Deezer directly.
-  let hits: DeezerArtistHit[] | null = null
+  // Same-origin proxy only: no direct Deezer fetch / JSONP, so a missing backend is a quiet miss.
   const fromServer = (await fetchJson(
     `/api/artist-search?q=${encodeURIComponent(trimmed)}`,
     signal,
   )) as { deezer?: DeezerArtistHit[] } | null
-  if (fromServer && Array.isArray(fromServer.deezer)) {
-    hits = fromServer.deezer
-  } else if (!signal?.aborted) {
-    const base = `${DEEZER_API}/search/artist?q=${encodeURIComponent(trimmed)}&limit=10`
-    hits = null
-    const jsonp = (await fetchJsonp(
-      (callback) => `${base}&output=jsonp&callback=${callback}`,
-      signal,
-    )) as DeezerArtistResponse | null
-    if (jsonp && Array.isArray(jsonp.data)) hits = jsonp.data
-  }
   if (signal?.aborted) return null
-  if (!hits) return null
+  if (!fromServer || !Array.isArray(fromServer.deezer)) return null
+  const hits: DeezerArtistHit[] = fromServer.deezer
 
   const fans = pickFans(hits, trimmed)
   writeCache(key, fans)

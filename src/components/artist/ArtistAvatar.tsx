@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { UserIcon } from '@/components/icons-extra'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 
 /**
  * Circular artist avatar: manual or catalog portrait when available, otherwise the artist's initial
@@ -13,12 +14,18 @@ export function ArtistAvatar({ name, className = '' }: { name: string; className
   if (photo && failedSrc !== photo) {
     return (
       <img
-        src={photo}
+        src={imageSrc(photo)}
         alt=""
         draggable={false}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, photo)) {
+            setFailedSrc(photo)
+            onError()
+          }
+        }}
         onError={() => {
           setFailedSrc(photo)
           onError()

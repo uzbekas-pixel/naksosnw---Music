@@ -30,8 +30,7 @@ export function TrackList({ tracks, context, playlistId, onRemoveTrack, onMoveTr
         if (context.type === 'search') useSearchHistory.getState().add(pick)
         player.playQueue(tracks, index, context)
       }
-      // Dismiss the library drawer (if it is what hosted the row) so it does not cover the player.
-      useUi.getState().closeLibrary()
+      // Open the full-screen player for the pick.
       useUi.getState().openNowPlaying()
     },
     [tracks, context],

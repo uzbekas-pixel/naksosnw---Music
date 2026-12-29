@@ -70,7 +70,7 @@ export function SearchHistoryCard({ track }: { track: Track }) {
   return (
     <li className="relative">
       <div
-        className={`flex items-center gap-1.5 rounded-xl border border-line bg-raised/60 p-1.5 pl-2 transition-colors duration-150 hover:border-accent/40 motion-reduce:transition-none ${
+        className={`flex items-center gap-1.5 rounded-2xl border border-line/70 bg-raised/50 p-1.5 pl-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md transition-colors duration-150 hover:border-accent/40 motion-reduce:transition-none ${
           isCurrent ? 'border-accent/50 bg-accent/[0.06]' : ''
         }`}
       >
@@ -80,11 +80,11 @@ export function SearchHistoryCard({ track }: { track: Track }) {
           aria-label={`${isCurrent && isPlaying ? t('action.pause') : t('action.play')} — ${track.title}`}
           className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
         >
-          <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg">
+          <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl">
             <Artwork track={track} className="h-full w-full" />
             <span
               aria-hidden="true"
-              className={`absolute inset-0 grid place-items-center rounded-lg bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
+              className={`absolute inset-0 grid place-items-center rounded-xl bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
                 isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
               }`}
             >
@@ -146,7 +146,7 @@ export function SearchHistoryCard({ track }: { track: Track }) {
                 width: MENU_WIDTH,
                 visibility: pos ? 'visible' : 'hidden',
               }}
-              className="absolute animate-fade overflow-hidden rounded-xl border border-line bg-raised shadow-float"
+              className="absolute animate-fade overflow-hidden rounded-2xl border border-line/80 bg-raised/95 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl"
             >
               <button
                 role="menuitem"

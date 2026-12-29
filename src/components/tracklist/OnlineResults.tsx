@@ -53,7 +53,7 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added,
   return (
     <li>
       <div
-        className={`group grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-2 py-2 transition-colors hover:bg-raised ${
+        className={`group grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line/50 px-3 py-2.5 transition-colors last:border-b-0 hover:bg-fg/[0.04] ${
           isCurrent ? 'bg-accent/[0.06] shadow-[inset_2px_0_0_var(--color-accent)]' : ''
         }`}
         // Resting the pointer (or keyboard focus) on a row warms its stream, so a click starts from
@@ -61,10 +61,10 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added,
         onPointerEnter={() => prefetchTrack(track)}
         onFocus={() => prefetchTrack(track)}
       >
-        <button type="button" onClick={play} aria-label={label} title={label} className="relative h-10 w-10 shrink-0 rounded-sm">
+        <button type="button" onClick={play} aria-label={label} title={label} className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg">
           <Artwork track={track} className="h-10 w-10" />
           <span
-            className={`absolute inset-0 grid place-items-center rounded-sm bg-black/45 transition-opacity duration-200 group-hover:opacity-100 ${
+            className={`absolute inset-0 grid place-items-center rounded-lg bg-black/45 transition-opacity duration-200 group-hover:opacity-100 ${
               isCurrent ? 'opacity-100' : 'opacity-0'
             }`}
           >
@@ -99,8 +99,10 @@ const OnlineRow = memo(function OnlineRow({ track, index, results, query, added,
           onClick={() => {
             if (useOnlineTracks.getState().add([track]) > 0) maybeShowLyricHint()
           }}
-          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors ${
-            added ? 'cursor-default text-dim' : 'text-accent hover:bg-accent/10'
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors ${
+            added
+              ? 'cursor-default border-line/60 bg-fg/[0.02] text-dim'
+              : 'border-accent/35 bg-accent/10 text-accent hover:bg-accent/15'
           }`}
         >
           {added ? <CheckIcon size={14} /> : <PlusIcon size={14} />}
@@ -117,13 +119,13 @@ const SKELETON_ROWS = [0, 1, 2, 3, 4]
 /** A shimmering placeholder row shown while the online lookup is in flight. */
 function SkeletonRow() {
   return (
-    <li className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-2 py-2">
-      <span className="h-10 w-10 animate-pulse rounded-sm bg-raised-2 motion-reduce:animate-none" />
+    <li className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line/50 px-3 py-2.5 last:border-b-0">
+      <span className="h-10 w-10 animate-pulse rounded-lg bg-raised-2 motion-reduce:animate-none" />
       <span className="min-w-0 space-y-1.5">
         <span className="block h-3 w-2/3 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
         <span className="block h-2.5 w-1/3 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
       </span>
-      <span className="h-6 w-12 animate-pulse rounded-sm bg-raised-2 motion-reduce:animate-none" />
+      <span className="h-6 w-12 animate-pulse rounded-full bg-raised-2 motion-reduce:animate-none" />
     </li>
   )
 }
@@ -190,12 +192,12 @@ export function OnlineResults() {
     if (failed) {
       return (
         <section className="mt-3" aria-label={t('search.results')}>
-          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-raised/70 px-3 py-2.5 text-xs text-fg">
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line/70 bg-raised/55 px-4 py-3 text-xs text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md">
             <span className="min-w-0 flex-1 leading-relaxed">{t('search.failed')}</span>
             <button
               type="button"
               onClick={() => useOnlineSearch.getState().run(trimmed)}
-              className="shrink-0 rounded-full border border-accent/50 bg-accent/15 px-3 py-1 font-medium text-accent transition-colors hover:bg-accent/25"
+              className="shrink-0 rounded-full border border-accent/50 bg-accent/15 px-3 py-1 font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
             >
               {t('search.retry')}
             </button>
@@ -203,25 +205,22 @@ export function OnlineResults() {
         </section>
       )
     }
-    return (
-      <section className="mt-3" aria-label={t('search.results')}>
-        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-3">
-          <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.results')}</h3>
-        </div>
-        <p className="px-2 pb-2 text-xs text-dim">{t('search.noResults', { query: trimmed })}</p>
-      </section>
-    )
+    // An empty ready result is handled by the Search view's no-results card with suggestions.
+    return null
   }
 
   return (
-    <section className="mt-3" aria-label={t('search.results')}>
-      <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-3">
-        <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('search.results')}</h3>
+    <section className="mt-3 min-w-0" aria-label={t('search.results')}>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-dim">
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/80" />
+          {t('search.results')}
+        </h3>
         {loading && <span className="text-xs text-dim">{t('search.searching')}</span>}
       </div>
 
       {loading && (
-        <ul aria-hidden="true">
+        <ul aria-hidden="true" className="overflow-hidden rounded-2xl border border-line/70 bg-raised/50 backdrop-blur-md">
           {SKELETON_ROWS.map((row) => (
             <SkeletonRow key={row} />
           ))}
@@ -229,7 +228,7 @@ export function OnlineResults() {
       )}
 
       {direct.length > 0 && (
-        <ul>
+        <ul className="overflow-hidden rounded-2xl border border-line/70 bg-raised/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md">
           {direct.map((track) => (
             <OnlineRow
               key={track.id}
@@ -245,13 +244,13 @@ export function OnlineResults() {
 
       {lyricMatches.length > 0 && (
         <>
-          <div className="px-2 pb-2 pt-4">
-            <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-dim">
+          <div className="pb-2 pt-4">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-dim">
               <LyricsIcon size={13} className="shrink-0 text-accent/70" />
               {t('search.lyrics')}
             </h3>
           </div>
-          <ul>
+          <ul className="overflow-hidden rounded-2xl border border-line/70 bg-raised/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md">
             {lyricMatches.map((track) => (
               <OnlineRow
                 key={track.id}
@@ -268,11 +267,11 @@ export function OnlineResults() {
       )}
 
       {deferred && !clipsUnlocked && canOfferClips && (
-        <div className="mt-5 px-2">
+        <div className="mt-4">
           <button
             type="button"
             onClick={() => setUnlockedQuery(trimmed)}
-            className="w-full rounded-xl border border-line bg-raised/60 px-3 py-2.5 text-left text-xs text-dim transition-colors hover:border-accent/45 hover:text-fg"
+            className="w-full rounded-xl border border-line/70 bg-raised/50 px-3.5 py-2.5 text-left text-xs text-dim backdrop-blur-md transition-colors hover:border-accent/45 hover:text-fg"
           >
             {t('saver.clipsPrompt')}
           </button>
@@ -281,8 +280,11 @@ export function OnlineResults() {
 
       {videos.length > 0 && (
         <div className="mt-5">
-          <div className="px-2 pb-2">
-            <h3 className="text-xs font-medium uppercase tracking-wider text-dim">{t('home.videos')}</h3>
+          <div className="mb-2">
+            <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-dim">
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/80" />
+              {t('home.videos')}
+            </h3>
           </div>
           <MusicVideoRow videos={videos} className="-mx-2 px-2 pb-2" />
         </div>

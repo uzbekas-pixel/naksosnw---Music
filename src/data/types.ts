@@ -23,6 +23,12 @@ export interface Track {
    * `services/discovery.resolveFullLength` and `store/player.ts`).
    */
   isShortPreview?: boolean
+  /** Show / series name parsed from the raw upload title (Hub multi-part grouping). */
+  series?: string
+  /** Episode / part number parsed from the raw upload title (Hub multi-part grouping). */
+  episode?: number
+  /** Episode title with the series prefix and number removed (Hub display). */
+  episodeTitle?: string
 }
 
 // An album does NOT list its tracks. Tracks point to the album (single source of truth).

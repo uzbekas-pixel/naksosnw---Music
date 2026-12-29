@@ -142,7 +142,27 @@ export const useChat = create<ChatState>()(
       setLastSeen: (partnerId, at) =>
         set((s) => ({ lastSeen: { ...(s.lastSeen ?? {}), [partnerId]: at } })),
     }),
-    { name: STORAGE_KEY, storage: createScopedStorage(() => localStorage), version: 1 },
+    {
+      name: STORAGE_KEY,
+      storage: createScopedStorage(() => localStorage),
+      version: 2,
+      migrate: (persisted) => {
+        const old = persisted as Partial<ChatState> | undefined
+        const legacyIds = ['aria', 'nova', 'mira']
+        const withoutLegacy = <T>(map: Record<string, T> | undefined): Record<string, T> => {
+          const next = { ...(map ?? {}) }
+          for (const id of legacyIds) delete next[id]
+          return next
+        }
+        // Drop saved threads, presence and read marks from the removed demo contacts.
+        return {
+          ...old,
+          threads: withoutLegacy(old?.threads),
+          lastSeen: withoutLegacy(old?.lastSeen),
+          readAt: withoutLegacy(old?.readAt),
+        } as ChatState
+      },
+    },
   ),
 )
 

@@ -4,7 +4,6 @@ import { NoteIcon, SearchIcon } from '@/components/icons'
 import { ChatIcon, HomeIcon, HubIcon, PanelLeftCloseIcon } from '@/components/icons-extra'
 import { BrandMark } from '@/components/ui/BrandMark'
 import { useT } from '@/lib/i18n'
-import { useUi } from '@/store/ui'
 
 // The profile pill is loaded on demand so the account store stays out of the main entry chunk.
 const SidebarProfile = lazy(() =>
@@ -47,7 +46,6 @@ export function Sidebar({
   onCollapse: () => void
 }) {
   const t = useT()
-  const searchOpen = useUi((s) => s.libraryOpen)
   return (
     <aside
       id="app-sidebar"
@@ -87,23 +85,22 @@ export function Sidebar({
           {t('nav.primary')}
         </p>
         <nav aria-label={t('nav.primary')} className="flex flex-col gap-1 px-2 lg:px-3">
-          <button
-            type="button"
-            onClick={() => useUi.getState().openLibrary()}
-            aria-expanded={searchOpen}
-            className={navItemClass(searchOpen)}
-          >
-            <span
-              aria-hidden="true"
-              className={`absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none ${
-                searchOpen ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
-            <span className={searchOpen ? 'shrink-0 text-accent' : 'shrink-0'}>
-              <SearchIcon size={18} />
-            </span>
-            <span className="min-w-0 truncate">{t('search.title')}</span>
-          </button>
+          <NavLink to="/search" className={({ isActive }) => navItemClass(isActive)}>
+            {({ isActive }) => (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none ${
+                    isActive ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+                <span className={isActive ? 'shrink-0 text-accent' : 'shrink-0'}>
+                  <SearchIcon size={18} />
+                </span>
+                <span className="min-w-0 truncate">{t('search.title')}</span>
+              </>
+            )}
+          </NavLink>
           {DESTINATIONS.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => navItemClass(isActive)}>
               {({ isActive }) => (

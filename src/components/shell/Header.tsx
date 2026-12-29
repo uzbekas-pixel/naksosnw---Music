@@ -4,7 +4,6 @@ import { SearchIcon } from '@/components/icons'
 import { PanelLeftOpenIcon } from '@/components/icons-extra'
 import { BrandMark } from '@/components/ui/BrandMark'
 import { useT } from '@/lib/i18n'
-import { useUi } from '@/store/ui'
 
 /**
  * Minimal top bar that scrolls with the page. Brand sits on the left and the Search trigger sits
@@ -52,9 +51,8 @@ export function Header({
 
           {/* Search: icon button on mobile, and on desktop only when the sidebar (which owns the
               Search item) is collapsed. Tapping it opens the search screen. */}
-          <button
-            type="button"
-            onClick={() => useUi.getState().openLibrary()}
+          <Link
+            to="/search"
             aria-label={t('search.title')}
             title={t('search.title')}
             className={`hairline ml-auto h-9 w-9 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors duration-150 hover:border-accent/45 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
@@ -62,7 +60,7 @@ export function Header({
             }`}
           >
             <SearchIcon size={17} />
-          </button>
+          </Link>
         </div>
       </div>
     </header>

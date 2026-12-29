@@ -6,6 +6,7 @@ import { Artwork } from '@/components/player/Artwork'
 import { LikeButton } from '@/components/player/LikeButton'
 import { fetchArtistFans } from '@/services/artistStats'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { artistCreditMatches, artistHref, parseArtists } from '@/lib/artists'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
@@ -90,12 +91,18 @@ function WaveArtistCard({ name, track, single }: { name: string; track: Track; s
     >
       {showPhoto ? (
         <img
-          src={photo}
+          src={imageSrc(photo)}
           alt={name}
           draggable={false}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
+          onLoad={(event) => {
+            if (isProxyFailure(event.currentTarget, photo)) {
+              setFailedPhoto(photo ?? null)
+              onError()
+            }
+          }}
           onError={() => {
             setFailedPhoto(photo ?? null)
             onError()

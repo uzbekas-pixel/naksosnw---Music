@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { UserIcon } from '@/components/icons-extra'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { artistHref, parseArtists } from '@/lib/artists'
 import { useT } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
@@ -19,12 +20,18 @@ function ArtistThumb({ name }: { name: string }) {
   if (photo && failedSrc !== photo) {
     return (
       <img
-        src={photo}
+        src={imageSrc(photo)}
         alt=""
         draggable={false}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, photo)) {
+            setFailedSrc(photo)
+            onError()
+          }
+        }}
         onError={() => {
           setFailedSrc(photo)
           onError()

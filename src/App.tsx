@@ -26,6 +26,7 @@ const StatsView = lazy(() => import('@/views/StatsView').then((m) => ({ default:
 const HubView = lazy(() => import('@/views/HubView').then((m) => ({ default: m.HubView })))
 const ProfileView = lazy(() => import('@/views/ProfileView').then((m) => ({ default: m.ProfileView })))
 const PremiumView = lazy(() => import('@/views/PremiumView').then((m) => ({ default: m.PremiumView })))
+const SearchView = lazy(() => import('@/views/SearchView').then((m) => ({ default: m.SearchView })))
 
 export default function App() {
   const available = useAuth((s) => s.available)
@@ -53,6 +54,7 @@ export default function App() {
               <Routes>
               <Route element={<AppShell />}>
                 <Route index element={<HomeView />} />
+                <Route path="search" element={<SearchView />} />
                 <Route path="albums" element={<AlbumsView />} />
                 <Route path="albums/:id" element={<AlbumDetailView />} />
                 <Route path="artists/:name" element={<ArtistView />} />

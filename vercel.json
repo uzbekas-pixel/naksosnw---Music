@@ -3,6 +3,8 @@
     "api/music/*.ts": { "maxDuration": 60 },
     "api/artist-image.ts": { "maxDuration": 15 },
     "api/artist-search.ts": { "maxDuration": 15 },
+    "api/proxy.ts": { "maxDuration": 15 },
+    "api/image.ts": { "maxDuration": 15 },
     "api/feedback.ts": { "maxDuration": 60 },
     "api/telegram-webhook.ts": { "maxDuration": 30 }
   },

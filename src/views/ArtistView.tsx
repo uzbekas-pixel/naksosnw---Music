@@ -11,6 +11,7 @@ import { TrackMenu } from '@/components/tracklist/TrackMenu'
 import { MusicVideoRow } from '@/components/video/MusicVideoRow'
 import { artistCreditMatches, artistHref, artistKey, decodeArtistParam } from '@/lib/artists'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useArtistMusicVideos } from '@/hooks/useMusicVideos'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
@@ -55,12 +56,18 @@ function HeroArt({ name }: { name: string }) {
   if (photo && failedSrc !== photo) {
     return (
       <img
-        src={photo}
+        src={imageSrc(photo)}
         alt=""
         draggable={false}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, photo)) {
+            setFailedSrc(photo)
+            onError()
+          }
+        }}
         onError={() => {
           setFailedSrc(photo)
           onError()

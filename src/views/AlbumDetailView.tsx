@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { tCount, useT } from '@/lib/i18n'
@@ -21,6 +23,7 @@ export function AlbumDetailView() {
   const getAlbumTracks = useLibrary((s) => s.getAlbumTracks)
   const playQueue = usePlayer((s) => s.playQueue)
   const shufflePlay = usePlayer((s) => s.shufflePlay)
+  const [failedArtwork, setFailedArtwork] = useState<string | null>(null)
 
   const album = id ? albums[id] : null
   const tracks = album ? getAlbumTracks(album.id) : []
@@ -67,11 +70,15 @@ export function AlbumDetailView() {
           {/* Artwork */}
           <div className="shrink-0">
             <div className="h-48 w-48 overflow-hidden rounded-sm bg-raised border border-line sm:h-56 sm:w-56">
-              {album.artwork ? (
+              {album.artwork && failedArtwork !== album.artwork ? (
                 <img
-                  src={album.artwork}
+                  src={imageSrc(album.artwork)}
                   alt={album.title}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-cover object-center"
+                  onLoad={(event) => {
+                    if (isProxyFailure(event.currentTarget, album.artwork)) setFailedArtwork(album.artwork ?? null)
+                  }}
+                  onError={() => setFailedArtwork(album.artwork ?? null)}
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center text-dim">

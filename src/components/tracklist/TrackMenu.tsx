@@ -39,11 +39,16 @@ function useMenuTick(subscribe: (listener: () => void) => () => void): number {
   return tick
 }
 
-const MENU_WIDTH = 248
+const MENU_WIDTH = 272
 const ITEM =
-  'flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg transition-colors hover:bg-raised-2 focus-visible:bg-raised-2 md:py-2'
+  'flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left text-sm text-fg transition-colors hover:bg-fg/[0.06] active:bg-fg/[0.08] focus-visible:bg-fg/[0.07] focus-visible:outline-none md:py-2'
 const DESTRUCTIVE_ITEM =
-  'flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-red-400 transition-colors hover:bg-red-500/10 focus-visible:bg-red-500/10 md:py-2'
+  'flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left text-sm text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/[0.14] focus-visible:bg-red-500/10 focus-visible:outline-none md:py-2'
+
+/** Thin grouped divider between action families, inset from the panel edges. */
+function MenuDivider() {
+  return <div role="separator" className="mx-3 my-1 h-px bg-line/60" />
+}
 
 interface Props {
   track: Track
@@ -205,172 +210,193 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
                   ? { top: pos?.top ?? 0, left: pos?.left ?? 0, width: MENU_WIDTH, visibility: pos ? 'visible' : 'hidden' }
                   : undefined
               }
-              className="pb-safe absolute inset-x-0 bottom-0 max-h-[75dvh] animate-sheet overflow-y-auto rounded-t-md border-t border-line bg-raised motion-reduce:animate-none md:inset-x-auto md:bottom-auto md:animate-none md:rounded-sm md:border md:pb-0 md:shadow-float"
+              className="pb-safe absolute inset-x-0 bottom-0 max-h-[78dvh] animate-sheet overflow-y-auto overscroll-contain rounded-t-2xl border-t border-line/80 bg-raised/95 shadow-[0_-20px_60px_-24px_rgba(0,0,0,0.85)] backdrop-blur-xl motion-reduce:animate-none md:inset-x-auto md:bottom-auto md:animate-none md:rounded-2xl md:border md:border-line/80 md:pb-0 md:shadow-[0_24px_70px_-20px_rgba(0,0,0,0.9)]"
             >
+              <span
+                aria-hidden="true"
+                className="mx-auto mb-1 mt-2 block h-1 w-10 rounded-full bg-fg/15 md:hidden"
+              />
               {view === 'main' && (
                 <>
-                  <p className="truncate border-b border-line px-4 py-2 text-xs text-dim md:hidden">{track.title}</p>
+                  <div className="border-b border-line/60 px-4 pb-3 pt-2 md:hidden">
+                    <p className="truncate text-sm font-medium text-fg">{track.title}</p>
+                    <p className="mt-0.5 truncate text-xs text-dim">{track.artist}</p>
+                    {plays > 0 && (
+                      <p className="tnum mt-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-dim/80">
+                        {t('stats.playCount', { n: plays })}
+                      </p>
+                    )}
+                  </div>
                   {plays > 0 && (
-                    <p className="tnum border-b border-line px-4 py-1.5 font-mono text-xs text-dim">
+                    <p className="tnum hidden border-b border-line/60 px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-dim md:block">
                       {t('stats.playCount', { n: plays })}
                     </p>
                   )}
-                  <button role="menuitem" type="button" className={ITEM} onClick={() => setView('add')}>
-                    <ListPlusIcon size={16} className="text-dim" />
-                    {t('menu.addToPlaylist')}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      usePlayer.getState().playNext(track)
-                      close()
-                    }}
-                  >
-                    <NextIcon size={16} className="text-dim" />
-                    {t('menu.playNext')}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      usePlayer.getState().addToQueue(track)
-                      close()
-                    }}
-                  >
-                    <PlusIcon size={16} className="text-dim" />
-                    {t('menu.addToQueue')}
-                  </button>
-                  {isAdmin && (
+                  <div className="py-1">
+                    <button role="menuitem" type="button" className={ITEM} onClick={() => setView('add')}>
+                      <ListPlusIcon size={16} className="shrink-0 text-dim" />
+                      <span className="min-w-0 flex-1 truncate">{t('menu.addToPlaylist')}</span>
+                    </button>
                     <button
                       role="menuitem"
                       type="button"
                       className={ITEM}
                       onClick={() => {
-                        // Admin-only: the shared metadata editor works by track id even when the
-                        // track is not saved in this library (a catalog / search result row).
-                        setOpen(false)
-                        setAdminEditing(true)
+                        usePlayer.getState().playNext(track)
+                        close()
                       }}
                     >
-                      <PencilIcon size={16} className="text-dim" />
-                      {t('menu.editInfo')}
+                      <NextIcon size={16} className="shrink-0 text-dim" />
+                      <span className="min-w-0 flex-1 truncate">{t('menu.playNext')}</span>
                     </button>
-                  )}
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      setOpen(false)
-                      setNoteOpen(true)
-                    }}
-                  >
-                    <NoteIcon size={16} className="text-dim" />
-                    {t('note.add')}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      if (cached) {
-                        toggleCache()
-                        return
-                      }
-                      toggleCache()
-                    }}
-                  >
-                    <DownloadIcon size={16} className={cached ? 'text-accent' : 'text-dim'} />
-                    <span className="min-w-0 flex-1 truncate">
-                      {cacheBusy ? t('offline.working') : cached ? t('offline.remove') : t('offline.download')}
-                    </span>
-                    {cached && <span className="shrink-0 text-[10px] text-accent">{t('offline.cached')}</span>}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      setChainError(false)
-                      setView('chain')
-                    }}
-                  >
-                    <LinkIcon size={16} className={outgoingChain ? 'text-accent' : 'text-dim'} />
-                    <span className="min-w-0 flex-1 truncate">{t('chain.link')}</span>
-                    {outgoingChain && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => setView('trim')}
-                  >
-                    <span aria-hidden="true" className="w-4 shrink-0 text-center text-dim">
-                      ✂
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{t('trim.menu')}</span>
-                    {trimOverride && (trimOverride.startSec || trimOverride.endSec || trimOverride.skipSilence) && (
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={ITEM}
+                      onClick={() => {
+                        usePlayer.getState().addToQueue(track)
+                        close()
+                      }}
+                    >
+                      <PlusIcon size={16} className="shrink-0 text-dim" />
+                      <span className="min-w-0 flex-1 truncate">{t('menu.addToQueue')}</span>
+                    </button>
+                  </div>
+                  <MenuDivider />
+                  <div className="py-1">
+                    {isAdmin && (
+                      <button
+                        role="menuitem"
+                        type="button"
+                        className={ITEM}
+                        onClick={() => {
+                          // Admin-only: the shared metadata editor works by track id even when the
+                          // track is not saved in this library (a catalog / search result row).
+                          setOpen(false)
+                          setAdminEditing(true)
+                        }}
+                      >
+                        <PencilIcon size={16} className="shrink-0 text-dim" />
+                        <span className="min-w-0 flex-1 truncate">{t('menu.editInfo')}</span>
+                      </button>
                     )}
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    className={ITEM}
-                    onClick={() => {
-                      setOpen(false)
-                      setSharing(true)
-                    }}
-                  >
-                    <ShareIcon size={16} className="text-dim" />
-                    {t('menu.share')}
-                  </button>
-                  {track.online && savedOnline && (
                     <button
                       role="menuitem"
                       type="button"
-                      className={DESTRUCTIVE_ITEM}
+                      className={ITEM}
                       onClick={() => {
-                        close()
-                        useOnlineTracks.getState().remove(track.id)
+                        setOpen(false)
+                        setNoteOpen(true)
                       }}
                     >
-                      <TrashIcon size={16} className="text-red-400" />
-                      {t('menu.removeOnline')}
+                      <NoteIcon size={16} className="shrink-0 text-dim" />
+                      <span className="min-w-0 flex-1 truncate">{t('note.add')}</span>
                     </button>
-                  )}
-                  {playlistId && (
                     <button
                       role="menuitem"
                       type="button"
-                      className={DESTRUCTIVE_ITEM}
+                      className={ITEM}
+                      onClick={() => toggleCache()}
+                    >
+                      <DownloadIcon size={16} className={cached ? 'shrink-0 text-accent' : 'shrink-0 text-dim'} />
+                      <span className="min-w-0 flex-1 truncate">
+                        {cacheBusy ? t('offline.working') : cached ? t('offline.remove') : t('offline.download')}
+                      </span>
+                      {cached && (
+                        <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] font-medium leading-none text-accent">
+                          {t('offline.cached')}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={ITEM}
                       onClick={() => {
-                        useUserPlaylists.getState().removeTrack(playlistId, track.id)
-                        close()
+                        setChainError(false)
+                        setView('chain')
                       }}
                     >
-                      <TrashIcon size={16} className="text-red-400" />
-                      {t('menu.removeFromPlaylist')}
+                      <LinkIcon size={16} className={outgoingChain ? 'shrink-0 text-accent' : 'shrink-0 text-dim'} />
+                      <span className="min-w-0 flex-1 truncate">{t('chain.link')}</span>
+                      {outgoingChain && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
                     </button>
-                  )}
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={ITEM}
+                      onClick={() => setView('trim')}
+                    >
+                      <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center text-dim">
+                        ✂
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{t('trim.menu')}</span>
+                      {trimOverride && (trimOverride.startSec || trimOverride.endSec || trimOverride.skipSilence) && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                      )}
+                    </button>
+                  </div>
+                  <MenuDivider />
+                  <div className="py-1">
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className={ITEM}
+                      onClick={() => {
+                        setOpen(false)
+                        setSharing(true)
+                      }}
+                    >
+                      <ShareIcon size={16} className="shrink-0 text-dim" />
+                      <span className="min-w-0 flex-1 truncate">{t('menu.share')}</span>
+                    </button>
+                  </div>
+                  {((track.online && savedOnline) || playlistId) && <MenuDivider />}
+                  <div className="py-1 pb-2 md:pb-1">
+                    {track.online && savedOnline && (
+                      <button
+                        role="menuitem"
+                        type="button"
+                        className={DESTRUCTIVE_ITEM}
+                        onClick={() => {
+                          close()
+                          useOnlineTracks.getState().remove(track.id)
+                        }}
+                      >
+                        <TrashIcon size={16} className="shrink-0 text-red-400" />
+                        <span className="min-w-0 flex-1 truncate">{t('menu.removeOnline')}</span>
+                      </button>
+                    )}
+                    {playlistId && (
+                      <button
+                        role="menuitem"
+                        type="button"
+                        className={DESTRUCTIVE_ITEM}
+                        onClick={() => {
+                          useUserPlaylists.getState().removeTrack(playlistId, track.id)
+                          close()
+                        }}
+                      >
+                        <TrashIcon size={16} className="shrink-0 text-red-400" />
+                        <span className="min-w-0 flex-1 truncate">{t('menu.removeFromPlaylist')}</span>
+                      </button>
+                    )}
+                  </div>
                 </>
               )}
 
               {view === 'add' && (
                 <>
-                  <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+                  <div className="flex items-center gap-1 border-b border-line/60 bg-fg/[0.02] px-2 py-1.5">
                     <button
                       type="button"
                       aria-label={t('action.back')}
                       onClick={() => setView('main')}
-                      className="grid h-8 w-8 place-items-center text-dim hover:text-fg"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.06] hover:text-fg"
                     >
                       <BackIcon size={16} />
                     </button>
-                    <span className="text-sm text-fg">{t('menu.addToPlaylist')}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{t('menu.addToPlaylist')}</span>
                   </div>
                   {playlists.length === 0 && <p className="px-4 py-3 text-sm text-dim">{t('menu.noPlaylists')}</p>}
                   <ul>
@@ -408,7 +434,7 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
               )}
 
               {view === 'new' && (
-                <div className="p-3">
+                <div className="p-4">
                   <PlaylistNameForm
                     stacked
                     submitLabel={t('menu.createAndAdd')}
@@ -423,12 +449,12 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
 
               {view === 'chain' && (
                 <>
-                  <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+                  <div className="flex items-center gap-1 border-b border-line/60 bg-fg/[0.02] px-2 py-1.5">
                     <button
                       type="button"
                       aria-label={t('action.back')}
                       onClick={() => setView('main')}
-                      className="grid h-8 w-8 shrink-0 place-items-center text-dim hover:text-fg"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.06] hover:text-fg"
                     >
                       <BackIcon size={16} />
                     </button>
@@ -491,12 +517,12 @@ export function TrackMenu({ track, playlistId, triggerIcon = 'horizontal', trigg
 
               {view === 'trim' && (
                 <div>
-                  <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+                  <div className="flex items-center gap-1 border-b border-line/60 bg-fg/[0.02] px-2 py-1.5">
                     <button
                       type="button"
                       aria-label={t('action.back')}
                       onClick={() => setView('main')}
-                      className="grid h-8 w-8 shrink-0 place-items-center text-dim hover:text-fg"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.06] hover:text-fg"
                     >
                       <BackIcon size={16} />
                     </button>

@@ -1,20 +1,13 @@
-import { useMemo, useState, type ComponentType } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { HeartIcon, NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
-import {
-  CoffeeIcon,
-  FlameIcon,
-  GamepadIcon,
-  GlobeIcon,
-  GuitarIcon,
-  HeadphonesIcon,
-  MoonIcon,
-  ZapIcon,
-} from '@/components/icons-extra'
+import { ZapIcon } from '@/components/icons-extra'
 import { AddMenu } from '@/components/import/AddMenu'
 import { Artwork } from '@/components/player/Artwork'
+import { EmptyState } from '@/components/tracklist/EmptyState'
 import type { QueueContext, Track } from '@/data/types'
 import { tCount, useT, type TKey } from '@/lib/i18n'
 import type { SeasonalSelection } from '@/lib/seasonal'
+import { SEARCH_COLLECTIONS } from '@/lib/searchCollections'
 import { getSearchDiscoveryTab, setSearchDiscoveryTab, type SearchDiscoveryTab } from '@/lib/searchDrawer'
 import { searchOnline } from '@/services/discovery'
 import { useLibrary } from '@/store/library'
@@ -27,39 +20,25 @@ import { TopArtistCard } from './TopArtistCard'
 
 const LIBRARY_CONTEXT: QueueContext = { type: 'library' }
 
-interface SearchCollection {
-  labelKey: TKey
-  query: string
-  Icon: ComponentType<{ size?: number; className?: string }>
-  tone: string
-}
-
-/** Curated quick collections: one tap fills the query and starts the live search immediately. */
-const COLLECTIONS: SearchCollection[] = [
-  { labelKey: 'search.chip.uzbekPop', query: 'uzbek pop hits', Icon: HeadphonesIcon, tone: 'from-emerald-400/25 via-teal-500/10 to-transparent' },
-  { labelKey: 'search.chip.russianHits', query: 'russian hits', Icon: FlameIcon, tone: 'from-rose-400/20 via-orange-500/10 to-transparent' },
-  { labelKey: 'search.chip.englishTop', query: 'english top hits', Icon: GlobeIcon, tone: 'from-indigo-400/25 via-violet-500/10 to-transparent' },
-  { labelKey: 'search.chip.chill', query: 'chill music', Icon: CoffeeIcon, tone: 'from-teal-400/25 via-cyan-500/10 to-transparent' },
-  { labelKey: 'search.chip.workout', query: 'workout music', Icon: ZapIcon, tone: 'from-amber-400/20 via-orange-500/10 to-transparent' },
-  { labelKey: 'mood.night', query: 'late night calm music', Icon: MoonIcon, tone: 'from-indigo-500/25 via-blue-500/10 to-transparent' },
-  { labelKey: 'mood.romance', query: 'romantic love songs', Icon: HeartIcon, tone: 'from-pink-400/20 via-rose-500/10 to-transparent' },
-  { labelKey: 'mood.study', query: 'study focus music', Icon: NoteIcon, tone: 'from-emerald-500/20 via-teal-500/10 to-transparent' },
-  { labelKey: 'genre.jazz', query: 'jazz music', Icon: GuitarIcon, tone: 'from-amber-500/20 via-yellow-500/10 to-transparent' },
-  { labelKey: 'mood.gaming', query: 'gaming beats music', Icon: GamepadIcon, tone: 'from-violet-500/25 via-indigo-500/10 to-transparent' },
-  { labelKey: 'genre.electronic', query: 'electronic dance music', Icon: ZapIcon, tone: 'from-cyan-400/25 via-sky-500/10 to-transparent' },
-  { labelKey: 'mood.party', query: 'party dance hits', Icon: HeadphonesIcon, tone: 'from-fuchsia-400/20 via-purple-500/10 to-transparent' },
-]
-
 const TABS: { id: SearchDiscoveryTab; labelKey: TKey }[] = [
   { id: 'popular', labelKey: 'search.tab.popular' },
   { id: 'history', labelKey: 'search.tab.history' },
 ]
 
+function SectionTitle({ children }: { children: ReactNode }) {
+  return (
+    <h3 className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-dim">
+      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/80" />
+      <span className="truncate">{children}</span>
+    </h3>
+  )
+}
+
 /**
- * Discovery surface shown while the search box is empty: a two-tab switcher (Popular / History)
- * directly under the pinned search bar. Everything is own-styled with the app's dark surfaces and
- * accent colours, and every playable row goes through the shared player store so history and stats
- * keep working exactly as elsewhere.
+ * Discovery surface shown while the search box is empty: recent-query chips with quick re-run,
+ * single removal and clear-all, plus a two-tab switcher (Popular / History) underneath. Everything
+ * uses the app's dark-glass surfaces and accent colours, and every playable row goes through the
+ * shared player store so history and stats keep working exactly as elsewhere.
  */
 export function SearchDiscovery({
   seasonal,
@@ -86,7 +65,7 @@ export function SearchDiscovery({
 
   const [seasonBusy, setSeasonBusy] = useState(false)
 
-  /** Fill the search field and kick off the online lookup — the drawer switches to live results. */
+  /** Fill the search field and kick off the online lookup — the view switches to live results. */
   const applyQuery = (value: string) => {
     const trimmed = value.trim()
     if (!trimmed) return
@@ -142,17 +121,16 @@ export function SearchDiscovery({
   }
 
   const clearHistory = () => useSearchHistory.getState().clear()
-
   const hasHistory = historyEntries.length > 0
 
   return (
-    <div className="animate-fade pt-4" data-search-discovery>
+    <div className="min-w-0 animate-fade pt-4" data-search-discovery>
       {/* Two-tab switcher directly under the search bar, with the add-music action beside it. */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <div
           role="tablist"
           aria-label={t('search.title')}
-          className="inline-flex min-w-0 flex-1 max-w-xs items-center gap-1 rounded-full border border-line bg-raised/70 p-1 backdrop-blur-sm"
+          className="inline-flex min-w-0 max-w-xs flex-1 items-center gap-1 rounded-xl border border-line/70 bg-raised/50 p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md"
         >
           {TABS.map((item) => {
             const active = tab === item.id
@@ -165,10 +143,10 @@ export function SearchDiscovery({
                 aria-selected={active}
                 aria-controls={`search-panel-${item.id}`}
                 onClick={() => setTab(item.id)}
-                className={`min-w-0 flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+                className={`min-w-0 flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
                   active
                     ? 'bg-accent/15 text-accent shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-accent)_35%,transparent)]'
-                    : 'text-dim hover:text-fg'
+                    : 'text-dim hover:bg-fg/[0.04] hover:text-fg'
                 }`}
               >
                 <span className="block truncate">{t(item.labelKey)}</span>
@@ -184,18 +162,18 @@ export function SearchDiscovery({
           role="tabpanel"
           id="search-panel-popular"
           aria-labelledby="search-tab-popular"
-          className="mt-5 space-y-7"
+          className="mt-5 min-w-0 space-y-7"
         >
           {/* Seasonal feature card: automatically changes with the calendar date. */}
-          <section aria-label={t('search.popular.seasonal')}>
-            <div className="relative overflow-hidden rounded-xl border border-line bg-gradient-to-br from-emerald-400/15 via-teal-500/10 to-indigo-500/15 p-4 sm:p-5">
+          <section aria-label={t('search.popular.seasonal')} className="min-w-0">
+            <div className="relative overflow-hidden rounded-2xl border border-line/70 bg-gradient-to-br from-emerald-400/15 via-teal-500/10 to-indigo-500/15 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-md sm:p-5">
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute -right-10 -top-14 h-40 w-40 rounded-full bg-teal-300/10 blur-3xl"
               />
-              <div className="relative flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex min-w-0 flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex w-full min-w-0 items-start gap-3.5 sm:flex-1 sm:items-center sm:gap-4">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-black/20 text-accent backdrop-blur-sm">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-black/20 text-accent backdrop-blur-sm">
                     <ZapIcon size={18} />
                   </span>
                   <div className="min-w-0 flex-1">
@@ -213,7 +191,7 @@ export function SearchDiscovery({
                   onClick={() => void playSeasonal()}
                   disabled={seasonBusy}
                   aria-busy={seasonBusy || undefined}
-                  className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-4 text-sm font-medium text-on-accent transition-transform duration-100 hover:brightness-110 active:scale-95 disabled:opacity-60 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:w-auto"
+                  className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-4 text-sm font-medium text-on-accent transition-[opacity,transform] duration-100 hover:opacity-90 active:scale-95 disabled:opacity-60 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:w-auto"
                 >
                   {seasonBusy ? (
                     <span
@@ -229,28 +207,26 @@ export function SearchDiscovery({
             </div>
           </section>
 
-          {/* Most listened tracks (local stats) and top artists. */}
+          {/* Most listened tracks (local stats). */}
           {topTracks.length > 0 && (
-            <section aria-label={t('search.popular.mostListened')}>
-              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-dim">
-                {t('search.popular.mostListened')}
-              </h3>
-              <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised/60">
+            <section aria-label={t('search.popular.mostListened')} className="min-w-0">
+              <SectionTitle>{t('search.popular.mostListened')}</SectionTitle>
+              <ul className="overflow-hidden rounded-2xl border border-line/70 bg-raised/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md">
                 {topTracks.map(({ track, plays }, index) => {
                   const isCurrent = currentId === track.id
                   return (
-                    <li key={track.id}>
+                    <li key={track.id} className="min-w-0">
                       <button
                         type="button"
                         onClick={() => playTrack(topTracks.map((entry) => entry.track), index)}
                         aria-label={`${isCurrent && playing ? t('action.pause') : t('action.play')} — ${track.title}`}
-                        className="group flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-raised-2 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80"
+                        className="group flex w-full min-w-0 items-center gap-3 border-b border-line/50 px-3 py-2.5 text-left transition-colors duration-150 last:border-b-0 hover:bg-fg/[0.04] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80"
                       >
-                        <span className="relative h-10 w-10 shrink-0">
+                        <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg">
                           <Artwork track={track} className="h-full w-full" />
                           <span
                             aria-hidden="true"
-                            className={`absolute inset-0 grid place-items-center rounded-sm bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
+                            className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
                               isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                             }`}
                           >
@@ -278,12 +254,11 @@ export function SearchDiscovery({
             </section>
           )}
 
+          {/* Top artists from local listening stats. */}
           {topArtists.length > 0 && (
-            <section aria-label={t('search.popular.topArtists')}>
-              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-dim">
-                {t('search.popular.topArtists')}
-              </h3>
-              <ul className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <section aria-label={t('search.popular.topArtists')} className="min-w-0">
+              <SectionTitle>{t('search.popular.topArtists')}</SectionTitle>
+              <ul className="flex min-w-0 snap-x gap-2.5 overflow-x-auto px-0.5 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {topArtists.map(([name, count]) => (
                   <TopArtistCard key={name} name={name} count={count} onSelect={applyQuery} />
                 ))}
@@ -292,19 +267,17 @@ export function SearchDiscovery({
           )}
 
           {/* Curated collections: moods, genres and languages, each one tap from live results. */}
-          <section aria-label={t('search.popular.collections')}>
-            <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-dim">
-              {t('search.popular.collections')}
-            </h3>
-            <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {COLLECTIONS.map((collection) => (
+          <section aria-label={t('search.popular.collections')} className="min-w-0">
+            <SectionTitle>{t('search.popular.collections')}</SectionTitle>
+            <ul className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {SEARCH_COLLECTIONS.map((collection) => (
                 <li key={collection.labelKey} className="min-w-0">
                   <button
                     type="button"
                     onClick={() => applyQuery(collection.query)}
-                    className={`group flex h-full w-full items-center gap-2.5 rounded-lg border border-line bg-gradient-to-br p-3 text-left transition-colors duration-150 hover:border-accent/45 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${collection.tone}`}
+                    className={`group flex h-full w-full min-w-0 items-center gap-2.5 rounded-xl border border-line/70 bg-gradient-to-br p-3 text-left backdrop-blur-sm transition-[border-color,transform] duration-150 hover:border-accent/45 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${collection.tone}`}
                   >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-white/10 bg-black/20 text-accent transition-transform duration-150 group-hover:scale-105 motion-reduce:transition-none">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-black/20 text-accent transition-transform duration-150 group-hover:scale-105 motion-reduce:transition-none">
                       <collection.Icon size={15} />
                     </span>
                     <span className="min-w-0 truncate text-sm font-medium text-fg">{t(collection.labelKey)}</span>
@@ -315,14 +288,14 @@ export function SearchDiscovery({
           </section>
 
           {topTracks.length === 0 && topArtists.length === 0 && (
-            <section aria-label={t('search.popular.mostListened')}>
-              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-dim">
-                {t('search.popular.mostListened')}
-              </h3>
-              <div className="hairline rounded-xl bg-raised/60 p-4">
-                <p className="text-sm text-fg">{t('search.popular.empty.title')}</p>
-                <p className="mt-1 text-xs leading-relaxed text-dim">{t('search.popular.empty.body')}</p>
-              </div>
+            <section aria-label={t('search.popular.mostListened')} className="min-w-0">
+              <SectionTitle>{t('search.popular.mostListened')}</SectionTitle>
+              <EmptyState
+                compact
+                icon={<NoteIcon size={18} />}
+                title={t('search.popular.empty.title')}
+                body={t('search.popular.empty.body')}
+              />
             </section>
           )}
         </div>
@@ -331,30 +304,30 @@ export function SearchDiscovery({
           role="tabpanel"
           id="search-panel-history"
           aria-labelledby="search-tab-history"
-          className="mt-5 space-y-7"
+          className="mt-5 min-w-0 space-y-7"
         >
           {!hasHistory ? (
-            <div className="hairline rounded-xl bg-raised/60 p-4">
-              <p className="text-sm text-fg">{t('search.history.empty.title')}</p>
-              <p className="mt-1 text-xs leading-relaxed text-dim">{t('search.history.empty.body')}</p>
-            </div>
+            <EmptyState
+              compact
+              icon={<HeartIcon size={18} />}
+              title={t('search.history.empty.title')}
+              body={t('search.history.empty.body')}
+            />
           ) : (
             <>
               <div className="flex items-center justify-end">
                 <button
                   type="button"
                   onClick={clearHistory}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-raised/70 px-3 text-xs text-dim transition-colors duration-150 hover:border-accent/50 hover:text-accent motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line/70 bg-raised/50 px-3 text-xs text-dim backdrop-blur-md transition-colors duration-150 hover:border-accent/50 hover:text-accent motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                 >
                   {t('search.history.clear')}
                 </button>
               </div>
 
               {historyEntries.length > 0 && (
-                <section aria-label={t('search.history.selectedTracks')}>
-                  <h3 className="mb-2.5 text-xs font-medium uppercase tracking-wider text-dim">
-                    {t('search.history.selectedTracks')}
-                  </h3>
+                <section aria-label={t('search.history.selectedTracks')} className="min-w-0">
+                  <SectionTitle>{t('search.history.selectedTracks')}</SectionTitle>
                   <ul className="space-y-2">
                     {historyEntries.map((track) => (
                       <SearchHistoryCard key={track.id} track={track} />

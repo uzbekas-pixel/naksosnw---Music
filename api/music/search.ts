@@ -27,8 +27,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const wantedDuration = Number(url.searchParams.get('duration'))
   const targetDuration = Number.isFinite(wantedDuration) && wantedDuration > 0 ? wantedDuration : 0
   const category = url.searchParams.get('category') === '1'
+  const hub = url.searchParams.get('hub') === '1'
   try {
-    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category) })
+    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category, hub) })
   } catch {
     sendJson(res, 502, { error: 'Search failed' })
   }

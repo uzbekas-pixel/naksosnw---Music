@@ -118,6 +118,26 @@ export const ChevronUpIcon = (p: IconProps) => <Svg {...p}><path d="m6 15 6-6 6 
 
 export const ChevronRightIcon = (p: IconProps) => <Svg {...p}><path d="m9 6 6 6-6 6" /></Svg>
 
+/** Expand: two outward diagonal arrows to the corners. */
+export const ExpandIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M15 3h6v6" />
+    <path d="M9 21H3v-6" />
+    <path d="m21 3-7 7" />
+    <path d="m3 21 7-7" />
+  </Svg>
+)
+
+/** Collapse: two inward diagonal arrows toward the centre. */
+export const CollapseIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 14h6v6" />
+    <path d="M20 10h-6V4" />
+    <path d="m14 10 7-7" />
+    <path d="m3 21 7-7" />
+  </Svg>
+)
+
 export const SearchIcon = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="11" cy="11" r="8" />

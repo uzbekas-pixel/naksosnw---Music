@@ -92,7 +92,9 @@ export function initAudio() {
   // reload/reselect its URL at the live position using the existing player source. Bounded per
   // track so a dead network can never cause an endless reload loop or battery drain in the
   // background; the budget resets on the next track or the next explicit user play.
-  const STALL_RECOVERY_MS = 8000
+  // Cold yt-dlp / proxy extraction can take several seconds: give the first audio bytes plenty of
+  // time before any stall recovery runs, so a slow start is never mistaken for a dead source.
+  const STALL_RECOVERY_MS = 15_000
   const MAX_STALL_RECOVERIES = 4
   let recoverTimer = 0
   let stallRecoveries = 0
@@ -180,7 +182,13 @@ export function initAudio() {
   //    which is also a user gesture the AudioContext can resume from.
   engine.on('play', () => void activateAudioGraph())
 
-  // 6. Store -> Media Session (metadata on track change, state on status change).
+  // 6. Store -> Media Session (metadata on track change, state on status change). Sync the restored
+  //    track once up front so the lock screen has metadata before the next track change.
+  {
+    const initial = usePlayer.getState()
+    if (initial.current) setMetadata(initial.current, metadataFor(initial.current, initial.context))
+    setPlaybackState(initial.status)
+  }
   usePlayer.subscribe((state, prev) => {
     const trackChanged = state.current !== prev.current
     const contextChanged = state.current !== null && state.context !== prev.context
@@ -228,6 +236,43 @@ export function initAudio() {
   youtubeAudio.on('ended', clearRecovery)
   youtubeAudio.on('error', clearRecovery)
 
+  // 6b. Keep the one persistent <audio> element attached to the document and keep the armed source
+  //     playing while the app is hidden or in the background, for every track source (local,
+  //     Search, sections). An OS interruption pause keeps the play intent, so playback resumes
+  //     through the same element. An explicit pause/stop clears the intent and is never undone.
+  let hiddenResumeTimer = 0
+  const resumeInBackground = () => {
+    engine.ensureAttached()
+    if (document.visibilityState !== 'hidden' || !isPlaybackWanted()) return
+    const player = usePlayer.getState()
+    if (!player.current || player.status === 'idle' || player.status === 'error') return
+    if (youtubeAudio.activeVideoId !== null) {
+      if (youtubeAudio.paused && !youtubeAudio.hasFailed) {
+        youtubeAudio.refreshKeepAlive()
+        youtubeAudio.resume()
+      }
+      return
+    }
+    if (engine.paused && !engine.failed && !engine.ended && !engine.isSwitching) {
+      // Never clear the play intent here: if the browser refuses, the foreground reconcile retries.
+      void engine.play().then((result) => {
+        if (result === 'blocked') usePlayer.setState({ status: 'paused', loading: false })
+      })
+    }
+  }
+  const scheduleBackgroundResume = () => {
+    if (document.visibilityState !== 'hidden' || !isPlaybackWanted()) return
+    if (hiddenResumeTimer) return
+    hiddenResumeTimer = window.setTimeout(() => {
+      hiddenResumeTimer = 0
+      resumeInBackground()
+    }, 250)
+  }
+  engine.on('pause', scheduleBackgroundResume)
+  youtubeAudio.on('paused', scheduleBackgroundResume)
+  engine.on('playing', () => setPlaybackState('playing'))
+  youtubeAudio.on('playing', () => setPlaybackState('playing'))
+
   // 7. Background transitions: hiding the page never pauses or tears down the active source. The
   //    hidden iframe's silent audio session stays armed, and on every return path (visibility,
   //    pageshow, unfreeze/resume, network back, focus) reconcile the live source with the
@@ -240,6 +285,7 @@ export function initAudio() {
     youtubeAudio.activeVideoId !== null ? youtubeAudio.currentTime : engine.currentTime
 
   const reconcileForeground = () => {
+    engine.ensureAttached()
     if (document.visibilityState !== 'visible') return
     if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
     const player = usePlayer.getState()
@@ -297,7 +343,9 @@ export function initAudio() {
     if (document.visibilityState === 'hidden') {
       hiddenAt = Date.now()
       hiddenPos = activeTime()
+      engine.ensureAttached()
       if (youtubeAudio.activeVideoId !== null) youtubeAudio.refreshKeepAlive()
+      resumeInBackground()
       syncPosition()
       return
     }
@@ -306,7 +354,16 @@ export function initAudio() {
   document.addEventListener('freeze', () => { capturePlaybackPosition() })
   document.addEventListener('resume', reconcileForeground)
   window.addEventListener('pageshow', reconcileForeground)
-  window.addEventListener('online', reconcileForeground)
+  window.addEventListener('offline', () => {
+    // Do not pause or clear the current source when the connection drops: audio already buffered
+    // keeps playing. A source that really fails while offline is held by the player store and
+    // resumed through the normal load path when the online event fires below.
+    engine.ensureAttached()
+  })
+  window.addEventListener('online', () => {
+    usePlayer.getState().resumeAfterOffline()
+    reconcileForeground()
+  })
   window.addEventListener('focus', reconcileForeground)
 
   // 8. Smart crossfade: blend the outgoing track's tail into the next one near its end.
@@ -357,6 +414,14 @@ export function initAudio() {
   })
   document.addEventListener('freeze', savePosition)
   window.addEventListener('pagehide', savePosition)
+
+  // 11c. One quiet note when playback is held waiting for the network to come back.
+  let seenOfflineSeq = usePlayer.getState().offlineSeq
+  usePlayer.subscribe((state) => {
+    if (state.offlineSeq === seenOfflineSeq) return
+    seenOfflineSeq = state.offlineSeq
+    useLocalTracks.getState().notify('warn', t('player.offlinePaused'))
+  })
 
   // 12. Playback failures: turn a dead source into a visible toast instead of a silent skip. The
   //     player store already caps how many times it auto-skips; `errorSeq` bumps on every handled

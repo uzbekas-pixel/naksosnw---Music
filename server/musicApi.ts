@@ -26,12 +26,17 @@ import { youtubeDl } from 'youtube-dl-exec'
 // Shared with the browser provider in `src/services/discovery.ts`, so a search is ranked and
 // filtered identically whether it ran through yt-dlp here or a public API on a static deploy.
 import { VIDEO_ID, parseTrackTitle, rankEntries, type YouTubeEntry } from '../src/services/youtubeFilter.ts'
+// Server-side public-instance fallback: when yt-dlp is bot-gated or rate-limited, the same
+// Invidious / Piped resolution the production functions use still finds a full-length stream.
+import { audioStreamUrl, forgetStream } from '../api/music/_providers.ts'
 
 /** Must match `API_BASE` in `src/services/discovery.ts`. */
 const MOUNT = '/api/music'
 const DEFAULT_LIMIT = 15
 /** Kept short so a slow extractor call still answers well inside the frontend's fetch timeout. */
 const UPSTREAM_TIMEOUT_MS = 20_000
+/** Search answers before the client's backend timeout so a slow yt-dlp search is not dropped. */
+const SEARCH_TIMEOUT_MS = 15_000
 /** googlevideo stream URLs are IP-locked and time-limited; refresh them well before they expire. */
 const STREAM_TTL_MS = 10 * 60_000
 /** googlevideo rejects requests that don't look like they come from a browser. */
@@ -79,6 +84,8 @@ interface ApiTrack {
   artist: string
   duration?: number
   thumbnail?: string
+  /** Original upload title before cleaning, so the Hub can parse episode markers. */
+  rawTitle?: string
 }
 
 /** Widest thumbnail, falling back to YouTube's always-available still. */
@@ -114,6 +121,7 @@ function toApiTrack(entry: YouTubeEntry): ApiTrack | null {
     artist,
     duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
     thumbnail: thumbnailFor(id, entry.thumbnails),
+    rawTitle: entry.title,
   }
 }
 
@@ -128,6 +136,11 @@ function log(message: string): void {
   console.log(`[music-api] ${message}`)
 }
 
+/** Structured playback diagnostics in the server terminal. */
+function traceLog(event: string, data: Record<string, unknown>): void {
+  console.warn(`[playback-trace] ${event}`, { at: new Date().toISOString(), ...data })
+}
+
 /**
  * Fallback log for a failure the client only sees as a generic 502. Without this a failing yt-dlp
  * extraction leaves no trace in the dev server, which is exactly the "stream not reachable" symptom.
@@ -140,6 +153,15 @@ function isHttp(url: string): boolean {
   return url.startsWith('https://') || url.startsWith('http://')
 }
 
+/** Host name of a URL for concise trace logs, never the full signed URL. */
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return 'invalid-url'
+  }
+}
+
 /* ---------------------------------------- yt-dlp calls ---------------------------------------- */
 
 async function searchYouTube(
@@ -147,6 +169,7 @@ async function searchYouTube(
   limit: number,
   targetDuration = 0,
   category = false,
+  hub = false,
 ): Promise<ApiTrack[]> {
   // Ask for extra rows: the song / length / music-classification filters and the relevance sort can
   // drop or reorder many, so a wider net keeps the returned page full.
@@ -154,11 +177,21 @@ async function searchYouTube(
   const payload = (await youtubeDl(
     `ytsearch${ask}:${query}`,
     { dumpSingleJson: true, flatPlaylist: true, skipDownload: true, noWarnings: true, noPlaylist: true },
-    { timeout: UPSTREAM_TIMEOUT_MS },
+    { timeout: SEARCH_TIMEOUT_MS },
   )) as SearchPayload
+  const entries = (payload.entries ?? []).map(toEntry)
+  // Hub searches need podcasts, audiobooks and cartoons, which the music-only filter drops. Keep
+  // the raw provider order and rows for Hub requests instead of applying the music ranking.
+  if (hub) {
+    return entries
+      .slice(0, limit * 3)
+      .map(toApiTrack)
+      .filter((t): t is ApiTrack => t !== null)
+      .slice(0, limit)
+  }
   // The relevance / music filter is shared with the browser provider, so a search resolves to the
   // same tracks whether it ran through yt-dlp here or a public API on a static deploy.
-  return rankEntries((payload.entries ?? []).map(toEntry), query, limit, targetDuration, { category })
+  return rankEntries(entries, query, limit, targetDuration, { category })
     .map(toApiTrack)
     .filter((t): t is ApiTrack => t !== null)
 }
@@ -184,38 +217,93 @@ async function videoInfo(videoId: string): Promise<ApiTrack | null> {
 /* ------------------------------------- stream URL + proxying ----------------------------------- */
 
 const streamCache = new Map<string, { url: string; at: number }>()
+/** Concurrent extractions of one video share a single yt-dlp run (prefetch + play, Range retries). */
+const extracting = new Map<string, Promise<string | null>>()
+/** Bound the URL cache so a long dev session cannot grow it without limit. */
+const MAX_STREAM_CACHE = 200
+
+function rememberStreamUrl(videoId: string, url: string): void {
+  streamCache.set(videoId, { url, at: Date.now() })
+  if (streamCache.size > MAX_STREAM_CACHE) {
+    const oldest = [...streamCache.entries()]
+      .sort((a, b) => a[1].at - b[1].at)
+      .slice(0, streamCache.size - MAX_STREAM_CACHE)
+    for (const [key] of oldest) streamCache.delete(key)
+  }
+}
 
 /** Extract (and cache) the direct audio URL for a video, refreshing it before it goes stale. */
 async function directStreamUrl(videoId: string): Promise<string | null> {
   const hit = streamCache.get(videoId)
   if (hit && Date.now() - hit.at < STREAM_TTL_MS) return hit.url
+  const pending = extracting.get(videoId)
+  if (pending) return pending
+  const task = (async (): Promise<string | null> => {
+    const startedAt = Date.now()
+    let raw: unknown = null
+    let ytDlpError: unknown = null
+    try {
+      raw = await youtubeDl(
+        `https://www.youtube.com/watch?v=${videoId}`,
+        // Prefer an m4a/AAC audio-only stream: it decodes on every browser, while yt-dlp's default
+        // `bestaudio` is often webm/opus, which iOS, Safari and Android WebViews reject outright.
+        { getUrl: true, format: 'bestaudio[ext=m4a]/bestaudio', noWarnings: true, noPlaylist: true },
+        { timeout: UPSTREAM_TIMEOUT_MS },
+      )
+    } catch (error) {
+      // yt-dlp is often rate-limited / bot-gated; log it and try the public instances below.
+      ytDlpError = error
+      logFailure(`yt-dlp extraction failed for ${videoId}`, error)
+      traceLog('server:yt-dlp-extract:fail', {
+        videoId,
+        ms: Date.now() - startedAt,
+        error: errorMessage(error),
+      })
+    }
 
-  let raw: unknown
-  try {
-    raw = await youtubeDl(
-      `https://www.youtube.com/watch?v=${videoId}`,
-      // Prefer an m4a/AAC audio-only stream: it decodes on every browser, while yt-dlp's default
-      // `bestaudio` is often webm/opus, which iOS, Safari and Android WebViews reject outright.
-      { getUrl: true, format: 'bestaudio[ext=m4a]/bestaudio', noWarnings: true, noPlaylist: true },
-      { timeout: UPSTREAM_TIMEOUT_MS },
-    )
-  } catch (error) {
-    // yt-dlp is often rate-limited / bot-gated; surface the real reason instead of a bare 502.
-    logFailure(`yt-dlp extraction failed for ${videoId}`, error)
-    throw error
-  }
+    const url = String(raw ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .find(isHttp)
+    if (url) {
+      rememberStreamUrl(videoId, url)
+      traceLog('server:yt-dlp-extract:ok', { videoId, ms: Date.now() - startedAt, host: safeHost(url) })
+      return url
+    }
+    if (!ytDlpError) {
+      log(`yt-dlp returned no playable audio URL for ${videoId}`)
+      traceLog('server:yt-dlp-extract:empty', { videoId, ms: Date.now() - startedAt })
+    }
 
-  const url = String(raw)
-    .split('\n')
-    .map((line) => line.trim())
-    .find(isHttp)
-  if (!url) {
-    log(`yt-dlp returned no playable audio URL for ${videoId}`)
+    // yt-dlp failed or gave nothing: ask the public Invidious / Piped instances, verifying the URL
+    // before returning it, so a blocked extractor no longer turns every track into a 502 + skip.
+    const fallbackStartedAt = Date.now()
+    const fallback = await audioStreamUrl(videoId).catch(() => null)
+    if (fallback?.url) {
+      rememberStreamUrl(videoId, fallback.url)
+      traceLog('server:public-fallback:ok', {
+        videoId,
+        ms: Date.now() - fallbackStartedAt,
+        host: safeHost(fallback.url),
+        mime: fallback.mime,
+      })
+      return fallback.url
+    }
+    traceLog('server:public-fallback:fail', {
+      videoId,
+      ms: Date.now() - fallbackStartedAt,
+      reason: 'no public Invidious / Piped stream verified',
+      ytDlpError: ytDlpError ? errorMessage(ytDlpError) : null,
+    })
+    if (ytDlpError) throw ytDlpError
     return null
+  })()
+  extracting.set(videoId, task)
+  try {
+    return await task
+  } finally {
+    if (extracting.get(videoId) === task) extracting.delete(videoId)
   }
-
-  streamCache.set(videoId, { url, at: Date.now() })
-  return url
 }
 
 /** Content type for the proxy response; googlevideo advertises it on the URL as `mime=audio%2F…`. */
@@ -254,6 +342,7 @@ async function proxyAudio(
     // A failed or timed-out upstream request means the cached URL may be stale or IP-locked:
     // drop it so the next attempt re-extracts a fresh one.
     streamCache.delete(videoId)
+    forgetStream(videoId)
     if (controller.signal.aborted) throw new Error(`Upstream timed out after ${UPSTREAM_TIMEOUT_MS}ms`)
     throw error
   } finally {
@@ -262,7 +351,9 @@ async function proxyAudio(
 
   if (!upstream.ok && upstream.status !== 206) {
     // A cached googlevideo URL that has gone stale is the usual culprit: drop it so we re-extract.
+    traceLog('server:upstream:http-error', { videoId, status: upstream.status, host: safeHost(target) })
     streamCache.delete(videoId)
+    forgetStream(videoId)
     sendJson(res, 502, { error: `Upstream responded ${upstream.status}` })
     return
   }
@@ -304,8 +395,9 @@ async function handleSearch(res: ServerResponse, url: URL): Promise<void> {
   const wantedDuration = Number(url.searchParams.get('duration'))
   const targetDuration = Number.isFinite(wantedDuration) && wantedDuration > 0 ? wantedDuration : 0
   const category = url.searchParams.get('category') === '1'
+  const hub = url.searchParams.get('hub') === '1'
   try {
-    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category) })
+    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category, hub) })
   } catch (error) {
     logFailure(`search "${query}" failed`, error)
     sendJson(res, 502, { error: errorMessage(error) })
@@ -330,19 +422,35 @@ async function handleVideo(res: ServerResponse, url: URL): Promise<void> {
 
 async function handleStream(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const id = url.searchParams.get('id') ?? ''
+  const startedAt = Date.now()
   if (!VIDEO_ID.test(id)) {
+    traceLog('server:stream:bad-id', { id, status: 400 })
     sendJson(res, 400, { error: 'Invalid video id' })
     return
   }
   try {
     const target = await directStreamUrl(id)
     if (!target) {
+      traceLog('server:stream:no-target', { videoId: id, ms: Date.now() - startedAt, status: 502 })
       sendJson(res, 502, { error: 'No audio stream for this video' })
       return
     }
+    traceLog('server:stream:proxy-start', {
+      videoId: id,
+      ms: Date.now() - startedAt,
+      host: safeHost(target),
+      range: req.headers.range ?? null,
+    })
     await proxyAudio(req, res, id, target)
   } catch (error) {
     logFailure(`stream ${id} failed`, error)
+    traceLog('server:stream:fail', {
+      videoId: id,
+      ms: Date.now() - startedAt,
+      error: errorMessage(error),
+      headersSent: res.headersSent,
+      status: res.headersSent ? null : 502,
+    })
     // The client may already be receiving bytes; only fall back to JSON when nothing was sent.
     if (!res.headersSent) sendJson(res, 502, { error: errorMessage(error) })
     else res.end()

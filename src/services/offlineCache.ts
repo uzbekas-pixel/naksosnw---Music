@@ -19,6 +19,9 @@ export interface OfflineMeta {
   sizeBytes: number
   cachedAt: number
   lastPlayedAt: number
+  /** Display title / artist for the bounded cache list; absent on older entries. */
+  title?: string
+  artist?: string
 }
 
 export interface OfflineStats {
@@ -136,6 +139,8 @@ function loadMeta(): OfflineMeta[] {
         sizeBytes: typeof row.sizeBytes === 'number' && Number.isFinite(row.sizeBytes) ? row.sizeBytes : 0,
         cachedAt: typeof row.cachedAt === 'number' ? row.cachedAt : 0,
         lastPlayedAt: typeof row.lastPlayedAt === 'number' ? row.lastPlayedAt : 0,
+        ...(typeof row.title === 'string' && row.title ? { title: row.title.slice(0, 400) } : {}),
+        ...(typeof row.artist === 'string' && row.artist ? { artist: row.artist.slice(0, 400) } : {}),
       })
     }
   }
@@ -200,6 +205,9 @@ export function isTrackCached(track: Pick<Track, 'id' | 'artist' | 'title'>): bo
 /** Only direct audio URLs can be cached; local files, blob/data URLs and iframe-only sources skip. */
 export function isCacheableTrack(track: Track): boolean {
   if (track.local) return false
+  // Deezer / iTunes preview rows carry a 30-second preview URL in `src`: never cache that clip as
+  // if it were the full song. Only rows explicitly marked as short previews ("30s Hits") may cache.
+  if (/^(?:dz|it)-/.test(track.id) && track.isShortPreview !== true) return false
   const src = track.src?.trim() ?? ''
   if (!src) return false
   if (/^(?:blob:|data:|javascript:)/i.test(src)) return false
@@ -288,6 +296,8 @@ export async function cacheTrack(track: Track, manual = false): Promise<CacheRes
       sizeBytes: blob.size,
       cachedAt: now,
       lastPlayedAt: 0,
+      title: track.title.slice(0, 400),
+      artist: track.artist.slice(0, 400),
     })
     saveMeta(filtered)
     return { ok: true }
@@ -314,6 +324,20 @@ export async function clearOfflineCache(): Promise<void> {
     /* metadata is cleared regardless */
   }
   saveMeta([])
+}
+
+/** Cached tracks, most recently used first, for the bounded cache list in Settings. */
+export function listCachedTracks(): OfflineMeta[] {
+  return [...loadMeta()].sort((a, b) => (b.lastPlayedAt || b.cachedAt) - (a.lastPlayedAt || a.cachedAt))
+}
+
+/** Remove one cached track by its stored id (used by the Settings cache list). */
+export async function removeCachedById(trackId: string): Promise<void> {
+  const meta = loadMeta().find((entry) => entry.trackId === trackId)
+  if (!meta) return
+  if (activeBlob?.trackId === meta.trackId) releaseCachedUrl()
+  await evictMetaEntry(meta)
+  saveMeta(loadMeta().filter((entry) => entry.trackId !== meta.trackId))
 }
 
 /**
@@ -348,9 +372,14 @@ export async function acquireCachedUrl(track: Track, isStillCurrent?: () => bool
   }
 }
 
-/** Revoke the active cached object URL (called on track switch and unload to avoid leaks). */
-export function releaseCachedUrl(): void {
+/**
+ * Revoke the active cached object URL. Called on a track switch (force) and when a cached track is
+ * removed. Unless forced, a blob URL that the player is still using is kept alive so that removing a
+ * cached entry (or a page lifecycle event) can never cut off the track that is playing.
+ */
+export function releaseCachedUrl(force = false): void {
   if (!activeBlob) return
+  if (!force && usePlayer.getState().current?.id === activeBlob.trackId) return
   try {
     URL.revokeObjectURL(activeBlob.url)
   } catch {
@@ -423,7 +452,6 @@ export function initOfflineCache(): void {
   initialised = true
   loadMeta()
   loadSettings()
-  window.addEventListener('pagehide', releaseCachedUrl)
   const debounced = () => scheduleAutoCache(7000)
   useLikes.subscribe(debounced)
   useStats.subscribe(debounced)
@@ -432,7 +460,7 @@ export function initOfflineCache(): void {
 }
 
 onScopeChange(() => {
-  releaseCachedUrl()
+  releaseCachedUrl(true)
   closeDb()
   metaCache = null
   settingsCache = null

@@ -24,6 +24,7 @@
  */
 
 import type { Track } from '@/data/types'
+import { parseEpisodeInfo } from '@/services/hubSeries'
 import { currentLanguage, t } from '@/lib/i18n'
 import { defaultCover } from '@/services/defaultCovers'
 import { findFallbackArtwork, preferArtwork } from '@/services/trackArtwork'
@@ -71,17 +72,30 @@ const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://yewtu.be',
+  // Open API instance (public list, December 2026); the race below drops it quickly if it fails.
+  'https://yt.chocolatemoo53.com',
 ]
+// Dead Piped mirrors (410 Gone / 502 Bad Gateway) were retired. The two extra hosts are current
+// public API mirrors from the Piped instance list; the cooldown below skips any that fail fast.
 const PIPED_INSTANCES = [
   'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
   'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party',
 ]
 const TIMEOUT_MS = 8000
+/**
+ * Same-origin relay for the public metadata providers (Deezer, iTunes, Audius, Invidious / Piped,
+ * LRCLIB). Browser requests never go to those hosts directly, so a dead or CORS-blocked upstream
+ * is a normal JSON error instead of a console CORS / `net::ERR_FAILED` entry.
+ */
+const PROXY_ENDPOINT = '/api/proxy'
+/** When the relay route itself is missing (a purely static host), skip it for a while. */
+const PROXY_DOWN_MS = 5 * 60 * 1000
+let proxyDownUntil = 0
 /** A single mirror may take this long before the race drops it, so no one host can stall a lookup. */
 const MIRROR_TIMEOUT_MS = 2800
 /** The local yt-dlp backend is slower than the JSON APIs, so it gets a longer budget. */
-const BACKEND_TIMEOUT_MS = 20_000
+const BACKEND_TIMEOUT_MS = 28_000
 /** Local audio backend (Vite middleware): same-origin, non-expiring stream URLs. See `server/musicApi.ts`. */
 export const API_BASE = '/api/music'
 /** How many tracks a chart or search pull returns by default. */
@@ -93,12 +107,13 @@ const ARTIST_PAGE_LIMIT = 80
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
 /**
- * How long a public Invidious / Piped host is skipped after a CORS / network / 401 / 403 / 5xx
- * failure. Stops a dead or blocked mirror from being hammered by searches and video lookups.
+ * How long a public Invidious / Piped host is skipped after a network failure, timeout, 404/410
+ * (gone endpoint), 401/403/429 or 5xx (bad gateway / unavailable). A dead mirror that answered
+ * with 410 or 502 is skipped for half an hour instead of being hammered on every page refresh.
  */
-const INSTANCE_COOLDOWN_MS = 5 * 60 * 1000
-/** Session key so a page refresh in the same tab keeps skipping recently failed public hosts. */
-const INSTANCE_COOLDOWN_KEY = 'monolith:public-instance-cooldown:v1'
+const INSTANCE_COOLDOWN_MS = 30 * 60 * 1000
+/** Persistent key so refreshes and new tabs keep skipping recently failed public hosts. */
+const INSTANCE_COOLDOWN_KEY = 'monolith:public-instance-cooldown:v2'
 /** Online search/artist/discovery results are cached this long before a background revalidation. */
 const SEARCH_TTL_MS = 12 * 60 * 1000
 /** The free Deezer / iTunes metadata search gets this long before a search proceeds without it. */
@@ -129,6 +144,11 @@ function uiLanguageTag(): string {
     return 'en'
   }
 }
+/** Structured playback diagnostics shared by stream resolution and provider calls. */
+const trace = (event: string, data: Record<string, unknown>): void => {
+  console.warn(`[playback-trace] ${event}`, { at: new Date().toISOString(), ...data })
+}
+
 /** Counts failed provider requests so an all-failed search can be told apart from "no results". */
 let networkFailures = 0
 /** Noise level that marks a row as a noisy variant, merged even when its duration differs. */
@@ -213,6 +233,10 @@ function backendStreamUrl(videoId: string): string {
 
 let backendUp: boolean | null = null
 let backendCheckedAt = 0
+/** Concurrent callers share one health probe instead of each paying its own timeout. */
+let backendProbe: Promise<boolean> | null = null
+/** Tight budget: the probe only decides which provider chain to use, so it must never stall a click. */
+const BACKEND_PROBE_TIMEOUT_MS = 2500
 /** A failed probe is retried after this cooldown, so a transient startup failure never sticks. */
 const BACKEND_RECHECK_MS = 60_000
 
@@ -229,11 +253,21 @@ export async function backendAvailable(): Promise<boolean> {
   const now = Date.now()
   if (backendUp === true) return true
   if (backendUp === false && now - backendCheckedAt < BACKEND_RECHECK_MS) return false
+  if (backendProbe) return backendProbe
   backendCheckedAt = now
-  const data = await getJson<{ ok?: boolean }>(`${API_BASE}/health`, 4000)
-  backendUp = data?.ok === true
-  return backendUp
+  backendProbe = getJson<{ ok?: boolean }>(`${API_BASE}/health`, BACKEND_PROBE_TIMEOUT_MS)
+    .then((data) => {
+      backendUp = data?.ok === true
+      return backendUp
+    })
+    .finally(() => {
+      backendProbe = null
+    })
+  return backendProbe
 }
+
+// Warm the probe when the app loads, so the first search or play does not pay the health round-trip.
+if (typeof window !== 'undefined') void backendAvailable()
 
 /**
  * Recently resolved stream URLs. Prefetch fills this while the previous track is still playing, so
@@ -243,6 +277,10 @@ export async function backendAvailable(): Promise<boolean> {
  */
 const STREAM_CACHE_TTL_MS = 8 * 60 * 1000
 const streamCache = new Map<string, { url: string; at: number }>()
+/** Concurrent resolutions of one video (prefetch + play) share a single provider race. */
+const resolvingStreams = new Map<string, Promise<string | null>>()
+/** Shared empty exclude set for the deduplicated, not-yet-tried resolution path. */
+const EMPTY_URLS: ReadonlySet<string> = new Set()
 
 function cachedStream(videoId: string, exclude: ReadonlySet<string>): string | null {
   const hit = streamCache.get(videoId)
@@ -272,6 +310,33 @@ function rememberStream(videoId: string, url: string): void {
  * public Invidious / Piped instances and returns the first URL *not* in the set, so the player can
  * advance to another instance when a resolved URL later 403s or has expired.
  */
+/**
+ * Wait for `task`, but resolve null the moment `signal` aborts. The shared task itself keeps
+ * running, so cancelling one superseded caller never throws away work another caller can use.
+ */
+function raceAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return task
+  if (signal.aborted) return Promise.resolve(null)
+  return new Promise<T | null>((resolve) => {
+    let settled = false
+    const finish = (value: T | null) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      resolve(value)
+    }
+    const onAbort = () => finish(null)
+    signal.addEventListener('abort', onAbort, { once: true })
+    task.then((value) => finish(value), () => finish(null))
+  })
+}
+
+/**
+ * Cancellable, deduplicated entry point. A fresh cached URL returns at once. A plain lookup
+ * (`exclude` empty — prefetch, hover warm-up, first play) is shared in flight by video id, so the
+ * same video is never raced twice and pressing Next reuses the prefetch already under way.
+ * Retry lookups with an exclude set stay independent, because each asks for the next candidate.
+ */
 export async function resolveStreamSrc(
   videoId: string,
   exclude: ReadonlySet<string> = new Set(),
@@ -279,36 +344,100 @@ export async function resolveStreamSrc(
 ): Promise<string | null> {
   const cached = cachedStream(videoId, exclude)
   if (cached) return cached
+  if (exclude.size > 0) return raceAbort(resolveStreamSrcFresh(videoId, exclude, signal), signal)
+  let shared = resolvingStreams.get(videoId)
+  if (!shared) {
+    const task = resolveStreamSrcFresh(videoId, EMPTY_URLS).catch(() => null)
+    shared = task
+    resolvingStreams.set(videoId, task)
+    void task.finally(() => {
+      if (resolvingStreams.get(videoId) === task) resolvingStreams.delete(videoId)
+    })
+  }
+  return raceAbort(shared, signal)
+}
+
+/** The uncached resolution: backend proxy when present, otherwise a raced public mirror pool. */
+async function resolveStreamSrcFresh(
+  videoId: string,
+  exclude: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) return null
+  // Offline: only a cached URL can play; a network race would stall on dead hosts.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
   if (await backendAvailable()) {
+    if (signal?.aborted) return null
     const url = backendStreamUrl(videoId)
     if (!exclude.has(url)) {
       rememberStream(videoId, url)
       return url
     }
-    // The same-origin proxy already tried this video on the server. Public Invidious / Piped hosts
-    // do not send CORS headers, so a browser fallback only fills the console with CORS errors;
-    // stop here and let the player switch to its embedded YouTube fallback instead.
-    return null
+    // The same-origin proxy URL already failed for this track: fall through to the public
+    // Invidious / Piped pool for another direct candidate before giving up. On phones the audio
+    // element plays cross-origin streams directly, so this can recover a track that the backend
+    // proxy could not serve, and the hidden IFrame remains the final fallback.
+    trace('stream:backend-excluded', {
+      videoId,
+      reason: 'backend stream URL already tried; falling back to public mirrors',
+    })
   }
   // The Invidious and Piped families race side by side: whichever returns a usable, not-yet-tried
-  // URL first wins, instead of paying Invidious's full timeout before Piped is even asked.
-  const [invidious, piped] = await Promise.all([
-    invidiousResolve(videoId, exclude, signal),
-    pipedResolve(videoId, exclude, signal),
-  ])
-  const url = invidious?.url ?? piped?.url ?? null
-  if (url) rememberStream(videoId, url)
-  return url
+  // URL first wins, and the losing family is aborted at once, so a slow mirror never adds its
+  // whole timeout to the answer.
+  const race = new AbortController()
+  const onAbort = () => race.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const url = await new Promise<string | null>((resolve) => {
+      let pending = 2
+      let settled = false
+      const finish = (value: string | null) => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      const attempt = (task: Promise<ResolvedStream | null>) => {
+        task
+          .then((stream) => {
+            if (stream?.url) {
+              race.abort('winner')
+              finish(stream.url)
+            } else if (--pending === 0) finish(null)
+          })
+          .catch(() => {
+            if (--pending === 0) finish(null)
+          })
+      }
+      attempt(invidiousResolve(videoId, exclude, race.signal))
+      attempt(pipedResolve(videoId, exclude, race.signal))
+    })
+    if (url) rememberStream(videoId, url)
+    else trace('stream:public-mirrors-failed', { videoId, reason: 'Invidious and Piped pools returned no usable stream URL' })
+    return url
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
-/** A resolved full-length stream: its playable URL, and the YouTube video id when one backs it. */
+/**
+ * A resolved full-length stream. `url` is a direct playable source when one resolved; `videoId` is
+ * the verified YouTube video behind the match, set even when only the embedded player can play it.
+ */
 export interface FullLengthStream {
-  url: string
+  url?: string
   /**
-   * Set when `url` came from a YouTube resolve, so the player can retry another Invidious / Piped
-   * instance when this one 403s or expires (the track's own `dz-…` / `it-…` id carries no video id).
+   * Set when the match came from YouTube, so the player can play it through the hidden IFrame when
+   * every direct URL fails, and can rotate instances when a URL 403s or expires.
    */
   videoId?: string
+}
+
+/** Outcome of a full-length lookup, with a flag for temporary provider/network failures. */
+export interface FullLengthResolution {
+  stream: FullLengthStream | null
+  /** True when the lookup timed out or providers failed, not when the song truly has no full source. */
+  transient: boolean
 }
 
 /**
@@ -479,15 +608,60 @@ function mergeMetadataWithProvider(metadata: Track[], provider: Track[]): Track[
  * wrong song, a short snippet, or an hour-long loop/mashup is never played. Verified metadata ->
  * YouTube video mappings are kept in the shared session cache for near-instant replays.
  */
-export async function resolveFullLength(
+export async function resolveFullLengthDetailed(
   track: Track,
   signal?: AbortSignal,
   force = false,
-): Promise<FullLengthStream | null> {
+  excludeVideoIds: ReadonlySet<string> = new Set(),
+): Promise<FullLengthResolution> {
+  // Prefetch and playback (and repeated calls for the same track) share one plain lookup, so
+  // overlapping lookups never race each other or issue duplicate provider searches. A forced
+  // retry or an exclude-set retry stays independent because it asks for a different candidate.
+  if (!force && excludeVideoIds.size === 0) {
+    let shared = resolvingFullLength.get(track.id)
+    if (!shared) {
+      const task = resolveFullLengthUncached(track, undefined, false, excludeVideoIds).catch(
+        () => ({ stream: null, transient: true }),
+      )
+      shared = task
+      resolvingFullLength.set(track.id, task)
+      void task.finally(() => {
+        if (resolvingFullLength.get(track.id) === task) resolvingFullLength.delete(track.id)
+      })
+    }
+    const result = await raceAbort(shared, signal)
+    return result ?? { stream: null, transient: false }
+  }
+  return resolveFullLengthUncached(track, signal, force, excludeVideoIds)
+}
+
+/** Deduplicates plain full-length lookups per track id while they are in flight. */
+const resolvingFullLength = new Map<string, Promise<FullLengthResolution>>()
+
+async function resolveFullLengthUncached(
+  track: Track,
+  signal?: AbortSignal,
+  force = false,
+  excludeVideoIds: ReadonlySet<string> = new Set(),
+): Promise<FullLengthResolution> {
+  const startedAt = Date.now()
+  const excluded = excludeVideoIds
+  const traceInfo = {
+    trackId: track.id,
+    title: track.title,
+    artist: track.artist,
+    source: track.id.slice(0, 2),
+    duration: track.duration,
+    force,
+    exclude: [...excluded],
+  }
+  trace('resolveFullLength:start', traceInfo)
   const cached = fullLengthCache.get(track.id)
   if (cached && !force) {
     const maxAge = cached.value ? FULL_LENGTH_CACHE_TTL_MS : FULL_LENGTH_MISS_TTL_MS
-    if (Date.now() - cached.at <= maxAge) return cached.value
+    const value = cached.value
+    const usable = !value || !value.videoId || !excluded.has(value.videoId)
+    if (Date.now() - cached.at <= maxAge && usable) return { stream: value, transient: false }
     fullLengthCache.delete(track.id)
   } else if (force) {
     fullLengthCache.delete(track.id)
@@ -496,54 +670,164 @@ export async function resolveFullLength(
   const canonical = { artist, title }
   const targetDuration = track.duration && track.duration > 0 ? Math.round(track.duration) : 0
   const mappingKey = `full:${normalizeArtist(artist)}::${normalizeCoreTitle(title)}:${targetDuration}`
+  let mappedVideoId: string | null = null
 
-  // A previous verified metadata -> YouTube mapping skips the search entirely on replays.
+  // A previous verified metadata -> YouTube mapping skips the search entirely on replays. When its
+  // direct URL fails, keep the video id as an IFrame fallback instead of treating the song as lost.
   if (!force) {
     const mapped = peek<{ videoId: string }>(mappingKey, FULL_LENGTH_MAPPING_TTL_MS)
-    if (mapped && !mapped.stale) {
+    if (mapped && !mapped.stale && !excluded.has(mapped.value.videoId)) {
       const url = await resolveStreamSrc(mapped.value.videoId, undefined, signal)
       if (url) {
         const result: FullLengthStream = { url, videoId: mapped.value.videoId }
         cacheFullLength(track.id, result)
-        return result
+        return { stream: result, transient: false }
       }
+      mappedVideoId = mapped.value.videoId
     }
   }
 
-  const results = await searchOnline(`${artist} - ${title}`, PAGE_LIMIT, signal, targetDuration, {
-    skipOracles: true,
-  })
-  const candidates = results.filter(
-    (row) =>
-      !isPreviewTrack(row) &&
-      !isShortTrack(row) &&
-      songMatchesCanonical(row, canonical) &&
-      durationMatchesOfficial(row.duration, targetDuration) &&
-      !isNoisyUploadTitle(row.title, title),
-  )
+  const failuresBefore = networkFailures
+  const baseEligible = (row: Track): boolean => {
+    if (isPreviewTrack(row) || row.isShortPreview === true || isShortTrack(row)) return false
+    if (isNoisyUploadTitle(row.title, title)) return false
+    const videoId = youtubeIdOf(row.id)
+    return !(videoId && excluded.has(videoId))
+  }
+  const isEligible = (row: Track): boolean =>
+    baseEligible(row) && songMatchesCanonical(row, canonical)
+  // Relaxed eligibility: search results already matched the artist + title query terms, so when
+  // no strict artist-credit match exists (regional uploads credited to a label channel, spelling
+  // variants), still accept an exact core-title match whose length is close or unknown.
+  const isRelaxedEligible = (row: Track): boolean => {
+    if (!baseEligible(row) || !titleMatchesExpected(row.title, title)) return false
+    if (targetDuration <= 0) return true
+    if (!row.duration || row.duration <= 0) return true
+    return Math.abs(row.duration - targetDuration) <= MAX_DURATION_TOLERANCE_SECONDS * 2
+  }
   const gap = (row: Track) =>
     targetDuration > 0 && row.duration && row.duration > 0
       ? Math.abs(row.duration - targetDuration)
       : Number.POSITIVE_INFINITY
-  // Prefer verified YouTube-backed rows, closest duration first; keep provider order on ties.
-  const youtubeCandidates = candidates.filter((row) => youtubeIdOf(row.id))
-  const pool = youtubeCandidates.length > 0 ? youtubeCandidates : candidates
-  const match = targetDuration > 0 ? pool.slice().sort((a, b) => gap(a) - gap(b))[0] : pool[0]
-  if (!match) {
-    cacheFullLength(track.id, null)
-    return null
+  const byGap = (rows: Track[]) =>
+    targetDuration > 0 ? rows.slice().sort((a, b) => gap(a) - gap(b)) : rows.slice()
+  /** Ranked full-length candidates: verified duration first, then rows whose provider hid the length. */
+  const buildPool = (rows: Track[], relaxed = false): Track[] => {
+    const eligible = rows.filter(relaxed ? isRelaxedEligible : isEligible)
+    const verified = eligible.filter((row) => durationMatchesOfficial(row.duration, targetDuration))
+    const unknownDurations =
+      targetDuration > 0 ? eligible.filter((row) => !row.duration || row.duration <= 0) : []
+    // Same song, known full length, but a different edit length (album vs official video). Still a
+    // valid full-length source, so keep it behind exact-length matches instead of skipping.
+    const otherLengths = targetDuration > 0
+      ? eligible.filter((row) => Boolean(row.duration && row.duration > 0) && !verified.includes(row))
+      : []
+    const youtubeVerified = byGap(verified.filter((row) => youtubeIdOf(row.id)))
+    const otherVerified = byGap(verified.filter((row) => !youtubeIdOf(row.id)))
+    const youtubeOtherLengths = byGap(otherLengths.filter((row) => youtubeIdOf(row.id)))
+    const otherOtherLengths = byGap(otherLengths.filter((row) => !youtubeIdOf(row.id)))
+    const youtubeUnknown = byGap(unknownDurations.filter((row) => youtubeIdOf(row.id)))
+    const otherUnknown = byGap(unknownDurations.filter((row) => !youtubeIdOf(row.id)))
+    return [
+      ...youtubeVerified,
+      ...otherVerified,
+      ...youtubeOtherLengths,
+      ...otherOtherLengths,
+      ...youtubeUnknown,
+      ...otherUnknown,
+    ].slice(0, 10)
   }
-  const videoId = youtubeIdOf(match.id)
+
+  // Search the canonical query first; when it yields no matching row, try a simpler wording once so
+  // strict term matching on a single provider result set can never lose a song that exists.
+  let results: Track[] = []
+  let pool: Track[] = []
+  let poolMode: 'strict' | 'relaxed' = 'strict'
+  const queries = [`${artist} - ${title}`, `${artist} ${title} audio`]
+  for (const query of queries) {
+    if (signal?.aborted) return { stream: null, transient: false }
+    // Full-length rows only: preview catalogue rows must never make this lookup look "answered"
+    // with an empty pool, which used to turn a temporary provider miss into a track skip.
+    results = await searchOnline(query, PAGE_LIMIT, signal, targetDuration, {
+      skipOracles: true,
+      fullLengthOnly: true,
+    })
+    if (signal?.aborted) return { stream: null, transient: false }
+    pool = buildPool(results)
+    if (pool.length > 0) break
+  }
+  if (pool.length === 0 && results.length > 0) {
+    pool = buildPool(results, true)
+    if (pool.length > 0) poolMode = 'relaxed'
+  }
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+  const networkFailed = offline || networkFailures > failuresBefore
+  // A lookup with no full-length rows at all is uncertain, not a proven miss: do not poison the
+  // cache or treat it as "this song has no full source".
+  const uncertain = networkFailed || results.length === 0
+  trace('resolveFullLength:search-result', {
+    ...traceInfo,
+    ms: Date.now() - startedAt,
+    rows: results.length,
+    pool: pool.length,
+    poolMode,
+    poolIds: pool.slice(0, 6).map((row) => row.id),
+    networkFailed,
+    uncertain,
+    networkFailureDelta: networkFailures - failuresBefore,
+  })
+
   let result: FullLengthStream | null = null
-  if (videoId) {
-    const url = await resolveStreamSrc(videoId, undefined, signal)
-    result = url ? { url, videoId } : null
-    if (result) put(mappingKey, { videoId } satisfies { videoId: string })
-  } else {
-    result = match.src ? { url: match.src } : null
+  let fallbackVideoId: string | null =
+    mappedVideoId && !excluded.has(mappedVideoId) ? mappedVideoId : null
+  for (const candidate of pool) {
+    if (signal?.aborted) return { stream: null, transient: false }
+    const videoId = youtubeIdOf(candidate.id)
+    if (videoId) {
+      fallbackVideoId ??= videoId
+      const url = await resolveStreamSrc(videoId, undefined, signal)
+      if (signal?.aborted) return { stream: null, transient: false }
+      if (url) {
+        result = { url, videoId }
+        put(mappingKey, { videoId } satisfies { videoId: string })
+        break
+      }
+      continue
+    }
+    if (candidate.src) {
+      result = { url: candidate.src }
+      break
+    }
   }
-  cacheFullLength(track.id, result)
-  return result
+  // A verified full-length YouTube match exists even if every direct URL failed: return its video id
+  // so the player can stream the song through the hidden IFrame (full length) instead of skipping.
+  if (!result && fallbackVideoId) {
+    result = { videoId: fallbackVideoId }
+    put(mappingKey, { videoId: fallbackVideoId } satisfies { videoId: string })
+  }
+  if (result) cacheFullLength(track.id, result)
+  else if (!uncertain) cacheFullLength(track.id, null)
+  trace('resolveFullLength:done', {
+    ...traceInfo,
+    ms: Date.now() - startedAt,
+    stream: result ?? null,
+    transient: !result && uncertain,
+    reason: result ? 'full-length source resolved' : uncertain ? 'lookup uncertain (network/provider failure)' : 'no full-length match in provider rows',
+  })
+  return { stream: result, transient: !result && uncertain }
+}
+
+/** Resolve the full-length stream behind a metadata-discovered track (null when unavailable). */
+export async function resolveFullLength(
+  track: Track,
+  signal?: AbortSignal,
+  force = false,
+  excludeVideoIds?: ReadonlySet<string>,
+): Promise<FullLengthStream | null> {
+  const { stream } = await resolveFullLengthDetailed(track, signal, force, excludeVideoIds).catch(
+    () => ({ stream: null, transient: true }),
+  )
+  return stream
 }
 
 /** What a resolved import produced: a label to report back and the tracks to add. */
@@ -569,8 +853,8 @@ function loadInstanceCooldowns(): void {
   if (instanceCooldownsLoaded) return
   instanceCooldownsLoaded = true
   try {
-    if (typeof sessionStorage === 'undefined') return
-    const raw = sessionStorage.getItem(INSTANCE_COOLDOWN_KEY)
+    if (typeof localStorage === 'undefined') return
+    const raw = localStorage.getItem(INSTANCE_COOLDOWN_KEY)
     if (!raw) return
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object') return
@@ -587,15 +871,15 @@ function loadInstanceCooldowns(): void {
 
 function persistInstanceCooldowns(): void {
   try {
-    if (typeof sessionStorage === 'undefined') return
+    if (typeof localStorage === 'undefined') return
     const now = Date.now()
     const record: Record<string, number> = {}
     for (const [key, until] of instanceCooldownUntil) {
       if (until > now) record[key] = until
       else instanceCooldownUntil.delete(key)
     }
-    if (Object.keys(record).length === 0) sessionStorage.removeItem(INSTANCE_COOLDOWN_KEY)
-    else sessionStorage.setItem(INSTANCE_COOLDOWN_KEY, JSON.stringify(record))
+    if (Object.keys(record).length === 0) localStorage.removeItem(INSTANCE_COOLDOWN_KEY)
+    else localStorage.setItem(INSTANCE_COOLDOWN_KEY, JSON.stringify(record))
   } catch {
     /* storage disabled: keep memory-only cooldowns */
   }
@@ -642,6 +926,27 @@ async function getJson<T>(
 ): Promise<T | null> {
   if (signal?.aborted) return null
   if (instance && isInstanceCooling(instance)) return null
+  const startedAt = Date.now()
+  const external = /^https?:\/\//i.test(url)
+  const hostLabel = (() => {
+    try {
+      return new URL(url).host
+    } catch {
+      return url.slice(0, 80)
+    }
+  })()
+  const logHttpFailure = (step: string, extra: Record<string, unknown> = {}) => {
+    trace('http:fail', { step, host: hostLabel, ms: Date.now() - startedAt, ...extra })
+  }
+  const noteNetworkFailure = () => {
+    networkFailures++
+    if (instance) coolDownInstance(instance)
+  }
+  if (external && Date.now() < proxyDownUntil) {
+    logHttpFailure('/api/proxy', { reason: 'relay is in cooldown after earlier failure' })
+    noteNetworkFailure()
+    return null
+  }
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -652,33 +957,83 @@ async function getJson<T>(
   signal?.addEventListener('abort', onAbort)
   const noteFailure = (status?: number) => {
     networkFailures++
-    if (!instance) return
     // A losing race or user cancellation aborts the request; that is not a dead host.
     if (!timedOut && signal?.aborted) {
       const reason = (signal as AbortSignal & { reason?: unknown }).reason
       if (reason !== 'timeout') return
     }
-    if (status === undefined || status === 401 || status === 403 || status === 429 || status >= 500) {
+    if (!instance) return
+    if (
+      status === undefined ||
+      status === 401 ||
+      status === 403 ||
+      status === 404 ||
+      status === 410 ||
+      status === 429 ||
+      status >= 500
+    ) {
       coolDownInstance(instance)
     }
   }
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
+    // External provider calls go through the same-origin relay; backend routes are already local.
+    const requestUrl = external ? `${PROXY_ENDPOINT}?url=${encodeURIComponent(url)}` : url
+    const res = await fetch(requestUrl, { signal: controller.signal, headers: { Accept: 'application/json' } })
     if (!res.ok) {
+      // A missing relay route (static host) answers with an HTML page or 405/501: stop asking it
+      // for a while. A JSON error body came from the relay itself (an upstream 4xx/5xx).
+      logHttpFailure('http', { status: res.status })
+      if (external) {
+        const errorType = res.headers.get('content-type') ?? ''
+        if (!/json/i.test(errorType) || res.status === 405 || res.status === 501) {
+          proxyDownUntil = Date.now() + PROXY_DOWN_MS
+        }
+      }
       noteFailure(res.status)
+      return null
+    }
+    const contentType = res.headers.get('content-type') ?? ''
+    if (external && !/json/i.test(contentType)) {
+      // The host answered with a page (for example an SPA fallback) instead of the relay JSON.
+      logHttpFailure('/api/proxy', { reason: 'non-JSON response', status: res.status, contentType })
+      proxyDownUntil = Date.now() + PROXY_DOWN_MS
+      noteFailure()
       return null
     }
     let data: (T & { error?: unknown }) | null
     try {
       data = (await res.json()) as (T & { error?: unknown }) | null
     } catch {
+      logHttpFailure('json-parse', { status: res.status })
       noteFailure()
       return null
     }
+    if (!data || typeof data !== 'object') {
+      logHttpFailure('empty-body', { status: res.status })
+      return null
+    }
+    // The same-origin relay wraps upstream failures inside HTTP 200: count the failure and put a
+    // dead/gone mirror (404 / 410 / 502 / 503 / timeout) into its long cooldown right away.
+    if ('proxyError' in data && (data as { proxyError?: unknown }).proxyError === true) {
+      const upstreamStatus = (data as { status?: unknown }).status
+      logHttpFailure('/api/proxy', {
+        status: typeof upstreamStatus === 'number' ? upstreamStatus : null,
+        error: String((data as { error?: unknown }).error ?? 'proxyError'),
+      })
+      noteFailure(typeof upstreamStatus === 'number' ? upstreamStatus : undefined)
+      return null
+    }
     // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
-    if (!data || typeof data !== 'object' || 'error' in data) return null
+    if ('error' in data) {
+      logHttpFailure('provider-error-body', { error: String((data as { error?: unknown }).error).slice(0, 140) })
+      return null
+    }
     return data
-  } catch {
+  } catch (err) {
+    logHttpFailure(timedOut ? 'timeout' : 'network', {
+      timedOut,
+      error: String((err as { message?: string })?.message ?? err).slice(0, 140),
+    })
     noteFailure()
     return null
   } finally {
@@ -1112,6 +1467,7 @@ interface BackendTrack {
   artist?: string
   duration?: number
   thumbnail?: string
+  rawTitle?: string
 }
 
 /**
@@ -1132,6 +1488,74 @@ function backendToTrack(track: BackendTrack): Track | null {
   })
 }
 
+/** Real artwork URL a hub provider row carries, else the YouTube still for its video id. */
+function hubArtwork(videoId: string, thumbnail?: string, thumbs?: { url?: string; width?: number }[]): string | undefined {
+  const direct = typeof thumbnail === 'string' && /^https?:\/\//i.test(thumbnail) ? thumbnail : undefined
+  if (direct) return direct
+  let best: { url?: string; width?: number } | undefined
+  for (const thumb of thumbs ?? []) {
+    if (!thumb.url || !/^https?:\/\//i.test(thumb.url)) continue
+    if (!best || (thumb.width ?? 0) > (best.width ?? 0)) best = thumb
+  }
+  if (best?.url) return best.url
+  // Sharpest 16:9 still first; <Artwork> steps down to hq720/mqdefault if maxres is missing.
+  return /^[\w-]{11}$/.test(videoId) ? `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg` : undefined
+}
+
+/**
+ * Hub row mapper: keeps the provider's real thumbnail and parses the show / episode marker from
+ * the raw upload title, so multi-part shows group into one series card with real artwork.
+ */
+function hubToTrack(track: BackendTrack): Track | null {
+  if (!track.videoId || !track.title) return null
+  const id = `yt-${track.videoId}`
+  const raw = track.rawTitle || track.title
+  const info = parseEpisodeInfo(raw, track.artist)
+  const artwork = hubArtwork(track.videoId, track.thumbnail, undefined) ?? defaultCover(id)
+  return sanitizeTrack({
+    id,
+    title: track.title,
+    artist: track.artist || 'YouTube',
+    src: `${API_BASE}/stream?id=${track.videoId}`,
+    artwork,
+    duration: track.duration && track.duration > 0 ? track.duration : undefined,
+    online: true,
+    ...(info
+      ? {
+          series: info.series,
+          ...(info.episode !== null ? { episode: info.episode } : {}),
+          ...(info.episodeTitle ? { episodeTitle: info.episodeTitle } : {}),
+        }
+      : {}),
+  })
+}
+
+/** Hub mapper for an Invidious / Piped search entry: real thumbnail + episode metadata. */
+function hubEntryToTrack(entry: YouTubeEntry): Track | null {
+  const id = entry.videoId
+  if (!id || !VIDEO_ID.test(id) || !entry.title) return null
+  const trackId = `yt-${id}`
+  const { title, artist } = parseTrackTitle(entry.title, entry.channel)
+  const info = parseEpisodeInfo(entry.title, entry.channel)
+  const artwork = hubArtwork(id, undefined, entry.thumbnails) ?? defaultCover(trackId)
+  return sanitizeTrack({
+    id: trackId,
+    title,
+    artist,
+    src: backendStreamUrl(id),
+    artwork,
+    duration: typeof entry.duration === 'number' && entry.duration > 0 ? Math.round(entry.duration) : undefined,
+    online: true,
+    ...(info
+      ? {
+          series: info.series,
+          ...(info.episode !== null ? { episode: info.episode } : {}),
+          ...(info.episodeTitle ? { episodeTitle: info.episodeTitle } : {}),
+        }
+      : {}),
+  })
+}
+
 /** YouTube search through the local backend. `null` means the backend is unavailable. */
 async function backendSearch(
   query: string,
@@ -1139,17 +1563,22 @@ async function backendSearch(
   signal?: AbortSignal,
   targetDuration = 0,
   category = false,
+  hub = false,
 ): Promise<Track[] | null> {
   const params = new URLSearchParams({ q: query, limit: String(limit) })
   if (targetDuration > 0) params.set('duration', String(Math.round(targetDuration)))
   if (category) params.set('category', '1')
+  // Hub lookups keep long-form / non-music rows, so the backend must skip the music-only filter.
+  if (hub) params.set('hub', '1')
   const data = await getJson<{ tracks?: BackendTrack[] }>(
     `${API_BASE}/search?${params}`,
     BACKEND_TIMEOUT_MS,
     signal,
   )
   if (!Array.isArray(data?.tracks)) return null
-  return data.tracks.map(backendToTrack).filter((t): t is Track => t !== null)
+  return data.tracks
+    .map(hub ? hubToTrack : backendToTrack)
+    .filter((t): t is Track => t !== null)
 }
 
 /** Metadata for one video id from the local backend. `null` when the backend is unavailable. */
@@ -1584,10 +2013,13 @@ export async function searchHubTracks(query: string, limit = 12, signal?: AbortS
   if (signal?.aborted) return []
   let tracks: Track[] = []
   try {
-    const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
-    tracks = entries.map(youtubeEntryToTrack).filter((track): track is Track => track !== null)
-    if (tracks.length === 0 && (await backendAvailable())) {
-      tracks = (await backendSearch(query, limit, signal)) ?? []
+    // Same-origin backend first; public mirrors (through the relay) only fill in when it is absent.
+    if (await backendAvailable()) {
+      tracks = (await backendSearch(query, limit, signal, 0, false, true)) ?? []
+    }
+    if (tracks.length === 0) {
+      const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+      tracks = entries.map(hubEntryToTrack).filter((track): track is Track => track !== null)
     }
   } catch {
     return []
@@ -1627,10 +2059,13 @@ export async function searchHubChecked(
   const failuresBefore = networkFailures
   let tracks: Track[] = []
   try {
-    const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
-    tracks = entries.map(youtubeEntryToTrack).filter((track): track is Track => track !== null)
-    if (tracks.length === 0 && !signal?.aborted && (await backendAvailable())) {
-      tracks = (await backendSearch(query, limit, signal)) ?? []
+    // Same-origin backend first; public mirrors (through the relay) only fill in when it is absent.
+    if (await backendAvailable()) {
+      tracks = (await backendSearch(query, limit, signal, 0, false, true)) ?? []
+    }
+    if (tracks.length === 0 && !signal?.aborted) {
+      const entries = await firstNonEmpty([invidiousSearch(query, limit, signal), pipedSearch(query, limit, signal)])
+      tracks = entries.map(hubEntryToTrack).filter((track): track is Track => track !== null)
     }
   } catch {
     tracks = []
@@ -1718,8 +2153,28 @@ export { youtubeVideoId }
 export async function resolveYouTube(input: string): Promise<ImportResult | null> {
   const id = youtubeVideoId(input)
   if (!id) return null
-  // Local backend first (reliable, non-expiring); the public instances are the last resort.
-  const track = (await backendVideo(id)) ?? (await invidiousTrack(id)) ?? (await pipedTrack(id))
+  // Local backend (reliable, non-expiring) and the public instance families all run side by side:
+  // the first usable track wins instead of paying each provider's timeout one after another.
+  const attempts: Array<Promise<Track | null>> = [
+    backendAvailable()
+      .then((ok) => (ok ? backendVideo(id) : null))
+      .catch(() => null),
+    invidiousTrack(id).catch(() => null),
+    pipedTrack(id).catch(() => null),
+  ]
+  let track: Track | null = null
+  try {
+    track = await Promise.any(
+      attempts.map((task) =>
+        task.then((value) => {
+          if (!value) throw new Error('no track')
+          return value
+        }),
+      ),
+    )
+  } catch {
+    track = null
+  }
   return track ? { name: track.title, tracks: [track] } : null
 }
 
@@ -1749,6 +2204,11 @@ export interface SearchOptions {
    * resolver, which only need the YouTube provider pool.
    */
   skipOracles?: boolean
+  /**
+   * Return full-length provider rows only: do not fall back to the 30-second Deezer / iTunes
+   * preview catalogues when the full-length providers fail or return nothing.
+   */
+  fullLengthOnly?: boolean
   /** Skip the free metadata catalogue search and use only the existing provider chain. */
   skipMetadata?: boolean
   /**
@@ -1779,7 +2239,9 @@ async function searchOnlineRaw(
   // Never overwrite a non-empty cached answer with an empty result (a failed or aborted request);
   // a genuinely empty query may still be cached so it is not re-asked on every keystroke.
   const cacheResult = (tracks: Track[]): void => {
-    if (tracks.length > 0 || !hit?.value.length) put(key, tracks)
+    // Never cache an empty answer: a provider outage or timeout must not poison the query for
+    // the full cache lifetime and turn later play attempts into instant misses.
+    if (tracks.length > 0) put(key, tracks)
   }
 
   if (!signal) {
@@ -1881,19 +2343,44 @@ async function searchOnlineCheckedRaw(
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
   if (hit && !hit.stale) return { tracks: hit.value, failed: false }
   const failuresBefore = networkFailures
-  try {
-    const tracks = await runSearch(query, PAGE_LIMIT, signal, 0, {})
-    if (signal?.aborted) return { tracks: hit?.value ?? [], failed: false }
-    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
-    if (tracks.length === 0 && (offline || networkFailures > failuresBefore)) {
+  const load = async (requestSignal?: AbortSignal): Promise<{ tracks: Track[]; failed: boolean }> => {
+    try {
+      const tracks = await runSearch(query, PAGE_LIMIT, requestSignal, 0, {})
+      if (requestSignal?.aborted) return { tracks: hit?.value ?? [], failed: false }
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      if (tracks.length === 0 && (offline || networkFailures > failuresBefore)) {
+        return { tracks: hit?.value ?? [], failed: true }
+      }
+      if (tracks.length > 0) put(key, tracks)
+      return { tracks, failed: false }
+    } catch {
       return { tracks: hit?.value ?? [], failed: true }
     }
-    if (tracks.length > 0 || !hit?.value.length) put(key, tracks)
-    return { tracks, failed: false }
-  } catch {
-    return { tracks: hit?.value ?? [], failed: true }
   }
+  // Stale-while-revalidate: paint the stale rows at once and refresh in the background, exactly like
+  // `searchOnlineRaw`, so a repeated query never blocks the search UI on the network. Shared in-flight
+  // lookups also stop two components from issuing the same query twice.
+  if (!signal) {
+    let shared = checkedSearches.get(key)
+    if (!shared) {
+      shared = load()
+        .then((result) => result)
+        .finally(() => {
+          checkedSearches.delete(key)
+        })
+      checkedSearches.set(key, shared)
+    }
+    if (hit) {
+      void shared
+      return { tracks: hit.value, failed: false }
+    }
+    return shared
+  }
+  return load(signal)
 }
+
+/** In-flight checked searches, so identical lookups share one network round-trip. */
+const checkedSearches = new Map<string, Promise<{ tracks: Track[]; failed: boolean }>>()
 
 /** Search online with a failure flag, with current admin edits applied to every returned track. */
 export async function searchOnlineChecked(
@@ -1910,7 +2397,7 @@ const inflightSearches = new Map<string, Promise<Track[]>>()
 /** The cache key for a free-text lookup; size and target duration keep variants apart. */
 function searchCacheKey(query: string, limit: number, targetDuration = 0, options: SearchOptions = {}): string {
   const durationPart = targetDuration > 0 ? `:${Math.round(targetDuration)}` : ''
-  const flags = `${options.skipOracles ? ':fast' : ''}${options.skipMetadata ? ':yt' : ''}${options.category ? ':cat' : ''}`
+  const flags = `${options.skipOracles ? ':fast' : ''}${options.skipMetadata ? ':yt' : ''}${options.fullLengthOnly ? ':full' : ''}${options.category ? ':cat' : ''}`
   return `search:${limit}${durationPart}${flags}:${query.trim().toLowerCase()}`
 }
 
@@ -1994,6 +2481,70 @@ export function peekArtistOnline(artistName: string): Track[] | null {
 }
 
 /**
+ * Let a primary provider finish inside `graceMs`; only when it is slow or empty does the fallback
+ * provider run, racing it. The first non-empty answer wins, so a hung backend or lagging mirror can
+ * never hold a search past the fallback's own timeout.
+ */
+function raceProvider(
+  primary: () => Promise<Track[]>,
+  fallback: () => Promise<Track[]>,
+  graceMs: number,
+  signal?: AbortSignal,
+): Promise<Track[]> {
+  if (signal?.aborted) return Promise.resolve([])
+  return new Promise<Track[]>((resolve) => {
+    let settled = false
+    let primaryDone = false
+    let fallbackStarted = false
+    let fallbackDone = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onAbort = () => finish([])
+    const finish = (rows: Track[]) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      resolve(rows)
+    }
+    const maybeEmpty = () => {
+      // Wait for the primary backend to settle instead of discarding a slow but successful
+      // yt-dlp result just because the public fallback answered empty quickly.
+      if (primaryDone && fallbackDone) finish([])
+    }
+    const runFallback = () => {
+      if (fallbackStarted || settled) return
+      fallbackStarted = true
+      if (timer !== undefined) clearTimeout(timer)
+      void fallback()
+        .then((rows) => {
+          fallbackDone = true
+          if (rows.length > 0) finish(rows)
+          else maybeEmpty()
+        })
+        .catch(() => {
+          fallbackDone = true
+          maybeEmpty()
+        })
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(runFallback, graceMs)
+    void primary()
+      .then((rows) => {
+        primaryDone = true
+        if (rows.length > 0) finish(rows)
+        else runFallback()
+      })
+      .catch(() => {
+        primaryDone = true
+        runFallback()
+      })
+  })
+}
+
+/** How long the local yt-dlp backend may take before public providers race it. */
+const BACKEND_RACE_GRACE_MS = 700
+
+/**
  * The provider chain behind any search: local backend first, then public YouTube, Audius, and the
  * preview catalogues. Returns the raw provider rows before oracle promotion / normalisation, so an
  * artist lookup can run several queries through the same chain without paying for oracles per query.
@@ -2004,27 +2555,37 @@ async function providerTracks(
   signal?: AbortSignal,
   targetDuration = 0,
   category = false,
+  fullLengthOnly = false,
 ): Promise<Track[]> {
   if (signal?.aborted) return []
   // Only ask the local extractor when its health probe says it is there: a static deploy otherwise
   // waits out the whole backend timeout on every single search.
+  let youtube: Track[] = []
   if (await backendAvailable()) {
-    // Use the same-origin backend only. Racing the public browser providers here was the source of
-    // the production CORS errors (`yewtu.be`, `invidious.nerdvpn.de`, `inv.nadeko.net`).
-    const fromBackend = await backendSearch(query, limit, signal, targetDuration, category)
-    if (fromBackend && fromBackend.length > 0) return fromBackend
+    // The fast yt-dlp backend still wins normally; when it runs slow, the public YouTube pool
+    // (through the same-origin relay) races it instead of waiting out the whole backend timeout.
+    youtube = await raceProvider(
+      async () => (await backendSearch(query, limit, signal, targetDuration, category)) ?? [],
+      () => youtubeSearch(query, limit, signal, targetDuration, category),
+      BACKEND_RACE_GRACE_MS,
+      signal,
+    )
   } else {
-    const youtube = await youtubeSearch(query, limit, signal, targetDuration, category)
-    if (youtube.length > 0) return youtube
+    youtube = await youtubeSearch(query, limit, signal, targetDuration, category)
   }
-  const audius = await audiusSearch(query, limit, signal)
-  if (audius.length > 0) return audius
-  // The two free preview catalogues, cast against the widest regional net: iTunes surfaces many
-  // Uzbek / Russian releases Deezer's search misses, and `normalizeResults` folds any overlap.
-  const [deezer, itunes] = await Promise.all([
-    searchTracks(query, limit, signal),
-    itunesSearch(query, limit, signal),
+  if (youtube.length > 0 || signal?.aborted) return youtube
+  // Fallback catalogues race in parallel instead of one after another, so a dead Audius node or
+  // slow Deezer/iTunes never adds its whole timeout in front of the others. A full-length-only
+  // lookup (the full-length resolver) never falls back to the 30-second preview catalogues.
+  if (fullLengthOnly) {
+    return audiusSearch(query, limit, signal).catch(() => [] as Track[])
+  }
+  const [audius, deezer, itunes] = await Promise.all([
+    audiusSearch(query, limit, signal).catch(() => [] as Track[]),
+    searchTracks(query, limit, signal).catch(() => [] as Track[]),
+    itunesSearch(query, limit, signal).catch(() => [] as Track[]),
   ])
+  if (audius.length > 0) return audius
   return [...deezer, ...itunes]
 }
 
@@ -2045,7 +2606,14 @@ async function runSearch(
   // Discovery mixes skip the catalogues: their provider pool is already relevance-ranked, and
   // waiting on metadata delays playback start for no gain.
   if (options.skipOracles) {
-    const tracks = await providerTracks(query, limit, signal, targetDuration, options.category)
+    const tracks = await providerTracks(
+      query,
+      limit,
+      signal,
+      targetDuration,
+      options.category,
+      options.fullLengthOnly === true,
+    )
     return normalizeResults(tracks, limit, query)
   }
   // Category queries describe a section, not a song, so the literal metadata term filter would

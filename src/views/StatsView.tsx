@@ -6,6 +6,7 @@ import { Artwork } from '@/components/player/Artwork'
 import { RecapModal } from '@/components/stats/RecapModal'
 import { CoverArt } from '@/components/ui/CoverArt'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { artistHref } from '@/lib/artists'
 import { tCount, useT } from '@/lib/i18n'
 import {
@@ -58,11 +59,17 @@ function ArtistAvatar({ name, className = '' }: { name: string; className?: stri
   if (src && src !== failedSrc) {
     return (
       <img
-        src={src}
+        src={imageSrc(src)}
         alt=""
         draggable={false}
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, src)) {
+            setFailedSrc(src)
+            onError()
+          }
+        }}
         onError={() => {
           setFailedSrc(src)
           onError()

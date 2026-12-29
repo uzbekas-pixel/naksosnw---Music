@@ -71,6 +71,11 @@ export function AmbientVideoPlayer({
       enablejsapi: '1',
       fs: '0',
       iv_load_policy: '3',
+      // Keep captions / subtitles off and hide the player's own chrome while it sits behind lyrics.
+      cc_load_policy: '0',
+      cc_lang_pref: 'xx',
+      autohide: '1',
+      showinfo: '0',
       loop: '1',
       playlist: match.videoId,
     })
@@ -99,14 +104,24 @@ export function AmbientVideoPlayer({
       const markState = (state: number) => {
         sampleRef.current.alive = true
         sampleRef.current.playing = state === 1
-        if (state !== 1) return
+        if (state !== 1) {
+          // Paused, buffering or ended: hide the embed at once so YouTube's pause overlay, end-screen
+          // recommendation cards and "more videos" shelf never show through the lyrics backdrop.
+          stalledSinceRef.current = null
+          progressRef.current.lastAt = performance.now()
+          setVisible(false)
+          if (state === 0) {
+            // Loop cleanly ourselves: rewind and restart before the end screen can take over.
+            post('seekTo', [0, true])
+            post('playVideo')
+          }
+          return
+        }
         const now = performance.now()
         stalledSinceRef.current = null
-        if (!progressRef.current.started) {
-          progressRef.current.started = true
-          progressRef.current.lastTime = sampleRef.current.time
-          progressRef.current.lastAt = now
-        }
+        progressRef.current.started = true
+        progressRef.current.lastTime = sampleRef.current.time
+        progressRef.current.lastAt = now
         setVisible(true)
       }
       if (msg.event === 'onStateChange' && typeof msg.info === 'number') {
@@ -134,7 +149,7 @@ export function AmbientVideoPlayer({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [markUnavailable])
+  }, [markUnavailable, post])
 
   // Sync play/pause with the audio player, only seek on large drift, and reject a video whose
   // currentTime stays frozen (or that never starts) while the song is playing.
@@ -214,8 +229,13 @@ export function AmbientVideoPlayer({
       )
     }
     sendListening()
+    // Ask the embedded player to drop its captions module too (belt-and-braces with cc_load_policy=0).
+    const hideCaptions = () => post('unloadModule', ['captions'])
+    hideCaptions()
     window.setTimeout(sendListening, 400)
+    window.setTimeout(hideCaptions, 500)
     window.setTimeout(sendListening, 1200)
+    window.setTimeout(hideCaptions, 1400)
     window.clearTimeout(startTimerRef.current)
     startTimerRef.current = window.setTimeout(() => {
       const sample = sampleRef.current
@@ -245,16 +265,22 @@ export function AmbientVideoPlayer({
           referrerPolicy="strict-origin-when-cross-origin"
           onLoad={onLoad}
           onError={markUnavailable}
+          inert
           className="pointer-events-none h-full w-full border-0"
-          style={{ filter: 'blur(10px) brightness(0.5)', transform: 'scale(1.15)' }}
+          style={{ filter: 'blur(14px) brightness(0.45) saturate(0.92)', transform: 'scale(1.24)', pointerEvents: 'none' }}
         />
       </div>
       {/* Balanced dark vignette keeps white controls and synced lyrics crisp over bright scenes. */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          background: 'radial-gradient(ellipse at center, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.78) 100%)',
+          background: 'radial-gradient(ellipse at center, rgba(0,0,0,0.56) 0%, rgba(0,0,0,0.8) 100%)',
         }}
+      />
+      {/* Soft inner shadow masks the iframe edges where player corner cards could peek in. */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{ boxShadow: 'inset 0 0 140px 48px rgba(0,0,0,0.72)' }}
       />
     </div>
   )

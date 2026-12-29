@@ -18,7 +18,6 @@ import { scorePortraitImage } from '@/services/portraitQuality'
  * the components fall back to their generated / initial artwork.
  */
 
-const DEEZER_API = 'https://api.deezer.com'
 /**
  * Bumped whenever the stored entry shape or lookup logic changes. Old-version entries (including
  * stale misses / dead URLs cached by earlier builds) are never read again and are dropped on sight.
@@ -39,10 +38,6 @@ interface DeezerArtistHit {
   nb_fan?: number
   nb_album?: number
   rank?: number
-}
-
-interface DeezerArtistSearch {
-  data?: DeezerArtistHit[]
 }
 
 interface RankedHit {
@@ -318,61 +313,6 @@ async function fetchSiteHits(query: string, signal: AbortSignal): Promise<Deezer
   }
 }
 
-async function fetchDeezerHits(query: string, signal: AbortSignal): Promise<DeezerArtistHit[] | null> {
-  try {
-    const res = await fetch(`${DEEZER_API}/search/artist?q=${encodeURIComponent(query)}&limit=10`, {
-      signal,
-      headers: { Accept: 'application/json' },
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as DeezerArtistSearch | null
-    return Array.isArray(data?.data) ? data.data : []
-  } catch {
-    return null
-  }
-}
-
-let jsonpSeq = 0
-
-/**
- * JSONP fallback for the Deezer artist search. Deezer's API does not send
- * `Access-Control-Allow-Origin`, so a cross-origin browser `fetch` always rejects; its `output=jsonp`
- * mode loads the same JSON through a `<script>` tag, which CORS does not block.
- */
-function fetchDeezerHitsJsonp(query: string, timeoutMs: number): Promise<DeezerArtistHit[] | null> {
-  return new Promise((resolve) => {
-    if (typeof document === 'undefined') {
-      resolve(null)
-      return
-    }
-    const callbackName = `__monolithDeezerArtist${++jsonpSeq}`
-    const script = document.createElement('script')
-    const win = window as unknown as Record<string, unknown>
-    let timer = 0
-    let done = false
-    const finish = (hits: DeezerArtistHit[] | null) => {
-      if (done) return
-      done = true
-      window.clearTimeout(timer)
-      script.remove()
-      try {
-        delete win[callbackName]
-      } catch {
-        win[callbackName] = undefined
-      }
-      resolve(hits)
-    }
-    win[callbackName] = (data: DeezerArtistSearch | null) => {
-      finish(Array.isArray(data?.data) ? data.data : [])
-    }
-    timer = window.setTimeout(() => finish(null), timeoutMs)
-    script.onerror = () => finish(null)
-    script.async = true
-    script.src = `${DEEZER_API}/search/artist?q=${encodeURIComponent(query)}&limit=10&output=jsonp&callback=${callbackName}`
-    document.head.appendChild(script)
-  })
-}
-
 async function fetchArtistPortraitCandidates(name: string): Promise<string[]> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
@@ -381,11 +321,10 @@ async function fetchArtistPortraitCandidates(name: string): Promise<string[]> {
     const byUrl = new Map<string, CandidateEntry>()
     for (const query of queryVariants(name)) {
       if (controller.signal.aborted) break
-      const hits =
-        (await fetchSiteHits(query, controller.signal)) ??
-        (await fetchDeezerHits(query, controller.signal)) ??
-        (await fetchDeezerHitsJsonp(query, TIMEOUT_MS))
-      if (!hits) continue
+      // Only the same-origin relay is used: direct Deezer fetches and JSONP both fail loudly in
+      // the browser (CORS / script errors), so a missing relay is a quiet miss instead.
+      const hits = await fetchSiteHits(query, controller.signal)
+      if (!hits || hits.length === 0) continue
       const ranked = rankHits(hits, name)
       for (const hit of ranked) {
         if (hit.nameScore > bestName) bestName = hit.nameScore

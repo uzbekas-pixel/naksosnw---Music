@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { Link } from 'react-router-dom'
 import { BADGES, type BadgeId } from '@/lib/badges'
 import { ActiveBadgeMark, PremiumBadge } from '@/components/premium/PremiumBadge'
+import { PremiumCountdown } from '@/components/premium/PremiumCountdown'
 import { ChatIcon, ImageIcon, SparkleIcon } from '@/components/icons-extra'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { useT, type TKey } from '@/lib/i18n'
@@ -43,6 +44,8 @@ export function PremiumView() {
   const [promoCode, setPromoCode] = useState('')
   const [promoError, setPromoError] = useState<TKey | null>(null)
   const [promoSuccess, setPromoSuccess] = useState('')
+  const [confirmCancel, setConfirmCancel] = useState(false)
+  const [cancelNotice, setCancelNotice] = useState('')
   const successTimer = useRef<number | null>(null)
 
   // Turn off promo-granted Premium when its time runs out, checked on mount and each minute.
@@ -61,19 +64,45 @@ export function PremiumView() {
     }
   }, [])
 
-  const onRedeem = (event: FormEvent) => {
+  const onRedeem = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setPromoError(null)
     setPromoSuccess('')
+    setCancelNotice('')
+    const before = usePremium.getState()
+    const wasActive = before.active && before.expiresAt != null && before.expiresAt > Date.now()
     const result = redeemPromo(normalizePromoCode(promoCode))
     if (!result.ok) {
-      setPromoError(result.error)
+      // `redeemPromo` is typed as a discriminated union; assert the failure shape so the
+      // editor and compiler agree even when narrowing is not applied.
+      setPromoError((result as { error?: TKey }).error ?? null)
       return
     }
     setPromoCode('')
-    setPromoSuccess(t('premium.redeem.success', { days: result.days }))
+    setConfirmCancel(false)
+    const date = new Date(result.expiresAt).toLocaleString([], {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    setPromoSuccess(
+      t(wasActive ? 'premium.redeem.successExtended' : 'premium.redeem.success', {
+        days: result.days,
+        date,
+      }),
+    )
     if (successTimer.current != null) window.clearTimeout(successTimer.current)
-    successTimer.current = window.setTimeout(() => setPromoSuccess(''), 6000)
+    successTimer.current = window.setTimeout(() => setPromoSuccess(''), 8000)
+  }
+
+  const onCancelPremium = () => {
+    usePremium.getState().cancelPremium()
+    setConfirmCancel(false)
+    setPromoError(null)
+    setPromoSuccess('')
+    setCancelNotice(t('premium.cancelled'))
   }
 
   const displayName = name?.trim() || email?.split('@')[0] || t('auth.account')
@@ -145,10 +174,64 @@ export function PremiumView() {
                 {active ? t('premium.statusActive') : t('premium.statusFree')}
               </span>
             </div>
-            {active && expiresAt != null && (
-              <p className="mt-2 text-xs font-medium text-accent">
-                {t('premium.until', { date: new Date(expiresAt).toLocaleDateString() })}
+            {cancelNotice && (
+              <p role="status" className="mt-3 break-words text-xs leading-relaxed text-dim">
+                {cancelNotice}
               </p>
+            )}
+            {active && expiresAt != null && (
+              <div className="mt-4 min-w-0 rounded-2xl border border-white/[0.07] bg-base/35 p-3 backdrop-blur-md sm:p-4">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 font-mono text-[10px] uppercase tracking-[0.16em] text-dim">
+                    {t('premium.countdown.title')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCancel(true)}
+                    aria-expanded={confirmCancel}
+                    className="inline-flex h-8 shrink-0 items-center rounded-full border border-red-400/25 bg-red-500/10 px-3 text-[11px] font-medium text-red-200 transition-colors hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 motion-reduce:transition-none"
+                  >
+                    {t('premium.cancel')}
+                  </button>
+                </div>
+                <PremiumCountdown expiresAt={expiresAt} />
+                <p className="mt-2 break-words text-[11px] leading-relaxed text-dim">
+                  {t('premium.until', {
+                    date: new Date(expiresAt).toLocaleString([], {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  })}
+                </p>
+                {confirmCancel && (
+                  <div
+                    role="alertdialog"
+                    aria-label={t('premium.cancel')}
+                    className="animate-fade mt-3 min-w-0 rounded-xl border border-red-400/30 bg-red-500/10 p-3 motion-reduce:animate-none"
+                  >
+                    <p className="break-words text-xs leading-relaxed text-fg">{t('premium.cancelConfirm')}</p>
+                    <div className="mt-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancel(false)}
+                        className="inline-flex h-9 min-w-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-medium text-fg transition-colors hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                      >
+                        {t('premium.cancelKeep')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onCancelPremium}
+                        className="inline-flex h-9 min-w-0 items-center justify-center rounded-full bg-red-500 px-4 text-xs font-medium text-white transition-transform duration-100 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300/70 motion-reduce:transition-none"
+                      >
+                        {t('premium.cancelYes')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

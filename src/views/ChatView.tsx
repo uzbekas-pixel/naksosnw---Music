@@ -45,7 +45,7 @@ import { ActiveBadgeMark, PremiumBadge } from '@/components/premium/PremiumBadge
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { analyzeVoicePeaks, WAVE_BAR_COUNT } from '@/services/voiceWaveform'
-import { CHAT_PARTNERS } from '@/lib/chatPartners'
+import { CHAT_PARTNERS, isPremiumPartner } from '@/lib/chatPartners'
 import { formatTime } from '@/lib/format'
 import { useT, type TKey, type Translator } from '@/lib/i18n'
 import { useChat, type ChatMessage } from '@/store/chat'
@@ -244,17 +244,21 @@ export function ChatView() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [infoOpen, setInfoOpen] = useState(false)
-  const partner = useMemo(() => CHAT_PARTNERS.find((p) => p.id === selectedId) ?? null, [selectedId])
+  const premiumPartners = useMemo(() => CHAT_PARTNERS.filter(isPremiumPartner), [])
+  const partner = useMemo(
+    () => premiumPartners.find((p) => p.id === selectedId) ?? null,
+    [premiumPartners, selectedId],
+  )
+  const trimmedQuery = query.trim().toLowerCase().replace(/^@/, '')
   const filteredPartners = useMemo(() => {
-    const q = query.trim().toLowerCase().replace(/^@/, '')
-    if (!q) return CHAT_PARTNERS
-    return CHAT_PARTNERS.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.handle.toLowerCase().includes(q),
+    if (!trimmedQuery) return premiumPartners
+    return premiumPartners.filter(
+      (p) =>
+        p.name.toLowerCase().includes(trimmedQuery) || p.handle.toLowerCase().includes(trimmedQuery),
     )
-  }, [query])
+  }, [premiumPartners, trimmedQuery])
   const messages: ChatMessage[] = selectedId ? (threads[selectedId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES
-  const canChat = selfPremium && partner?.premium === true
-  const partnerBlocked = selfPremium && partner !== null && !partner.premium
+  const canChat = selfPremium && partner !== null && isPremiumPartner(partner)
 
   const [text, setText] = useState('')
   const [pendingImage, setPendingImage] = useState<string | null>(null)
@@ -1539,17 +1543,7 @@ export function ChatView() {
   const editingTarget = editingId ? messages.find((item) => item.id === editingId) : undefined
 
   return (
-    <section className="relative mx-auto max-w-4xl overflow-x-hidden pb-10 pt-5" aria-label={t('chat.title')}>
-      <div className="mb-5 flex min-w-0 items-center gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-accent/15 text-accent">
-          <ChatIcon size={19} />
-        </span>
-        <div className="min-w-0">
-          <h1 className="truncate text-xl font-semibold tracking-tight text-fg">{t('chat.title')}</h1>
-          <p className="truncate text-xs text-dim">{t('chat.subtitle')}</p>
-        </div>
-      </div>
-
+    <section className="relative mx-auto max-w-4xl overflow-x-hidden pb-10 pt-2 md:pt-4" aria-label={t('chat.title')}>
       {/* Own Premium status banner, shown until Premium is active. */}
       {!selfPremium && (
         <div className="mb-4 rounded-2xl border border-accent/25 bg-accent/[0.06] p-4">
@@ -1573,16 +1567,27 @@ export function ChatView() {
         </div>
       )}
 
-      <div className="grid min-w-0 gap-3 md:grid-cols-[220px_minmax(0,1fr)]">
+      <div className="grid min-w-0 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
         {/* Partner list. On phones it fills the screen until a conversation is opened. */}
         <aside className={`min-w-0 ${selectedId ? 'hidden md:block' : 'block'}`}>
-          <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] backdrop-blur-md">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3">
-              <span className="min-w-0 truncate text-xs font-semibold uppercase tracking-[0.16em] text-dim">
+          <div className="overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl">
+            <div className="flex items-center gap-2.5 border-b border-line/60 px-4 py-3.5">
+              <span
+                aria-hidden="true"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent/10 text-accent"
+              >
+                <ChatIcon size={14} />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-[0.16em] text-dim">
                 {t('chat.partners')}
               </span>
+              {filteredPartners.length > 0 && (
+                <span className="tnum shrink-0 rounded-full border border-line/70 bg-fg/[0.03] px-2 py-0.5 font-mono text-[10px] text-dim">
+                  {filteredPartners.length}
+                </span>
+              )}
             </div>
-            <div className="border-b border-white/[0.06] p-2.5">
+            <div className="border-b border-line/60 p-3">
               <div className="relative min-w-0">
                 <SearchIcon
                   size={14}
@@ -1595,13 +1600,23 @@ export function ChatView() {
                   placeholder={t('chat.searchPlaceholder')}
                   aria-label={t('chat.searchPlaceholder')}
                   maxLength={80}
-                  className="h-9 w-full min-w-0 rounded-full border border-white/[0.08] bg-base/50 pl-8 pr-3 text-base text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:text-xs"
+                  className="h-10 w-full min-w-0 rounded-xl border border-line/70 bg-base/60 pl-9 pr-3 text-base text-fg placeholder:text-dim transition-[border-color,box-shadow] focus:border-accent/50 focus:ring-2 focus:ring-accent/20 focus:outline-none sm:text-xs"
                 />
               </div>
             </div>
-            <div className="divide-y divide-white/[0.06]">
+            <div className="divide-y divide-line/50">
               {filteredPartners.length === 0 && (
-                <p className="px-4 py-5 text-center text-xs text-dim">{t('chat.searchEmpty')}</p>
+                <div className="flex flex-col items-center gap-2 px-5 py-8 text-center">
+                  <span
+                    aria-hidden="true"
+                    className="grid h-10 w-10 place-items-center rounded-2xl border border-line/70 bg-fg/[0.03] text-dim"
+                  >
+                    {trimmedQuery ? <SearchIcon size={17} /> : <ChatIcon size={17} />}
+                  </span>
+                  <p className="max-w-[15rem] text-balance text-xs leading-relaxed text-dim">
+                    {trimmedQuery ? t('chat.searchEmpty') : t('chat.emptyPeople')}
+                  </p>
+                </div>
               )}
               {filteredPartners.map((item) => {
                 const active = item.id === selectedId
@@ -1610,10 +1625,16 @@ export function ChatView() {
                     key={item.id}
                     type="button"
                     onClick={() => openPartner(item.id)}
-                    className={`group flex w-full min-w-0 items-center gap-3 px-3.5 py-3 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 ${
-                      active ? 'bg-accent/10' : 'hover:bg-white/[0.04]'
+                    className={`group relative flex w-full min-w-0 items-center gap-3 px-3.5 py-3.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 ${
+                      active ? 'bg-accent/[0.09]' : 'hover:bg-fg/[0.04]'
                     }`}
                   >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-accent"
+                      />
+                    )}
                     <ProfileAvatar
                       name={item.name}
                       className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-white/10"
@@ -1625,13 +1646,8 @@ export function ChatView() {
                         {item.premium && item.badge && <PremiumBadge id={item.badge} />}
                       </span>
                       <span className="mt-1 flex min-w-0 items-center gap-1.5">
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.premium ? 'bg-accent' : 'bg-dim/50'}`}
-                        />
-                        <span className="truncate text-[11px] text-dim">
-                          {item.premium ? t('chat.premiumTag') : t('chat.freeTag')}
-                        </span>
+                        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                        <span className="truncate text-[11px] text-dim">{t('chat.premiumTag')}</span>
                       </span>
                     </span>
                   </button>
@@ -1643,18 +1659,21 @@ export function ChatView() {
 
         {/* Conversation panel. On desktop it always shows; on phones only after opening a chat. */}
         <div
-          className={`min-w-0 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] backdrop-blur-md ${
+          className={`min-w-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl ${
             selectedId
               ? 'flex h-[min(72dvh,660px)] min-h-[380px]'
               : 'hidden h-[min(72dvh,660px)] min-h-[380px] md:flex'
           }`}
         >
           {!partner ? (
-            <div className="flex min-h-[260px] flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.04] text-dim">
-                <ChatIcon size={19} />
+            <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+              <span
+                aria-hidden="true"
+                className="grid h-12 w-12 place-items-center rounded-2xl border border-line/70 bg-fg/[0.03] text-dim"
+              >
+                <ChatIcon size={20} />
               </span>
-              <p className="max-w-xs text-sm text-dim">{t('chat.pickPartner')}</p>
+              <p className="max-w-xs text-balance text-sm leading-relaxed text-dim">{t('chat.pickPartner')}</p>
             </div>
           ) : (
             <>
@@ -1850,29 +1869,6 @@ export function ChatView() {
                     {t('chat.pinnedCount', { n: pinnedMessages.length })}
                   </span>
                 </button>
-              )}
-
-              {/* Partner free-plan gate: both sides need Premium to message. */}
-              {partnerBlocked && (
-                <div className="m-3 shrink-0 rounded-2xl border border-accent/25 bg-accent/[0.06] p-4 sm:m-4">
-                  <div className="flex items-start gap-3">
-                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
-                      <SparkleIcon size={16} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-fg">
-                        {t('chat.needPartnerPremium.title', { name: partner.name })}
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-dim">{t('chat.needPartnerPremium.body')}</p>
-                      <Link
-                        to="/premium"
-                        className="mt-3 inline-flex h-9 items-center rounded-full bg-accent px-4 text-xs font-medium text-on-accent transition-transform duration-100 hover:brightness-110 active:scale-[0.98] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                      >
-                        {t('chat.goPremium')}
-                      </Link>
-                    </div>
-                  </div>
-                </div>
               )}
 
               {/* Message list: the only scrollable part of the bounded chat pane. */}

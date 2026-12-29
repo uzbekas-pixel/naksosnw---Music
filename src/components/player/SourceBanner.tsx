@@ -3,6 +3,7 @@ import { t as translate, useT } from '@/lib/i18n'
 import { SMART_PLAYLIST_TITLE, isSmartPlaylistId } from '@/lib/smartPlaylists'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
+import { startMyWave } from '@/services/myWave'
 import type { Album, Playlist, QueueContext } from '@/data/types'
 
 /** Human-readable name of the queue's origin: a library, playlist, album or search query. */
@@ -123,7 +124,14 @@ export function SourceBanner({ className = '' }: { className?: string }) {
       {dismissible && (
         <button
           type="button"
-          onClick={() => usePlayer.getState().resetToLibrary()}
+          onClick={() => {
+            // Dismissing the active context pill re-anchors playback to the listener's My Wave.
+            // If My Wave cannot be started (empty library / no picks yet), fall back to the
+            // library queue as before.
+            void startMyWave().then((result) => {
+              if (result !== 'started') usePlayer.getState().resetToLibrary()
+            })
+          }}
           aria-label={t('nowPlaying.exitToLibrary')}
           title={t('nowPlaying.exitToLibrary')}
           className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-dim transition-colors duration-100 hover:bg-fg/[0.1] hover:text-fg"

@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { HeartIcon } from '@/components/icons'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
 import { TrackList } from '@/components/tracklist/TrackList'
 import { TrackListHeader } from '@/components/tracklist/TrackListHeader'
@@ -24,7 +26,19 @@ export function LikedView() {
   if (tracks.length === 0) {
     return (
       <section className="pt-5">
-        <EmptyState title={t('liked.empty.title')} body={t('liked.empty.body')} />
+        <EmptyState
+          icon={<HeartIcon size={20} />}
+          title={t('liked.empty.title')}
+          body={t('liked.empty.body')}
+          action={
+            <Link
+              to="/"
+              className="inline-flex h-10 items-center rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+            >
+              {t('empty.explore')}
+            </Link>
+          }
+        />
       </section>
     )
   }

@@ -1,24 +1,22 @@
 import type { Track } from '@/data/types'
 import { searchHubChecked } from '@/services/discovery'
+import { groupHubCards, type HubCard, type HubItem, type HubKind } from '@/services/hubSeries'
 import { peek, put } from '@/services/onlineCache'
 import { useLibrary } from '@/store/library'
 import { useOnlineTracks } from '@/store/onlineTracks'
 import type { Language } from '@/store/settings'
 
-/** The three hub media kinds. */
-export type HubKind = 'podcasts' | 'audiobooks' | 'cartoons'
+export type { HubCard, HubItem, HubKind, HubPart, HubSeries } from '@/services/hubSeries'
+
 /** Active Hub tab: one kind, or `all` for a merged view. */
 export type HubTab = 'all' | HubKind
 
 export const HUB_KINDS: HubKind[] = ['podcasts', 'audiobooks', 'cartoons']
 
-export interface HubItem {
-  track: Track
-  kind: HubKind
-}
-
 export interface HubOutcome {
   items: HubItem[]
+  /** Unified cards: one series card per multi-part show, single cards for the rest. */
+  cards: HubCard[]
   /** True when no online or local items could be produced (outage / offline with no saved items). */
   failed: boolean
   /** True when items came from the local library / saved tracks as an offline or outage fallback. */
@@ -31,7 +29,7 @@ export interface HubSearchRequest {
   query: string
   tab: HubTab
   language: Language
-  /** Per-kind result cap (default 12). */
+  /** Per-kind result cap (default 12; a text search asks for more to collect all episodes). */
   limit?: number
   signal?: AbortSignal
 }
@@ -46,12 +44,14 @@ const QUERIES: Record<Language, Record<HubKind, string>> = {
 /** Cached provider results stay fresh for five minutes (sessionStorage via onlineCache). */
 const HUB_TTL_MS = 5 * 60 * 1000
 const DEFAULT_LIMIT = 12
+/** A typed search asks for more rows per kind so a multi-part show brings all its episodes. */
+const QUERY_LIMIT = 20
 
 const KIND_PATTERNS: Record<HubKind, RegExp> = {
   podcasts: /(podcast|podkast|подкаст|episode|выпуск|ep\.?\s*\d|radio show|talk show)/i,
   audiobooks: /(audiobook|audio book|аудиокниг|аудиокнига|chapter|глава|книга|\bbook\b)/i,
   cartoons:
-    /(cartoon|multfilm|multik|мультфильм|мультик|мультсериал|animation|animated|disney|pixar|soundtrack|саундтрек|песн[яи] из)/i,
+    /(cartoon|multfilm|multik|мультфильм|мультик|мультсериал|animation|animated|disney|pixar|soundtrack|саундтрек|песн[яи] из|fiksiki|фиксик)/i,
 }
 
 function isOffline(): boolean {
@@ -88,7 +88,7 @@ function mergeTracks(lists: Track[][], limit: number): Track[] {
 /**
  * One kind for one query: fresh cache first, then the scoped provider query (e.g. `query podcast
  * episode`). When a specific query is too narrow for the scoped query, the plain query is tried
- * too so broad matches still appear. Failed requests are never cached.
+ * too so broad and multi-part matches still appear. Failed requests are never cached.
  */
 async function fetchKind(
   kind: HubKind,
@@ -105,7 +105,9 @@ async function fetchKind(
   if (signal?.aborted) return { tracks: hit?.value ?? [], failed: false }
   let tracks = primary.tracks
   let failed = primary.failed
-  if (query && tracks.length < 2) {
+  // A typed query may span several episodes with different wording, so widen to the plain query
+  // unless the scoped query already returned a healthy batch.
+  if (query && tracks.length < 4) {
     const broad = await searchHubChecked(query, limit, signal)
     if (signal?.aborted) return { tracks: hit?.value ?? [], failed: false }
     if (broad.tracks.length > 0) {
@@ -190,22 +192,30 @@ function interleave(groups: HubItem[][], cap: number): HubItem[] {
   return out
 }
 
+function makeOutcome(
+  items: HubItem[],
+  flags: { failed: boolean; localFallback: boolean; offline: boolean },
+): HubOutcome {
+  return { items, cards: groupHubCards(items), ...flags }
+}
+
 /**
  * Search the Hub for one tab (All, Podcasts, Audiobooks, Cartoon Songs) and query. With no query
  * the curated per-language catalog queries load. Every kind query is category-scoped, results are
  * cached for instant repeats, stale requests are dropped through `signal`, and when the device is
  * offline or the providers fail the local library / saved tracks are used as a graceful fallback.
+ * Matching multi-part shows are grouped into unified series cards (`cards`).
  */
 export async function searchHub(request: HubSearchRequest): Promise<HubOutcome> {
   const { query, tab, language, signal } = request
-  const limit = request.limit ?? DEFAULT_LIMIT
   const trimmed = query.trim()
+  const limit = trimmed ? Math.max(request.limit ?? DEFAULT_LIMIT, QUERY_LIMIT) : (request.limit ?? DEFAULT_LIMIT)
   const kinds = tab === 'all' ? HUB_KINDS : [tab]
   const offline = isOffline()
 
   if (offline) {
     const local = localFallback(tab, trimmed, limit)
-    return { items: local, failed: local.length === 0, localFallback: local.length > 0, offline: true }
+    return makeOutcome(local, { failed: local.length === 0, localFallback: local.length > 0, offline: true })
   }
 
   const settled = await Promise.all(
@@ -214,7 +224,7 @@ export async function searchHub(request: HubSearchRequest): Promise<HubOutcome> 
       return { kind, ...result }
     }),
   )
-  if (signal?.aborted) return { items: [], failed: false, localFallback: false, offline: false }
+  if (signal?.aborted) return { items: [], cards: [], failed: false, localFallback: false, offline: false }
 
   const anyFailed = settled.some((group) => group.failed)
   const groups = settled.map((group) => group.tracks.map((track) => ({ track, kind: group.kind })))
@@ -222,8 +232,8 @@ export async function searchHub(request: HubSearchRequest): Promise<HubOutcome> 
 
   if (onlineItems.length === 0) {
     const local = localFallback(tab, trimmed, limit)
-    if (local.length > 0) return { items: local, failed: false, localFallback: true, offline: false }
-    return { items: [], failed: true, localFallback: false, offline: false }
+    if (local.length > 0) return makeOutcome(local, { failed: false, localFallback: true, offline: false })
+    return makeOutcome([], { failed: true, localFallback: false, offline: false })
   }
 
   // A partial provider failure: append matching local items so the list stays useful.
@@ -236,9 +246,9 @@ export async function searchHub(request: HubSearchRequest): Promise<HubOutcome> 
         seen.add(item.track.id)
         onlineItems.push(item)
       }
-      return { items: onlineItems, failed: false, localFallback: true, offline: false }
+      return makeOutcome(onlineItems, { failed: false, localFallback: true, offline: false })
     }
   }
 
-  return { items: onlineItems, failed: false, localFallback: false, offline: false }
+  return makeOutcome(onlineItems, { failed: false, localFallback: false, offline: false })
 }

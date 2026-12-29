@@ -16,6 +16,7 @@ import { Artwork } from '@/components/player/Artwork'
 import { canvasToPngBlob, downloadBlob, loadArtwork, shareCardFile } from '@/components/share/lyricsCard'
 import { CoverArt } from '@/components/ui/CoverArt'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useArtworkPalette } from '@/hooks/useArtworkPalette'
 import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useSwipe } from '@/hooks/useSwipe'
@@ -86,11 +87,17 @@ function ArtistPortrait({ name, className = '' }: { name: string; className?: st
   if (show && src) {
     return (
       <img
-        src={src}
+        src={imageSrc(src)}
         alt=""
         draggable={false}
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, src)) {
+            setFailedSrc(src)
+            onError()
+          }
+        }}
         onError={() => {
           setFailedSrc(src)
           onError()

@@ -341,7 +341,10 @@ interface LyricRowItemProps {
   index: number
   row: LyricRow
   active: boolean
+  distance: number
   occurrence: number
+  /** Mobile compact/large lyrics stay static: no word sweep animation. */
+  wordSweep: boolean
   wordRefs: RefObject<(HTMLSpanElement | null)[]>
   registerRow: (index: number, element: HTMLButtonElement | null) => void
   onSeekRow: (row: LyricRow) => void
@@ -357,7 +360,9 @@ const LyricRowItem = memo(function LyricRowItem({
   index,
   row,
   active,
+  distance,
   occurrence,
+  wordSweep,
   wordRefs,
   registerRow,
   onSeekRow,
@@ -375,6 +380,7 @@ const LyricRowItem = memo(function LyricRowItem({
       type="button"
       onClick={handleClick}
       data-active={active ? 'true' : 'false'}
+      data-distance={distance}
       aria-current={active ? 'true' : undefined}
       className={`lyric-row block w-full py-2 text-center font-bold md:py-2.5 ${
         active ? 'text-fg' : 'text-dim max-md:text-fg/70'
@@ -385,7 +391,7 @@ const LyricRowItem = memo(function LyricRowItem({
           // A repeated line is drawn once; the `×N` badge keeps the repeat explicit while
           // the highlight spans every occurrence (see `buildRows`).
           <>
-            {active ? (
+            {active && wordSweep ? (
               tokens.map((token, k) => (
                 <span
                   key={`${index}-${occurrence}-${k}`}
@@ -437,12 +443,31 @@ const LyricRowItem = memo(function LyricRowItem({
 export function LyricsView({
   track,
   onSurfaceTap,
+  appearance = 'default',
 }: {
   track: Track
   /** Fired when the user taps empty lyric space (not a lyric row or action button). */
   onSurfaceTap?: () => void
+  /** Visual scale: compact fits the mobile artwork slot, large is the expanded lyrics view. */
+  appearance?: 'default' | 'compact' | 'large'
 }) {
   const t = useT()
+  const variantClass =
+    appearance === 'compact' ? 'lyrics-variant-compact' : appearance === 'large' ? 'lyrics-variant-large' : ''
+  // Mobile compact and expanded views share one static reading layout: a large fixed font, a
+  // short window of lines around the active one, and no auto-scroll or word-sweep motion.
+  const isMobileReading = appearance === 'compact' || appearance === 'large'
+  const horizontalPad =
+    appearance === 'compact'
+      ? 'px-4'
+      : appearance === 'large'
+        ? 'px-5'
+        : 'px-14 sm:px-16 md:px-16 lg:px-20 xl:px-24'
+  const rowGap =
+    appearance === 'compact' ? 'gap-1' : appearance === 'large' ? 'gap-3.5' : 'gap-2.5 sm:gap-3 md:gap-3'
+  // Mobile compact keeps the active line centred in the square slot; the expanded view rests it a
+  // little above centre so upcoming lines stay visible. Desktop keeps its existing ratio.
+  const activeRatio = appearance === 'compact' ? 0.5 : appearance === 'large' ? 0.38 : ACTIVE_RATIO
   const seek = usePlayer((s) => s.seek)
 
   // Tap-to-toggle for the compact mobile controls: ignore taps that land on a lyric row,
@@ -709,7 +734,7 @@ export function LyricsView({
       const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
       const target = Math.max(
         0,
-        Math.min(maxScroll, row.offsetTop + row.clientHeight / 2 - el.clientHeight * ACTIVE_RATIO),
+        Math.min(maxScroll, row.offsetTop + row.clientHeight / 2 - el.clientHeight * activeRatio),
       )
       const start = el.scrollTop
       const delta = target - start
@@ -735,7 +760,7 @@ export function LyricsView({
       }
       scrollFrame.current = requestAnimationFrame(step)
     },
-    [cancelScrollAnimation],
+    [cancelScrollAnimation, activeRatio],
   )
 
   // A manual touch/wheel scroll cancels the running interpolation and pauses auto-scroll; after a
@@ -770,6 +795,15 @@ export function LyricsView({
     }
   }, [rows, center, cancelScrollAnimation])
 
+  // Track change: drop any running scroll and return the lyrics to the very top so a new song
+  // never inherits the previous song's position. The first placement then eases/follows normally.
+  useLayoutEffect(() => {
+    cancelScrollAnimation()
+    if (containerRef.current) containerRef.current.scrollTop = 0
+    centeredOnce.current = false
+    activeRef.current = -1
+  }, [track.id, cancelScrollAnimation])
+
   useEffect(() => {
     activeRef.current = activeIndex
     if (activeIndex < 0 || !autoScroll.current) return
@@ -790,7 +824,7 @@ export function LyricsView({
         aria-live="polite"
         aria-busy="true"
         aria-label={t('lyrics.loading')}
-        className="mx-auto flex h-full w-full max-w-3xl flex-col items-center justify-center gap-4 px-14 sm:px-16 md:px-16 lg:px-20 xl:px-24"
+        className={`mx-auto flex h-full w-full max-w-3xl flex-col items-center justify-center gap-4 ${horizontalPad}`}
       >
         <span className="sr-only">{t('lyrics.loading')}</span>
         <div className="flex w-full flex-col items-center gap-3.5" aria-hidden="true">
@@ -833,28 +867,32 @@ export function LyricsView({
       </div>
     )
   } else if (rows) {
+    const visibleRows = rows.map((row, i) => ({ row, i }))
     body = (
       <div
         ref={containerRef}
         onClick={handleSurfaceClick}
-        className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
+        className={`relative h-full min-h-0 w-full overscroll-contain ${FADE_MASK} overflow-hidden`}
       >
         <div
-          className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 px-14 text-center sm:gap-3 sm:px-16 md:gap-3 md:px-16 lg:px-20 xl:px-24"
+          className={`mx-auto flex w-full max-w-3xl flex-col ${rowGap} ${horizontalPad} text-center ${isMobileReading ? 'lyric-flow-mobile' : ''}`}
           // Pad the flow so the first/last lines can reach their resting position at `ACTIVE_RATIO`
           // (higher than centre, leaving more room for upcoming lines below). The intro indicator is
           // the first child, in the flow above line 1, so the dots/countdown own their own slot and
-          // never overlap the lyrics.
-          style={{ paddingTop: panelHeight * ACTIVE_RATIO, paddingBottom: panelHeight * (1 - ACTIVE_RATIO) }}
+          // never overlap the lyrics. Mobile compact/large views use the same flow but keep the
+          // container unscrollable by hand; the highlight still glides smoothly between lines.
+          style={{ paddingTop: panelHeight * activeRatio, paddingBottom: panelHeight * (1 - activeRatio) }}
         >
           {introStage >= 0 && <IntroIndicator stage={introStage} />}
-          {rows.map((row, i) => (
+          {visibleRows.map(({ row, i }) => (
             <LyricRowItem
               key={`${row.time}-${i}`}
               index={i}
               row={row}
               active={i === activeIndex}
+              distance={activeIndex >= 0 ? Math.min(3, Math.abs(i - activeIndex)) : 3}
               occurrence={i === activeIndex && activeOccurrence >= 0 ? activeOccurrence : 0}
+              wordSweep={!isMobileReading}
               wordRefs={wordRefs}
               registerRow={registerRow}
               onSeekRow={seekRow}
@@ -868,9 +906,11 @@ export function LyricsView({
     body = (
       <div
         onClick={handleSurfaceClick}
-        className={`relative h-full min-h-0 w-full overflow-y-auto overscroll-contain ${FADE_MASK}`}
+        className={`relative h-full min-h-0 w-full overscroll-contain ${FADE_MASK} ${
+          isMobileReading ? 'flex flex-col justify-center overflow-hidden' : 'overflow-y-auto'
+        }`}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-14 pb-20 pt-10 text-center sm:px-16 md:px-16 lg:px-20 xl:px-24">
+        <div className={`mx-auto flex w-full max-w-3xl flex-col ${rowGap} ${horizontalPad} text-center ${isMobileReading ? '' : 'pb-20 pt-10'}`}>
           {playbackLyrics.durationMismatch && playbackLyrics.plain.length > 0 && (
             <p
               role="status"
@@ -879,7 +919,7 @@ export function LyricsView({
               {t('lyrics.mismatchPlain')}
             </p>
           )}
-          {playbackLyrics.plain.map((line, i) => (
+          {(isMobileReading ? playbackLyrics.plain.slice(0, 5) : playbackLyrics.plain).map((line, i) => (
             <p
               key={i}
               className="text-xl font-bold leading-[1.4] text-fg opacity-85 md:text-[clamp(1.35rem,2.1vw,2.25rem)]"
@@ -899,7 +939,7 @@ export function LyricsView({
   }
 
   return (
-    <div className="relative h-full w-full">
+    <div className={`relative h-full w-full ${variantClass}`}>
       <div className="relative z-10 h-full w-full">{body}</div>
 
       {/* Preview bar: the generated lyrics render live above and auto-calibrate in the background. */}

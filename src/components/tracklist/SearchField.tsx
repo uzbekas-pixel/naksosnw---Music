@@ -4,7 +4,7 @@ import { useT } from '@/lib/i18n'
 import { useLibrary } from '@/store/library'
 import { useOnlineSearch } from '@/store/search'
 import { useSettings, type Language } from '@/store/settings'
-import { useUi } from '@/store/ui'
+import { startMyWave } from '@/services/myWave'
 
 /**
  * Minimal local mirrors of the Web Speech API. The DOM lib does not reliably ship these, so the
@@ -83,7 +83,6 @@ export function SearchField() {
   const language = useSettings((s) => s.language)
   const query = useLibrary((s) => s.query)
   const setQuery = useLibrary((s) => s.setQuery)
-  const libraryOpen = useUi((s) => s.libraryOpen)
   const ref = useRef<HTMLInputElement>(null)
   const recognition = useRef<SpeechRecognitionInstance | null>(null)
   const recorder = useRef<MediaRecorder | null>(null)
@@ -106,13 +105,11 @@ export function SearchField() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Opening the search drawer should land the caret straight in the field, so the user can type
-  // without a second tap — the whole point of making search prominent in the header. `preventScroll`
-  // keeps the browser from scrolling the page to reveal the field mid-animation, which otherwise
-  // makes the header jump as the sheet slides up.
+  // Landing on the Search section puts the caret straight in the field, so the user can type
+  // without a second tap. `preventScroll` keeps mobile browsers from jumping while focusing.
   useEffect(() => {
-    if (libraryOpen) ref.current?.focus({ preventScroll: true })
-  }, [libraryOpen])
+    ref.current?.focus({ preventScroll: true })
+  }, [])
 
   // Errors are friendly but temporary: they clear themselves so the field stays tidy.
   useEffect(() => {
@@ -260,7 +257,7 @@ export function SearchField() {
   return (
     <div>
       <div className="relative">
-        <SearchIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-dim" />
+        <SearchIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-accent/80" />
         <input
           ref={ref}
           type="text"
@@ -286,9 +283,9 @@ export function SearchField() {
           placeholder={t('search.placeholder')}
           aria-label={t('search.aria')}
           // 16px on mobile prevents iOS from zooming the page on focus.
-          className={`h-11 w-full rounded-md border bg-raised pl-10 text-base text-fg shadow-sm outline-none transition-[border-color,box-shadow] placeholder:text-dim md:text-sm ${
+          className={`h-12 w-full rounded-xl border bg-base/60 pl-10 text-base text-fg outline-none transition-[border-color,box-shadow] placeholder:text-dim md:text-sm ${
             query ? 'pr-[4.75rem]' : 'pr-10'
-          } ${talking ? 'border-accent/60 ring-2 ring-accent/20' : 'border-line focus:border-accent/50 focus:ring-2 focus:ring-accent/25'}`}
+          } ${talking ? 'border-accent/60 ring-2 ring-accent/20' : 'border-line/70 focus:border-accent/50 focus:ring-2 focus:ring-accent/25'}`}
         />
         {query && (
           <button
@@ -298,8 +295,10 @@ export function SearchField() {
               setQuery('')
               useOnlineSearch.getState().clear()
               ref.current?.focus()
+              // Dismissing the active search re-anchors playback to My Wave.
+              void startMyWave()
             }}
-            className="absolute right-10 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center text-dim hover:text-fg"
+            className="absolute right-10 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
           >
             <CloseIcon size={16} />
           </button>
@@ -310,8 +309,8 @@ export function SearchField() {
           title={talking ? t('search.cancel') : t('search.listen')}
           aria-pressed={talking}
           onClick={toggleVoice}
-          className={`absolute right-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-sm transition-colors ${
-            talking ? 'text-accent' : 'text-dim hover:text-fg'
+          className={`absolute right-1.5 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+            talking ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.06] hover:text-fg'
           }`}
         >
           {/* Glow ring pulses only while the mic is live. */}
@@ -326,7 +325,7 @@ export function SearchField() {
       </div>
 
       {notice && (
-        <div role="status" aria-live="polite" className="animate-fade mt-2 rounded-sm border border-line bg-raised px-3 py-2 text-xs text-dim">
+        <div role="status" aria-live="polite" className="animate-fade mt-2 rounded-xl border border-line/70 bg-raised/70 px-3 py-2 text-xs text-dim">
           {notice}
         </div>
       )}
@@ -339,7 +338,7 @@ export function SearchField() {
             role="dialog"
             aria-modal="true"
             aria-label={t('search.listen')}
-            className="glass animate-fade relative flex w-full max-w-xs flex-col items-center gap-5 rounded-md px-6 py-8 text-center"
+            className="glass animate-fade relative flex w-full max-w-xs flex-col items-center gap-5 rounded-2xl border border-line/70 px-6 py-8 text-center"
           >
             <span className="relative grid h-28 w-28 place-items-center">
               <span className="absolute inset-0 animate-ping rounded-full bg-accent/20 motion-reduce:animate-none" />
@@ -365,7 +364,7 @@ export function SearchField() {
             <button
               type="button"
               onClick={() => stopCapture(true)}
-              className="rounded-sm border border-line bg-raised/70 px-4 py-2 text-sm font-medium text-fg transition-colors hover:border-accent/50 hover:text-accent"
+              className="rounded-full border border-line/70 bg-raised/70 px-4 py-2 text-sm font-medium text-fg transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
             >
               {t('search.cancel')}
             </button>

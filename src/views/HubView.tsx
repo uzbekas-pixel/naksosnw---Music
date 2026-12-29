@@ -1,11 +1,19 @@
-import { useEffect, useState, type ComponentType } from 'react'
-import { CloseIcon, NextIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
+import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { ChevronDownIcon, ChevronUpIcon, CloseIcon, NextIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
 import { BookIcon, CartoonIcon, PodcastIcon, PlusIcon } from '@/components/icons-extra'
 import { Artwork } from '@/components/player/Artwork'
 import { EmptyState } from '@/components/tracklist/EmptyState'
+import type { Track } from '@/data/types'
 import { formatTime } from '@/lib/format'
 import { useT, type TKey } from '@/lib/i18n'
-import { searchHub, type HubItem, type HubKind, type HubTab } from '@/services/hub'
+import {
+  searchHub,
+  type HubCard,
+  type HubItem,
+  type HubKind,
+  type HubSeries,
+  type HubTab,
+} from '@/services/hub'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
 
@@ -28,7 +36,8 @@ const TABS: HubTab[] = ['all', 'podcasts', 'audiobooks', 'cartoons']
 let lastHubTab: HubTab = 'all'
 
 const SKELETON_CARDS = [0, 1, 2, 3, 4, 5]
-const NO_ITEMS: HubItem[] = []
+const NO_CARDS: HubCard[] = []
+const NO_EXPANDED = new Set<string>()
 
 /** How long typing must pause before a live Hub lookup fires. */
 const SEARCH_DEBOUNCE_MS = 250
@@ -36,20 +45,321 @@ const SEARCH_DEBOUNCE_MS = 250
 interface LoadedState {
   /** Identifies the language + tab + debounced query + retry round this result belongs to. */
   key: string
-  items: HubItem[]
+  cards: HubCard[]
   failed: boolean
   localFallback: boolean
   offline: boolean
 }
 
+function cardMatchesQuery(card: HubCard, query: string): boolean {
+  if (card.type === 'single') {
+    return `${card.item.track.title} ${card.item.track.artist}`.toLowerCase().includes(query)
+  }
+  if (card.series.title.toLowerCase().includes(query)) return true
+  return card.series.parts.some((part) =>
+    `${part.track.title} ${part.track.artist}`.toLowerCase().includes(query),
+  )
+}
+
+/** A single episode / chapter / song card with its own real artwork. */
+function HubSingleCard({ item, queue, tab }: { item: HubItem; queue: Track[]; tab: HubTab }) {
+  const t = useT()
+  const currentId = usePlayer((s) => s.current?.id ?? null)
+  const playing = usePlayer((s) => s.status === 'playing')
+  const { track, kind } = item
+  const meta = KIND_META[kind]
+  const isCurrent = currentId === track.id
+  const isPlaying = isCurrent && playing
+  const playLabel = isPlaying ? t('action.pause') : t('action.play')
+
+  const play = () => {
+    const player = usePlayer.getState()
+    if (player.current?.id === track.id) {
+      player.togglePlay()
+      return
+    }
+    const index = queue.findIndex((entry) => entry.id === track.id)
+    player.playQueue(queue, index >= 0 ? index : 0, { type: 'hub', category: tab })
+  }
+
+  return (
+    <li
+      className={`hairline group flex min-w-0 gap-3 rounded-xl bg-raised/70 p-3 transition-colors duration-150 motion-reduce:transition-none ${
+        isCurrent ? 'border-accent/60 bg-accent/[0.06]' : 'hover:border-accent/40'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={play}
+        aria-label={`${playLabel} — ${track.title}`}
+        className="relative h-20 w-20 shrink-0 overflow-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:h-24 sm:w-24"
+      >
+        <Artwork track={track} className="h-full w-full" />
+        <span
+          aria-hidden="true"
+          className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
+            isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          {isPlaying ? <PauseIcon size={22} className="text-accent" /> : <PlayIcon size={22} className="text-white" />}
+        </span>
+      </button>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.1em] text-accent">
+            <meta.Icon size={11} className="shrink-0" />
+            {t(meta.badgeKey)}
+          </span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-dim">
+            {t(meta.detailKey)}
+          </span>
+          {typeof track.duration === 'number' && track.duration > 0 && (
+            <span className="tnum ml-auto shrink-0 font-mono text-[11px] text-dim">
+              {formatTime(track.duration)}
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={play}
+          className="mt-2 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+        >
+          <span className={`block text-sm font-medium leading-snug ${isCurrent ? 'text-accent' : 'text-fg'}`}>
+            <span className="line-clamp-2 break-words">{track.title}</span>
+          </span>
+        </button>
+        <p className="mt-1 truncate text-xs text-dim">{track.artist}</p>
+
+        <div className="mt-auto flex items-center gap-1 pt-2">
+          <button
+            type="button"
+            onClick={() => usePlayer.getState().playNext(track)}
+            aria-label={`${t('hub.playNext')} — ${track.title}`}
+            title={t('hub.playNext')}
+            className="grid h-8 w-8 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            <NextIcon size={15} className="shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={() => usePlayer.getState().addToQueue(track)}
+            aria-label={`${t('hub.addToQueue')} — ${track.title}`}
+            title={t('hub.addToQueue')}
+            className="grid h-8 w-8 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            <PlusIcon size={15} className="shrink-0" />
+          </button>
+        </div>
+      </div>
+    </li>
+  )
+}
+
+/** A unified series card: real cover, episode count, total time, Play all and an episode list. */
+function HubSeriesCard({
+  series,
+  tab,
+  expanded,
+  onToggle,
+}: {
+  series: HubSeries
+  tab: HubTab
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const t = useT()
+  const currentId = usePlayer((s) => s.current?.id ?? null)
+  const playing = usePlayer((s) => s.status === 'playing')
+  const meta = KIND_META[series.kind]
+  const tracks = useMemo(() => series.parts.map((part) => part.track), [series])
+  const activePart = series.parts.find((part) => part.track.id === currentId)
+  const isSeriesActive = Boolean(activePart)
+  const isSeriesPlaying = isSeriesActive && playing
+  const panelId = `hub-series-${series.id.replace(/[^a-zA-Z0-9_-]/g, '')}`
+  const lead = series.parts[0]
+  const artworkTrack: Track | undefined = lead
+    ? series.artwork
+      ? { ...lead.track, artwork: series.artwork }
+      : lead.track
+    : undefined
+
+  const playAll = () => {
+    const player = usePlayer.getState()
+    if (isSeriesActive) {
+      player.togglePlay()
+      return
+    }
+    if (tracks.length > 0) player.playQueue(tracks, 0, { type: 'hub', category: tab })
+  }
+
+  const playPart = (part: HubSeries['parts'][number]) => {
+    const player = usePlayer.getState()
+    if (player.current?.id === part.track.id) {
+      player.togglePlay()
+      return
+    }
+    const index = tracks.findIndex((track) => track.id === part.track.id)
+    player.playQueue(tracks, index >= 0 ? index : 0, { type: 'hub', category: tab })
+  }
+
+  if (!lead || !artworkTrack) return null
+
+  return (
+    <li className="min-w-0 md:col-span-2">
+      <article
+        className={`hairline overflow-hidden rounded-2xl bg-raised/70 transition-colors duration-150 motion-reduce:transition-none ${
+          isSeriesActive ? 'border-accent/50 bg-accent/[0.04]' : ''
+        }`}
+      >
+        <div className="flex min-w-0 gap-3 p-3 sm:gap-4 sm:p-4">
+          <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl sm:h-28 sm:w-28">
+            <Artwork track={artworkTrack} className="h-full w-full" />
+            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] font-medium text-white ring-1 ring-white/15">
+              {series.parts.length}
+            </span>
+          </div>
+
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.1em] text-accent">
+                <meta.Icon size={11} className="shrink-0" />
+                {t(meta.badgeKey)}
+              </span>
+              <span className="text-[11px] text-dim">
+                {t('hub.episodesCount', { count: series.parts.length })}
+              </span>
+              {series.hasDuration && (
+                <span className="tnum font-mono text-[11px] text-dim">
+                  {t('hub.totalDuration', { duration: formatTime(series.totalDuration) })}
+                </span>
+              )}
+            </div>
+
+            <h3 className="mt-1.5 min-w-0 break-words text-base font-semibold leading-snug text-fg sm:text-lg">
+              <span className="line-clamp-2">{series.title}</span>
+            </h3>
+            {activePart && (
+              <p className="mt-0.5 truncate text-xs text-accent/85">
+                {activePart.episodeNumber !== null
+                  ? `${t('hub.episodeNumber', { number: activePart.episodeNumber })} · `
+                  : ''}
+                {activePart.label || activePart.track.title}
+              </p>
+            )}
+
+            <div className="mt-auto flex flex-wrap items-center gap-2 pt-2.5">
+              <button
+                type="button"
+                onClick={playAll}
+                aria-label={`${isSeriesPlaying ? t('action.pause') : t('hub.playAll')} — ${series.title}`}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3.5 text-xs font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              >
+                {isSeriesPlaying ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+                <span>{isSeriesPlaying ? t('action.pause') : t('hub.playAll')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggle}
+                aria-expanded={expanded}
+                aria-controls={panelId}
+                aria-label={`${expanded ? t('hub.collapse') : t('hub.expand')} — ${series.title}`}
+                className="inline-flex h-9 min-w-0 items-center gap-1.5 rounded-full border border-line bg-fg/[0.04] px-3.5 text-xs font-medium text-fg transition-colors hover:border-accent/45 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              >
+                {expanded ? (
+                  <ChevronUpIcon size={14} className="shrink-0" />
+                ) : (
+                  <ChevronDownIcon size={14} className="shrink-0" />
+                )}
+                <span className="truncate">{expanded ? t('hub.collapse') : t('hub.expand')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {expanded && (
+          <div id={panelId} className="border-t border-line/70">
+            <ol className="divide-y divide-line/60">
+              {series.parts.map((part, index) => {
+                const isCurrent = currentId === part.track.id
+                const isPartPlaying = isCurrent && playing
+                const label =
+                  part.label ||
+                  part.track.title ||
+                  (part.episodeNumber !== null
+                    ? t('hub.episodeNumber', { number: part.episodeNumber })
+                    : t(meta.detailKey))
+                const duration = part.track.duration
+                const partAria = isPartPlaying ? t('action.pause') : t('action.play')
+                return (
+                  <li key={part.track.id} className={isCurrent ? 'bg-accent/[0.07]' : ''}>
+                    <button
+                      type="button"
+                      onClick={() => playPart(part)}
+                      aria-label={`${partAria} — ${label}`}
+                      className="group flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-raised-2/60 motion-reduce:transition-none focus-visible:bg-raised-2/70 focus-visible:outline-none sm:gap-3 sm:px-4"
+                    >
+                      <span
+                        className={`tnum w-7 shrink-0 text-center font-mono text-[11px] ${
+                          isCurrent ? 'text-accent' : 'text-dim'
+                        }`}
+                      >
+                        {part.episodeNumber ?? index + 1}
+                      </span>
+                      <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
+                        <Artwork track={part.track} className="h-full w-full" />
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
+                            isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {isPartPlaying ? (
+                            <PauseIcon size={14} className="text-accent" />
+                          ) : (
+                            <PlayIcon size={14} className="text-white" />
+                          )}
+                        </span>
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block truncate text-sm ${isCurrent ? 'text-accent' : 'text-fg'}`}>
+                          {label}
+                        </span>
+                        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-dim">
+                          {part.episodeNumber !== null && (
+                            <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.1em] text-dim/80">
+                              {t('hub.episodeNumber', { number: part.episodeNumber })}
+                            </span>
+                          )}
+                          <span className="min-w-0 truncate">{part.track.artist}</span>
+                        </span>
+                      </span>
+                      {typeof duration === 'number' && duration > 0 && (
+                        <span className="tnum shrink-0 font-mono text-[11px] text-dim">
+                          {formatTime(duration)}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        )}
+      </article>
+    </li>
+  )
+}
+
 /**
  * The unified "Podcasts, Audiobooks & Cartoon Songs" hub. Content comes from live online providers
  * through `services/hub` (category-scoped queries per tab and language, cached for instant repeats,
- * with local library / saved-track fallback when offline or when providers fail). Typing filters
- * the current results at once and then runs a debounced live search; each keystroke cancels the
- * previous in-flight request, so stale results can never overwrite newer ones. Every card plays
- * through the shared player queue with its own `hub` context, so persistence, stats tracking and
- * the source banner work exactly like the rest of the app.
+ * with local library / saved-track fallback when offline or when providers fail). Multi-part shows
+ * group into one series card with its real cover, episode count, total time, Play all, and an
+ * ordered episode list; single items stay as their own cards. Every play action uses the shared
+ * player queue with the `hub` context, so persistence, stats, single-source playback and the source
+ * banner work exactly like the rest of the app.
  */
 export function HubView() {
   const t = useT()
@@ -59,9 +369,12 @@ export function HubView() {
   const [debouncedSource, setDebouncedSource] = useState('')
   const [loaded, setLoaded] = useState<LoadedState | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-
-  const currentId = usePlayer((s) => s.current?.id ?? null)
-  const playing = usePlayer((s) => s.status === 'playing')
+  // Expanded series ids are tied to the request key, so a new search / tab starts collapsed
+  // without an effect.
+  const [expandedState, setExpandedState] = useState<{ key: string; ids: ReadonlySet<string> }>({
+    key: '',
+    ids: NO_EXPANDED,
+  })
 
   const trimmedQuery = query.trim()
   const normalizedQuery = trimmedQuery.toLowerCase()
@@ -86,7 +399,7 @@ export function HubView() {
         if (!alive || controller.signal.aborted) return
         setLoaded({
           key,
-          items: outcome.items,
+          cards: outcome.cards,
           failed: outcome.failed,
           localFallback: outcome.localFallback,
           offline: outcome.offline,
@@ -94,13 +407,15 @@ export function HubView() {
       })
       .catch(() => {
         if (!alive || controller.signal.aborted) return
-        setLoaded({ key, items: [], failed: true, localFallback: false, offline: false })
+        setLoaded({ key, cards: [], failed: true, localFallback: false, offline: false })
       })
     return () => {
       alive = false
       controller.abort()
     }
   }, [language, tab, debouncedQuery, reloadKey])
+
+  const expanded = expandedState.key === requestKey ? expandedState.ids : NO_EXPANDED
 
   const current = loaded && loaded.key === requestKey ? loaded : null
   const status: 'loading' | 'ready' | 'error' = current ? (current.failed ? 'error' : 'ready') : 'loading'
@@ -109,28 +424,37 @@ export function HubView() {
 
   // Use the fresh result when it matches this request; otherwise filter the last results locally
   // so typing and tab switches react immediately while the live lookup is still in flight.
-  const sourceItems = current ? current.items : (loaded?.items ?? NO_ITEMS)
+  const sourceCards = current ? current.cards : (loaded?.cards ?? NO_CARDS)
   const filterByText = !current || pendingTyping
-  const visible = sourceItems.filter((item) => {
-    if (tab !== 'all' && item.kind !== tab) return false
+  const visibleCards = sourceCards.filter((card) => {
+    if (tab !== 'all') {
+      const matchesKind =
+        card.type === 'single'
+          ? card.item.kind === tab
+          : card.series.kind === tab || card.series.parts.some((part) => part.kind === tab)
+      if (!matchesKind) return false
+    }
     if (!filterByText || !normalizedQuery) return true
-    return `${item.track.title} ${item.track.artist}`.toLowerCase().includes(normalizedQuery)
+    return cardMatchesQuery(card, normalizedQuery)
   })
+
+  const flatTracks = visibleCards.flatMap((card) =>
+    card.type === 'single' ? [card.item.track] : card.series.parts.map((part) => part.track),
+  )
 
   const setTab = (next: HubTab) => {
     lastHubTab = next
     setTabState(next)
   }
 
-  const playItem = (item: HubItem) => {
-    const player = usePlayer.getState()
-    if (player.current?.id === item.track.id) {
-      player.togglePlay()
-      return
-    }
-    const queue = visible.map((entry) => entry.track)
-    const index = queue.findIndex((track) => track.id === item.track.id)
-    player.playQueue(queue, index >= 0 ? index : 0, { type: 'hub', category: tab })
+  const toggleSeries = (id: string) => {
+    setExpandedState((prev) => {
+      const base = prev.key === requestKey ? prev.ids : NO_EXPANDED
+      const next = new Set(base)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return { key: requestKey, ids: next }
+    })
   }
 
   const searching = status === 'loading' || pendingTyping
@@ -215,7 +539,7 @@ export function HubView() {
               {t('hub.retry')}
             </button>
           </div>
-        ) : status === 'loading' && visible.length === 0 ? (
+        ) : status === 'loading' && visibleCards.length === 0 ? (
           <div role="status" aria-live="polite">
             <p className="sr-only">{t('hub.loading')}</p>
             <ul aria-hidden="true" className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -231,7 +555,7 @@ export function HubView() {
               ))}
             </ul>
           </div>
-        ) : visible.length === 0 ? (
+        ) : visibleCards.length === 0 ? (
           <EmptyState
             title={t('hub.empty.title')}
             body={trimmedQuery ? t('library.noMatches.body', { query: trimmedQuery }) : t('hub.empty.body')}
@@ -256,91 +580,19 @@ export function HubView() {
               </p>
             )}
             <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {visible.map((item) => {
-                const { track, kind } = item
-                const meta = KIND_META[kind]
-                const isCurrent = currentId === track.id
-                const isPlaying = isCurrent && playing
-                const playLabel = isPlaying ? t('action.pause') : t('action.play')
-                return (
-                  <li
-                    key={track.id}
-                    className={`hairline group flex gap-3 rounded-xl bg-raised/70 p-3 transition-colors duration-150 motion-reduce:transition-none ${
-                      isCurrent ? 'border-accent/60 bg-accent/[0.06]' : 'hover:border-accent/40'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => playItem(item)}
-                      aria-label={`${playLabel} — ${track.title}`}
-                      className="relative h-20 w-20 shrink-0 overflow-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:h-24 sm:w-24"
-                    >
-                      <Artwork track={track} className="h-full w-full" />
-                      <span
-                        aria-hidden="true"
-                        className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
-                          isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                        }`}
-                      >
-                        {isPlaying ? (
-                          <PauseIcon size={22} className="text-accent" />
-                        ) : (
-                          <PlayIcon size={22} className="text-white" />
-                        )}
-                      </span>
-                    </button>
-
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.1em] text-accent">
-                          <meta.Icon size={11} className="shrink-0" />
-                          {t(meta.badgeKey)}
-                        </span>
-                        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-dim">
-                          {t(meta.detailKey)}
-                        </span>
-                        {typeof track.duration === 'number' && track.duration > 0 && (
-                          <span className="tnum ml-auto shrink-0 font-mono text-[11px] text-dim">
-                            {formatTime(track.duration)}
-                          </span>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => playItem(item)}
-                        className="mt-2 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                      >
-                        <span className={`block text-sm font-medium leading-snug ${isCurrent ? 'text-accent' : 'text-fg'}`}>
-                          <span className="line-clamp-2 break-words">{track.title}</span>
-                        </span>
-                      </button>
-                      <p className="mt-1 truncate text-xs text-dim">{track.artist}</p>
-
-                      <div className="mt-auto flex items-center gap-1 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => usePlayer.getState().playNext(track)}
-                          aria-label={`${t('hub.playNext')} — ${track.title}`}
-                          title={t('hub.playNext')}
-                          className="grid h-8 w-8 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                        >
-                          <NextIcon size={15} className="shrink-0" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => usePlayer.getState().addToQueue(track)}
-                          aria-label={`${t('hub.addToQueue')} — ${track.title}`}
-                          title={t('hub.addToQueue')}
-                          className="grid h-8 w-8 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                        >
-                          <PlusIcon size={15} className="shrink-0" />
-                        </button>
-                      </div>
-                    </div>
-                  </li>
-                )
-              })}
+              {visibleCards.map((card) =>
+                card.type === 'series' ? (
+                  <HubSeriesCard
+                    key={card.id}
+                    series={card.series}
+                    tab={tab}
+                    expanded={expanded.has(card.id)}
+                    onToggle={() => toggleSeries(card.id)}
+                  />
+                ) : (
+                  <HubSingleCard key={card.id} item={card.item} queue={flatTracks} tab={tab} />
+                ),
+              )}
             </ul>
           </>
         )}
@@ -348,3 +600,6 @@ export function HubView() {
     </section>
   )
 }
+
+// Referenced for card kind typing in tests/consumers.
+export type { HubCard, HubKind }

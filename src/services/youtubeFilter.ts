@@ -109,11 +109,14 @@ const LYRICS_VIDEO_TITLE = /\b(?:lyrics?\s+video|lyric\s+video|video\s+with\s+ly
 /** Extended / intro-padded uploads drift from the studio length and lyric timing. */
 const EXTENDED_INTRO_TITLE = /\b(?:extended\s+(?:intro|version|mix|edit)|long\s+intro|intro\s+clip|with\s+intro)\b/i
 
-/** Drop non-songs: livestreams and anything too long to be the track the user asked for. */
+/** Shortest upload that still counts as a song: 35-second clips are previews / snippets. */
+const MIN_SONG_SECONDS = 35
+
+/** Drop non-songs: livestreams, 30-second clips / snippets, and overly long uploads. */
 function isSong(entry: YouTubeEntry): boolean {
   if (entry.liveStatus && entry.liveStatus !== 'not_live') return false
   const duration = entry.duration
-  if (typeof duration === 'number' && (duration <= 0 || duration > MAX_SONG_SECONDS)) return false
+  if (typeof duration === 'number' && (duration <= MIN_SONG_SECONDS || duration > MAX_SONG_SECONDS)) return false
   return true
 }
 

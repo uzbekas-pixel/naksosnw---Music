@@ -6,7 +6,6 @@ import { Header } from '@/components/shell/Header'
 import { Sidebar } from '@/components/shell/Sidebar'
 import { BottomNav } from '@/components/shell/BottomNav'
 import { CONTAINER } from '@/components/shell/layout'
-import { LibraryDrawer } from '@/components/library/LibraryDrawer'
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
 import { useSwipe } from '@/hooks/useSwipe'
 import { navigateBack } from '@/lib/nav'
@@ -162,17 +161,19 @@ export function AppShell() {
             <Header sidebarCollapsed={sidebarCollapsed} onReopenSidebar={() => updateSidebar(false)} />
           )}
           <div className={CONTAINER}>
-            {/* A view crash shows a localized fallback; navigating elsewhere clears it. */}
-            <ErrorBoundary resetKey={location.key}>
-              <Outlet />
-            </ErrorBoundary>
+            {/* A view crash shows a localized fallback; navigating elsewhere clears it. Each route
+                re-mounts this wrapper, so the new view plays one short fade and settle. */}
+            <div key={pathname} className="animate-view min-w-0 motion-reduce:animate-none">
+              <ErrorBoundary resetKey={location.key}>
+                <Outlet />
+              </ErrorBoundary>
+            </div>
           </div>
         </main>
       </div>
       {/* Mobile (< md): fixed 4-item bottom navigation bar. */}
       <BottomNav />
       <PlayerBar hidden={!showPlayerBar} />
-      <LibraryDrawer />
       <DropOverlay />
       <GuessGame />
       <Onboarding />

@@ -3,6 +3,7 @@ import { CloseIcon, ShuffleIcon } from '@/components/icons'
 import { CheckIcon } from '@/components/icons-extra'
 import type { StarterArtistTag } from '@/data/starterArtists'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { buildArtistPortraitCandidates } from '@/services/artistPortrait'
 import { artistKey, parseArtists } from '@/lib/artists'
 import { useT, type TKey } from '@/lib/i18n'
@@ -80,13 +81,19 @@ function ArtistPortrait({ name, image }: { name: string; image?: string }) {
     return (
       <img
         key={candidate}
-        src={candidate}
+        src={imageSrc(candidate)}
         alt=""
         draggable={false}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
         sizes="(min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw"
+        onLoad={(event) => {
+          if (isProxyFailure(event.currentTarget, candidate)) {
+            setFailed((prev) => (prev.includes(candidate) ? prev : [...prev, candidate]))
+            reportError(candidate)
+          }
+        }}
         onError={() => {
           setFailed((prev) => (prev.includes(candidate) ? prev : [...prev, candidate]))
           reportError(candidate)

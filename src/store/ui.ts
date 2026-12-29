@@ -5,10 +5,6 @@ interface UiState {
   nowPlayingOpen: boolean
   openNowPlaying: () => void
   closeNowPlaying: () => void
-  /** The library drawer (search + full track list). Opened from the home screen or the "/" shortcut. */
-  libraryOpen: boolean
-  openLibrary: () => void
-  closeLibrary: () => void
   /** The "Guess the Track" mini-game modal, opened from the header. */
   gameOpen: boolean
   openGame: () => void
@@ -45,9 +41,6 @@ export const useUi = create<UiState>((set) => ({
   openNowPlaying: () => set({ nowPlayingOpen: true }),
   // Collapsing the sheet also drops the lyrics panel, so it never reopens mid-song.
   closeNowPlaying: () => set({ nowPlayingOpen: false, lyricsOpen: false }),
-  libraryOpen: false,
-  openLibrary: () => set({ libraryOpen: true }),
-  closeLibrary: () => set({ libraryOpen: false }),
   gameOpen: false,
   openGame: () => set({ gameOpen: true }),
   closeGame: () => set({ gameOpen: false }),

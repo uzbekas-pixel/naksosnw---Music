@@ -114,6 +114,8 @@ export function useGlobalShortcuts() {
         }
         case 'lyrics': {
           if (e.repeat || !player.current) return
+          // Hub audio (cartoons, audiobooks, podcasts) has no lyrics panel.
+          if (player.context?.type === 'hub') return
           e.preventDefault()
           // Open the player first when it is closed, so "L" always lands on the lyrics panel.
           if (ui.nowPlayingOpen) useUi.getState().toggleLyrics()
@@ -145,9 +147,9 @@ export function useGlobalShortcuts() {
         case 'search': {
           if (e.repeat) return
           e.preventDefault()
-          // The track list lives in the drawer now, so reveal it and focus its search field.
-          ui.openLibrary()
-          window.setTimeout(focusSearch, 60)
+          // Search is a dedicated section; open it and focus its field.
+          if (window.location.pathname !== '/search') navigate('/search')
+          window.setTimeout(focusSearch, 80)
           return
         }
         case 'help': {
@@ -159,12 +161,7 @@ export function useGlobalShortcuts() {
         }
         case 'close': {
           // Overlays (now-playing, sheets, menus, the help dialog) close themselves on Escape via
-          // their own handlers; only step in for the library drawer, and only when nothing else is
-          // on top, so a single press unwinds exactly one layer.
-          const overlayOpen =
-            ui.nowPlayingOpen || ui.shortcutsOpen || ui.gameOpen || ui.profileOpen || ui.authOpen || ui.queueOpen
-          if (overlayOpen) return
-          if (ui.libraryOpen) ui.closeLibrary()
+          // their own handlers; Search's own field handles Escape when it has focus.
           return
         }
       }

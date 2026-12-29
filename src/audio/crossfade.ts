@@ -1,7 +1,7 @@
 import { engine } from '@/audio/engine'
 import { activateAudioGraph, attachSecondaryElement, audioGraphAllowed, beginCrossfade, endCrossfade } from '@/audio/graph'
 import { nextPosition } from '@/audio/queue'
-import { usePlayer } from '@/store/player'
+import { activeSourceUrl, usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
 
 /**
@@ -66,7 +66,9 @@ async function runCrossfade(): Promise<void> {
     // Match the primary element's CORS mode: it is what keeps a cross-origin preview audible once
     // it is routed through the shared Web Audio graph.
     tail.crossOrigin = outgoing.online === true && audioGraphAllowed() ? 'anonymous' : null
-    tail.src = outgoing.src
+    // Use the resolved full-length source, not `outgoing.src`: a preview-backed row's `src` is its
+    // 30-second preview clip, which must never play in normal playback.
+    tail.src = activeSourceUrl() ?? outgoing.src
     tail.currentTime = engine.currentTime
     tail.volume = engine.el.volume
     await tail.play()

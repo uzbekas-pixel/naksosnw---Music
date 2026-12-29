@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { tCount } from '@/lib/i18n'
 
 /** Stable hue from the artist name, so the monogram disc colour never jumps between renders. */
@@ -36,17 +37,23 @@ export function TopArtistCard({
         type="button"
         onClick={() => onSelect(name)}
         aria-label={`${name} — ${tCount('count.play', count)}`}
-        className="group flex w-full min-w-0 flex-col items-center gap-1.5 rounded-xl p-1.5 text-center transition-colors duration-150 hover:bg-raised/70 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+        className="group flex w-full min-w-0 flex-col items-center gap-1.5 rounded-2xl border border-line/70 bg-raised/45 p-1.5 pb-2 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md transition-[border-color,background-color] duration-150 hover:border-accent/45 hover:bg-raised/70 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
       >
-        <span className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full border border-line bg-raised-2 sm:h-[4.5rem] sm:w-[4.5rem]">
+        <span className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full border border-line/70 bg-raised-2 sm:h-[4.5rem] sm:w-[4.5rem]">
           {showPhoto && src ? (
             <img
-              src={src}
+              src={imageSrc(src)}
               alt=""
               draggable={false}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
+              onLoad={(event) => {
+                if (isProxyFailure(event.currentTarget, src)) {
+                  setFailedSrc(src)
+                  onError()
+                }
+              }}
               onError={() => {
                 setFailedSrc(src)
                 onError()

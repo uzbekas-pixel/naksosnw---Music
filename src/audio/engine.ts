@@ -72,7 +72,16 @@ class AudioEngine {
    * Web Audio graph when they are loaded that way, so online tracks pass `true`; every same-origin
    * source stays in the default (opaque) mode.
    */
+  /** Keep the one persistent media element attached to the document across route/view changes. */
+  ensureAttached() {
+    if (this.el.isConnected) return
+    try {
+      document.body.appendChild(this.el)
+    } catch { /* body may not exist yet; the next call retries */ }
+  }
+
   load(src: string, cors = false, startAt = 0) {
+    this.ensureAttached()
     this.playSeq++
     this.wantPlaying = false
     this.switching = true
@@ -93,6 +102,7 @@ class AudioEngine {
 
   /** Never throws. 'blocked' = autoplay policy refused, 'aborted' = superseded or failed (error event handles it). */
   async play(): Promise<PlayResult> {
+    this.ensureAttached()
     const token = ++this.playSeq
     this.wantPlaying = true
     try {

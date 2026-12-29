@@ -99,6 +99,7 @@ function ToolButton({
   ariaLabel,
   active = false,
   pressed,
+  disabled = false,
   onClick,
 }: {
   icon: ReactNode
@@ -106,19 +107,25 @@ function ToolButton({
   active?: boolean
   /** Set for a two-state toggle so assistive tech announces the on/off state. */
   pressed?: boolean
+  /** Dimmed and non-interactive on mobile (for example lyrics on short / Hub tracks). */
+  disabled?: boolean
   onClick: () => void
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
       aria-label={ariaLabel}
       aria-pressed={pressed}
       title={ariaLabel}
       className={`grid min-h-11 min-w-0 flex-1 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none ${
-        active
-          ? 'border-accent/35 bg-accent/10 text-accent'
-          : 'border-white/[0.08] bg-white/[0.03] text-dim hover:border-white/15 hover:bg-white/[0.06] hover:text-fg'
+        disabled
+          ? 'pointer-events-none border-white/[0.05] bg-white/[0.02] text-dim opacity-40'
+          : active
+            ? 'border-accent/35 bg-accent/10 text-accent'
+            : 'border-white/[0.08] bg-white/[0.03] text-dim hover:border-white/15 hover:bg-white/[0.06] hover:text-fg'
       }`}
     >
       {icon}
@@ -145,6 +152,8 @@ export function PlayerToolRow({
   onOpenSpeed,
   lyricsOpen,
   onToggleLyrics,
+  hideLyrics = false,
+  lyricsDisabled = false,
   hasVideo = false,
   videoMode = false,
   onToggleVideo,
@@ -156,6 +165,10 @@ export function PlayerToolRow({
   onOpenSpeed: () => void
   lyricsOpen: boolean
   onToggleLyrics: () => void
+  /** Hub audio has no lyrics, so the lyrics pill is omitted and the row re-centres. */
+  hideLyrics?: boolean
+  /** Short / preview and Hub tracks keep the mobile lyrics pill visible but dimmed and disabled. */
+  lyricsDisabled?: boolean
   /** True when the current track has a verified clip, so the video action is shown. */
   hasVideo?: boolean
   videoMode?: boolean
@@ -166,20 +179,25 @@ export function PlayerToolRow({
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
   const showPrimary = section !== 'secondary'
   const showSecondary = section !== 'primary'
+  const showLyrics = !hideLyrics
+  const withVideo = Boolean(hasVideo && onToggleVideo)
+  // 4 pills fill the row; 3 use the standard centred width; 2 sit in a narrower centred group so
+  // the remaining controls stay balanced with no empty gap where the lyrics pill was.
+  const pillCount = 1 + (withVideo ? 1 : 0) + (showLyrics ? 1 : 0) + 1
+  const rowClass =
+    pillCount >= 4
+      ? 'flex min-w-0 items-stretch gap-1.5'
+      : pillCount === 3
+        ? 'mx-auto flex w-[86%] max-w-[17rem] min-w-0 items-stretch gap-1.5'
+        : 'mx-auto flex w-[58%] max-w-[11.5rem] min-w-0 items-stretch gap-1.5'
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-2 px-2 py-1">
       {/* Row 1 — each primary control has its own individual pill border; no shared outer frame.
-          With a clip the row spans the full width (4 pills); without one it switches to a
-          narrower, centred 3-pill layout so it never looks empty or unbalanced. */}
+          With a clip and lyrics the row spans the full width (4 pills); fewer pills use a
+          narrower, centred layout so it never looks empty or unbalanced. */}
       {showPrimary && (
-      <div
-        className={
-          hasVideo && onToggleVideo
-            ? 'flex min-w-0 items-stretch gap-1.5'
-            : 'mx-auto flex w-[86%] max-w-[17rem] min-w-0 items-stretch gap-1.5'
-        }
-      >
+      <div className={rowClass}>
         <ToolButton
           icon={<EqualizerIcon size={22} />}
           ariaLabel={t('eq.title')}
@@ -187,7 +205,7 @@ export function PlayerToolRow({
           pressed={eqPreset !== 'flat'}
           onClick={onOpenEq}
         />
-        {hasVideo && onToggleVideo && (
+        {withVideo && onToggleVideo && (
           <ToolButton
             icon={<VideoIcon size={22} />}
             ariaLabel={t('player.video')}
@@ -196,10 +214,13 @@ export function PlayerToolRow({
             onClick={onToggleVideo}
           />
         )}
-        {!lyricsOpen && (
+        {showLyrics && (
           <ToolButton
             icon={<LyricsIcon size={22} />}
             ariaLabel={t('lyrics.toggle')}
+            active={lyricsOpen && !lyricsDisabled}
+            pressed={lyricsOpen && !lyricsDisabled}
+            disabled={lyricsDisabled}
             onClick={onToggleLyrics}
           />
         )}
@@ -243,11 +264,14 @@ export function PlayerCoverTools({
   onOpenQuality,
   onOpenSleep,
   onOpenSpeed,
+  hideLyricsOffset = false,
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
   onOpenSleep: () => void
   onOpenSpeed: () => void
+  /** Hub audio has no synced lyrics, so the timing-offset control is skipped. */
+  hideLyricsOffset?: boolean
 }) {
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
 
@@ -279,7 +303,11 @@ export function PlayerCoverTools({
           </button>
         ))}
       </div>
-      <LyricsOffsetControl />
+      {!hideLyricsOffset && (
+        <div className="flex h-[5.25rem] w-full items-start justify-center">
+          <LyricsOffsetControl placement="down" />
+        </div>
+      )}
     </div>
   )
 }

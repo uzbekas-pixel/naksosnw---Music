@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ChevronDownIcon,
+  CollapseIcon,
+  ExpandIcon,
   ListIcon,
   LyricsIcon,
-  NextIcon,
   NoteIcon,
   PauseIcon,
   PlayIcon,
-  PrevIcon,
 } from '@/components/icons'
 import { ArtistLink } from '@/components/artist/ArtistLink'
 import { IconButton } from '../ui/IconButton'
@@ -17,6 +17,7 @@ import { useArtworkPalette } from '@/hooks/useArtworkPalette'
 import { useT } from '@/lib/i18n'
 import { getTrackNote, subscribeTrackNotes } from '@/services/trackNotes'
 import { resolveArtwork } from '@/services/defaultCovers'
+import { isShortTrack } from '@/services/shortTracks'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { useSettings } from '@/store/settings'
@@ -115,6 +116,11 @@ export function NowPlayingModal({
 }) {
   const t = useT()
   const current = usePlayer((s) => s.current)
+  const hubAudio = usePlayer((s) => s.context?.type === 'hub')
+  // Short / 30-second preview tracks and Hub audio have no usable lyrics: mobile shows a dimmed,
+  // disabled lyrics pill while desktop hides the lyrics control entirely.
+  const shortOrPreview = current !== null && isShortTrack(current)
+  const lyricsUnavailable = hubAudio || shortOrPreview
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
   const accent = useSettings((s) => s.accent)
@@ -122,7 +128,10 @@ export function NowPlayingModal({
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(open && current !== null, dialogRef)
   // Lives in the UI store so the "L" shortcut and the sheet's own button share one source of truth.
-  const lyricsOpen = useUi((s) => s.lyricsOpen)
+  // Hub audio (cartoons, audiobooks, podcasts) has no lyrics: it is treated as closed so no lyrics
+  // icon, panel, dock or extra gap appears while a Hub track is current.
+  const lyricsOpenState = useUi((s) => s.lyricsOpen)
+  const lyricsOpen = lyricsOpenState && !lyricsUnavailable
   const toggleLyrics = useUi((s) => s.toggleLyrics)
   const [videoEnabled] = useAmbientVideoEnabled()
   // Track Wave (poster artist cards, similar tracks, inline tools) is mobile-only. The media query
@@ -147,9 +156,9 @@ export function NowPlayingModal({
     if (!current || !hasVideo || !videoEnabled) return
     setVideoModeFor((active) => (active === current.id ? null : current.id))
   }
-  // Mobile lyrics mode keeps only a slim bottom bar; extra tools unfold on demand. Reset the
-  // expanded state during render whenever the track or lyrics mode changes, so no effect fires.
-  const [lyricsControlsExpanded, setLyricsControlsExpanded] = useState(false)
+  // Mobile lyrics mode keeps compact lyrics in the artwork slot; this opens the larger
+  // full-screen reading view. Reset during render whenever the track, lyrics mode or sheet changes.
+  const [lyricsExpanded, setLyricsExpanded] = useState(false)
   // Track id for which the artwork overlay was opened by tap/click (touch has no hover). It closes
   // lazily on a track change because the flag is compared against the current track id.
   const [coverToolsFor, setCoverToolsFor] = useState<string | null>(null)
@@ -162,11 +171,11 @@ export function NowPlayingModal({
     const trackId = current.id
     setCoverToolsFor((open) => (open === trackId ? null : trackId))
   }
-  const lyricsDockKey = `${current?.id ?? ''}:${lyricsOpen}`
-  const [prevLyricsDockKey, setPrevLyricsDockKey] = useState(lyricsDockKey)
-  if (prevLyricsDockKey !== lyricsDockKey) {
-    setPrevLyricsDockKey(lyricsDockKey)
-    setLyricsControlsExpanded(false)
+  const lyricsViewKey = `${current?.id ?? ''}:${lyricsOpen}:${open}`
+  const [prevLyricsViewKey, setPrevLyricsViewKey] = useState(lyricsViewKey)
+  if (prevLyricsViewKey !== lyricsViewKey) {
+    setPrevLyricsViewKey(lyricsViewKey)
+    setLyricsExpanded(false)
   }
 
   // Gestures must not hijack button taps or a downward drag that is really scrolling the sheet.
@@ -197,17 +206,32 @@ export function NowPlayingModal({
     },
   })
 
+  // Swipe the expanded lyrics bottom track card left/right to change tracks. Buttons on the card
+  // (like, play) keep their taps; the gesture ignores gestures that start on them.
+  const cardSwipe = useSwipe({
+    axis: 'horizontal',
+    threshold: 48,
+    canStart: (target) =>
+      !(target instanceof Element && target.closest('button, a, input, textarea, [role="slider"]')),
+    onSwipe: (direction) => {
+      const player = usePlayer.getState()
+      if (direction === 'left') player.next()
+      else player.prev()
+    },
+  })
+
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      // Escape unwinds one layer at a time: the lyrics panel first, then the sheet itself.
+      // Escape unwinds one layer at a time: expanded lyrics, then the lyrics panel, then the sheet.
+      if (mobileView && lyricsExpanded) { setLyricsExpanded(false); return }
       if (useUi.getState().lyricsOpen) useUi.getState().closeLyrics()
       else onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open, onClose, mobileView, lyricsExpanded])
 
   // Cover art (track or its album), used to seed the mesh aura and tint the player surfaces. A
   // generated cover is re-rendered in the live accent so the aura keeps the right colour.
@@ -278,17 +302,9 @@ export function NowPlayingModal({
               middle of the sheet instead of stretching apart. The group scrolls when short. When
               lyrics are open on mobile it instead stretches to fill the sheet, so the lyrics panel
               takes the whole space between the source banner and the controls. */}
-          <div
-            className={`flex w-full flex-col ${
-              lyricsOpen
-                ? 'max-md:min-h-0 max-md:flex-1 md:my-auto md:shrink-0'
-                : 'my-auto shrink-0'
-            }`}
-          >
+          <div className="my-auto flex w-full shrink-0 flex-col">
             <div
               className={`mx-auto flex w-full flex-col gap-4 py-2 md:flex-row md:items-center md:py-10 ${
-                lyricsOpen ? 'max-md:min-h-0 max-md:flex-1 max-md:gap-0 max-md:py-0' : ''
-              } ${
                 lyricsOpen
                   ? 'md:max-w-7xl md:justify-center md:gap-10 xl:gap-12'
                   : 'md:max-w-4xl md:gap-14'
@@ -299,9 +315,7 @@ export function NowPlayingModal({
                   secondary tools no longer sit below this column — on desktop they live in the cover's
                   hover overlay, so nothing is clipped at the bottom of the viewport. */}
               <div
-                className={`flex min-w-0 flex-col ${
-                  lyricsOpen ? 'max-md:min-h-0 max-md:flex-1' : 'shrink-0'
-                } ${
+                className={`flex min-w-0 shrink-0 flex-col ${
                   lyricsOpen
                     ? 'md:w-[min(23rem,38vw)] md:shrink-0 md:justify-center'
                     : 'md:flex-1'
@@ -309,21 +323,49 @@ export function NowPlayingModal({
               >
                 <div
                   className={`flex min-w-0 shrink-0 flex-col gap-4 ${
-                    lyricsOpen ? 'max-md:hidden' : ''
-                  } ${lyricsOpen ? '' : 'md:flex-row md:items-center md:gap-14'}`}
+                    lyricsOpen ? '' : 'md:flex-row md:items-center md:gap-14'
+                  }`}
                 >
                   <div
-                    onTouchStart={coverSwipe.onTouchStart}
-                    onTouchEnd={coverSwipe.onTouchEnd}
+                    onTouchStart={lyricsOpen ? undefined : coverSwipe.onTouchStart}
+                    onTouchEnd={lyricsOpen ? undefined : coverSwipe.onTouchEnd}
                     onClick={openCoverTools}
                     style={{ boxShadow: `0 25px 60px -26px ${palette[0]}, 0 12px 30px -18px ${palette[2]}` }}
                     className={`group relative mx-auto aspect-square w-full max-w-[min(20rem,40dvh)] shrink-0 touch-pan-y rounded-sm md:mx-0 md:max-w-none ${
                       lyricsOpen ? 'md:w-full' : 'md:w-[min(24rem,40vw)]'
                     }`}
                   >
-                    <div className="absolute inset-0">
-                      <Artwork track={current} className="h-full w-full" />
-                    </div>
+                    {lyricsOpen && mobileView ? (
+                      <div
+                        onTouchStart={(event) => event.stopPropagation()}
+                        onTouchEnd={(event) => event.stopPropagation()}
+                        className="absolute inset-0 overflow-hidden rounded-lg border border-white/[0.06] bg-[#12151c]"
+                      >
+                        <Suspense fallback={<LyricsFallback />}>
+                          <LyricsView
+                            key={`compact-${current.id}`}
+                            track={current}
+                            appearance="compact"
+                          />
+                        </Suspense>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setLyricsExpanded(true)
+                          }}
+                          aria-label={t('lyrics.expand')}
+                          title={t('lyrics.expand')}
+                          className="absolute right-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/55 text-white/90 shadow-[0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-sm transition-colors hover:border-white/30 hover:bg-black/70 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                        >
+                          <ExpandIcon size={17} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="absolute inset-0">
+                        <Artwork track={current} className="h-full w-full" />
+                      </div>
+                    )}
                     {/* Desktop only: hovering the cover barely dims and softly blurs it, then reveals
                         the video toggle, timing-offset control and secondary audio tools — the
                         artwork stays recognisable underneath. `hidden md:flex` keeps the overlay
@@ -344,14 +386,15 @@ export function NowPlayingModal({
                         onOpenQuality={onOpenQuality}
                         onOpenSleep={onOpenSleep}
                         onOpenSpeed={onOpenSpeed}
+                        hideLyricsOffset={lyricsUnavailable}
                       />
                     </div>
                   </div>
 
                   <div
                     className={`flex min-w-0 flex-col gap-4 md:gap-5 ${
-                      lyricsOpen ? 'max-md:hidden' : ''
-                    } ${lyricsOpen ? 'md:flex-none' : 'flex-1'}`}
+                      lyricsOpen ? 'md:flex-none' : 'flex-1'
+                    }`}
                   >
                     <div className="flex shrink-0 items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -361,17 +404,21 @@ export function NowPlayingModal({
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {/* Desktop: only the lyrics toggle stays next to the title. The video toggle
-                            and timing offset live in the artwork hover overlay. */}
-                        <div className="hidden items-center gap-1 md:flex">
-                          <IconButton
-                            label={t('lyrics.toggle')}
-                            active={lyricsOpen}
-                            aria-pressed={lyricsOpen}
-                            onClick={toggleLyrics}
-                          >
-                            <LyricsIcon size={20} />
-                          </IconButton>
-                        </div>
+                            and timing offset live in the artwork hover overlay. Short/preview and
+                            Hub tracks have no lyrics, so the toggle is hidden and Like / menu stay
+                            flush right. */}
+                        {!lyricsUnavailable && (
+                          <div className="hidden items-center gap-1 md:flex">
+                            <IconButton
+                              label={t('lyrics.toggle')}
+                              active={lyricsOpen}
+                              aria-pressed={lyricsOpen}
+                              onClick={toggleLyrics}
+                            >
+                              <LyricsIcon size={20} />
+                            </IconButton>
+                          </div>
+                        )}
                         <LikeButton trackId={current.id} size="lg" />
                         <TrackMenu track={current} triggerIcon="vertical" triggerSize="lg" />
                       </div>
@@ -388,14 +435,13 @@ export function NowPlayingModal({
                 </div>
 
                 {/* Mobile only: track wave, poster artist cards, similar tracks and inline tools.
-                    Desktop keeps its own structure and tools in the cover hover overlay. The
-                    sections stay mounted while lyrics are open and are only hidden with CSS, so
-                    closing lyrics restores the exact previous view at once without a remount
-                    spike, layout thrash or hanging transition. */}
+                    Desktop keeps its own structure and tools in the cover hover overlay. These
+                    sections stay visible in lyrics mode too: lyrics only replace the cover
+                    artwork above, so the controls below are never hidden or replaced. */}
                 {/* 1. Top control bar: video action when the track has a clip, otherwise the clean
                     alternate pill bar. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-4 shrink-0 md:hidden'}>
+                  <div className="mt-4 shrink-0 md:hidden">
                     <PlayerToolRow
                       onOpenEq={onOpenEq}
                       onOpenQuality={onOpenQuality}
@@ -403,6 +449,7 @@ export function NowPlayingModal({
                       onOpenSpeed={onOpenSpeed}
                       lyricsOpen={lyricsOpen}
                       onToggleLyrics={toggleLyrics}
+                      lyricsDisabled={lyricsUnavailable}
                       hasVideo={hasVideo}
                       videoMode={videoMode}
                       onToggleVideo={toggleVideoMode}
@@ -413,14 +460,14 @@ export function NowPlayingModal({
 
                 {/* 1b. Quick-add card for the active (or newest) user playlist. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-3 min-w-0 shrink-0 md:hidden'}>
+                  <div className="mt-3 min-w-0 shrink-0 md:hidden">
                     <MobilePlaylistQuickAdd />
                   </div>
                 )}
 
                 {/* 2. Track Wave banner button. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-3 min-w-0 shrink-0 md:hidden'}>
+                  <div className="mt-3 min-w-0 shrink-0 md:hidden">
                     <Suspense fallback={null}>
                       <TrackWaveButton />
                     </Suspense>
@@ -429,7 +476,7 @@ export function NowPlayingModal({
 
                 {/* 3. Artist cards: a snap carousel with one large card per credited artist. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-5 min-w-0 shrink-0 md:hidden'}>
+                  <div className="mt-5 min-w-0 shrink-0 md:hidden">
                     <Suspense fallback={null}>
                       <TrackWaveArtists track={current} />
                     </Suspense>
@@ -438,35 +485,19 @@ export function NowPlayingModal({
 
                 {/* Similar tracks (local + online rhythm/vibe matches) below the artists. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-5 min-w-0 shrink-0 md:hidden'}>
+                  <div className="mt-5 min-w-0 shrink-0 md:hidden">
                     <Suspense fallback={null}>
                       <TrackWaveSimilar track={current} />
                     </Suspense>
                   </div>
                 )}
 
-                {/* Mobile: the lyrics get their own bounded full-height panel instead of resizing
-                    the cover container, so opening them never enlarges the artwork. The panel spans
-                    the sheet width via negative margins, keeping the scroller padding stable.
-                    Closing unmounts it in the same render: no exit animation state, no timer and
-                    no heavy will-change layer, so the previous player view returns immediately. */}
-                {lyricsOpen && (
-                  <div className="relative -mx-6 min-h-0 flex-1 overflow-hidden md:hidden">
-                    <div className="h-full w-full animate-lyrics-panel motion-reduce:animate-none">
-                      <Suspense fallback={<LyricsFallback />}>
-                        <LyricsView
-                          key={current.id}
-                          track={current}
-                          onSurfaceTap={() => setLyricsControlsExpanded((v) => !v)}
-                        />
-                      </Suspense>
-                    </div>
-                  </div>
-                )}
+                {/* Mobile lyrics mode replaces only the cover artwork above (compact lyrics with
+                    the expand button); the full-screen view is rendered as an overlay below. */}
 
                 {/* Mobile only: sound quality and sleep timer. */}
                 {mobileView && (
-                  <div className={lyricsOpen ? 'hidden' : 'mt-4 shrink-0 md:hidden'}>
+                  <div className="mt-4 shrink-0 md:hidden">
                     <PlayerToolRow
                       onOpenEq={onOpenEq}
                       onOpenQuality={onOpenQuality}
@@ -474,6 +505,7 @@ export function NowPlayingModal({
                       onOpenSpeed={onOpenSpeed}
                       lyricsOpen={lyricsOpen}
                       onToggleLyrics={toggleLyrics}
+                      lyricsDisabled={lyricsUnavailable}
                       hasVideo={hasVideo}
                       videoMode={videoMode}
                       onToggleVideo={toggleVideoMode}
@@ -484,13 +516,7 @@ export function NowPlayingModal({
 
                 {/* Mobile only: horizontal mini-player carousel right after the two utility icons. */}
                 {mobileView && (
-                  <div
-                    className={
-                      lyricsOpen
-                        ? 'hidden'
-                        : 'mt-3 min-w-0 shrink-0 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden'
-                    }
-                  >
+                  <div className="mt-3 min-w-0 shrink-0 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:hidden">
                     <Suspense fallback={null}>
                       <MobileMiniCarousel />
                     </Suspense>
@@ -519,103 +545,85 @@ export function NowPlayingModal({
           </div>
         </div>
 
-        {/* Mobile lyrics mode: a slim dock keeps title, seek, prev/play/next and exit within
-            reach while leaving the lyric scroller most of the screen. Extra tools unfold in a
-            smooth grid-row transition above the compact bar instead of stacking in the flow. */}
-        {lyricsOpen && (
-          <div className="relative z-10 shrink-0 px-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 md:hidden">
-            <div className="backdrop-glass overflow-hidden rounded-[1.5rem] border border-white/10 bg-base/85 shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
-              <div
-                id="lyrics-mobile-extra-controls"
-                className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
-                  lyricsControlsExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
-                }`}
-              >
-                <div
-                  className="min-h-0 overflow-hidden"
-                  inert={!lyricsControlsExpanded}
-                  aria-hidden={!lyricsControlsExpanded}
-                >
-                  <div className="border-b border-white/[0.06] px-1 pb-0.5 pt-1">
-                    <PlayerToolRow
-                      onOpenEq={onOpenEq}
-                      onOpenQuality={onOpenQuality}
-                      onOpenSleep={onOpenSleep}
-                      onOpenSpeed={onOpenSpeed}
-                      lyricsOpen={lyricsOpen}
-                      onToggleLyrics={toggleLyrics}
-                      hasVideo={hasVideo}
-                      videoMode={videoMode}
-                      onToggleVideo={toggleVideoMode}
-                    />
-                    <LyricsOffsetControl className="px-2 pb-2" />
-                  </div>
-                </div>
-              </div>
+      </div>
 
-              <div className="flex items-center gap-1 px-3 pt-1.5">
-                <Artwork track={current} className="h-9 w-9 shrink-0" />
-                <div className="min-w-0 flex-1 pl-1">
-                  <p className="truncate text-xs font-semibold leading-tight text-fg">
-                    {current.title}
-                  </p>
-                  <p className="truncate text-[11px] leading-tight text-dim">{current.artist}</p>
-                </div>
-                <LikeButton trackId={current.id} size="sm" />
-                <IconButton
-                  size="sm"
-                  label={t(
-                    lyricsControlsExpanded ? 'lyrics.controls.hide' : 'lyrics.controls.show',
-                  )}
-                  aria-expanded={lyricsControlsExpanded}
-                  aria-controls="lyrics-mobile-extra-controls"
-                  active={lyricsControlsExpanded}
-                  onClick={() => setLyricsControlsExpanded((v) => !v)}
-                >
-                  <ChevronDownIcon
-                    size={18}
-                    className={`transition-transform duration-200 motion-reduce:transition-none ${
-                      lyricsControlsExpanded ? 'rotate-180' : ''
-                    }`}
-                  />
-                </IconButton>
-                <IconButton
-                  size="sm"
-                  label={t('lyrics.exit')}
-                  active
-                  aria-pressed={lyricsOpen}
-                  onClick={toggleLyrics}
-                >
-                  <LyricsIcon size={18} />
-                </IconButton>
+      {/* Mobile full-screen lyrics: a solid, opaque layer above the player sheet. Opened from the
+          compact lyrics slot; the ±0.5s sync control docks above the single-row mini-player. */}
+      {lyricsOpen && lyricsExpanded && mobileView && (
+        <div
+          role="region"
+          aria-label={t('lyrics.title')}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#0d0f14] text-white md:hidden"
+        >
+          {/* Persistent top header, identical to the compact player header: dismiss chevron,
+              context pill and queue button all stay intact while lyrics are expanded. */}
+          <div className="relative z-10 shrink-0 pt-[env(safe-area-inset-top)]">
+            <div className="flex h-14 items-center justify-between px-4">
+              <IconButton label={t('action.close')} onClick={onClose}>
+                <ChevronDownIcon size={24} />
+              </IconButton>
+              <div className="flex min-w-0 flex-1 items-center justify-center px-2">
+                <SourceBanner />
               </div>
-
-              <div className="flex items-center gap-2 px-3.5 pb-2 pt-0.5">
-                <div className="min-w-0 flex-1">
-                  <ProgressBar compact showTimes={false} />
-                </div>
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <IconButton
-                    size="md"
-                    label={t('action.previous')}
-                    onClick={() => usePlayer.getState().prev()}
-                  >
-                    <PrevIcon size={20} />
-                  </IconButton>
-                  <DockPlayButton />
-                  <IconButton
-                    size="md"
-                    label={t('action.next')}
-                    onClick={() => usePlayer.getState().next()}
-                  >
-                    <NextIcon size={20} />
-                  </IconButton>
-                </div>
-              </div>
+              <IconButton label={t('queue.open')} onClick={onOpenQueue}>
+                <ListIcon size={24} />
+              </IconButton>
             </div>
           </div>
-        )}
-      </div>
+
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/* Collapse control sits at the top edge of the lyrics section, above the lines. */}
+            <div className="flex shrink-0 items-center justify-end px-4 pb-1">
+              <button
+                type="button"
+                onClick={() => setLyricsExpanded(false)}
+                aria-label={t('lyrics.collapse')}
+                title={t('lyrics.collapse')}
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 bg-white/[0.08] text-white shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-sm transition-colors hover:border-white/30 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+              >
+                <CollapseIcon size={18} />
+              </button>
+            </div>
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              <Suspense fallback={<LyricsFallback />}>
+                <LyricsView
+                  key={`expanded-${current.id}`}
+                  track={current}
+                  appearance="large"
+                />
+              </Suspense>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0d0f14] via-[#0d0f14]/70 to-transparent"
+              />
+            </div>
+          </div>
+
+          <div className="relative z-10 flex shrink-0 flex-col items-center px-3 pb-2">
+            <LyricsOffsetControl placement="up" />
+          </div>
+
+          <div className="relative z-10 shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <div
+              onTouchStart={cardSwipe.onTouchStart}
+              onTouchEnd={cardSwipe.onTouchEnd}
+              className="flex touch-pan-y items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.06] p-2.5 shadow-[0_16px_44px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+            >
+              <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg">
+                <Artwork track={current} className="h-full w-full" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-white">{current.title}</p>
+                <p className="truncate text-xs text-white/60">{current.artist}</p>
+              </div>
+              <LikeButton trackId={current.id} size="md" />
+              <DockPlayButton />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

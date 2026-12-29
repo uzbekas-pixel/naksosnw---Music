@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useLibrary } from '@/store/library'
 import { usePlayer } from '@/store/player'
 import { tCount, useT } from '@/lib/i18n'
@@ -21,6 +23,7 @@ export function PlaylistDetailView() {
   const getPlaylistTracks = useLibrary((s) => s.getPlaylistTracks)
   const playQueue = usePlayer((s) => s.playQueue)
   const shufflePlay = usePlayer((s) => s.shufflePlay)
+  const [failedArtwork, setFailedArtwork] = useState<string | null>(null)
 
   const playlist = id ? playlists[id] : null
   const tracks = playlist ? getPlaylistTracks(playlist.id) : []
@@ -66,11 +69,15 @@ export function PlaylistDetailView() {
           {/* Artwork */}
           <div className="shrink-0">
             <div className="h-48 w-48 overflow-hidden rounded-sm bg-raised border border-line sm:h-56 sm:w-56">
-              {playlist.artwork ? (
+              {playlist.artwork && failedArtwork !== playlist.artwork ? (
                 <img
-                  src={playlist.artwork}
+                  src={imageSrc(playlist.artwork)}
                   alt={playlist.name}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-cover object-center"
+                  onLoad={(event) => {
+                    if (isProxyFailure(event.currentTarget, playlist.artwork)) setFailedArtwork(playlist.artwork ?? null)
+                  }}
+                  onError={() => setFailedArtwork(playlist.artwork ?? null)}
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center text-dim">

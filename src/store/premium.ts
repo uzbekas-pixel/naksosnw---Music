@@ -18,6 +18,8 @@ interface PremiumState {
   grantPremium: (days: number) => number
   /** Turn Premium off when its promo-granted time has run out. */
   reconcile: () => void
+  /** End active Premium on purpose (confirmed by the user). */
+  cancelPremium: () => void
   setBadge: (badge: BadgeId | null) => void
   setCustomBadge: (customBadge: string | null) => void
 }
@@ -46,6 +48,7 @@ export const usePremium = create<PremiumState>()(
           set({ active: false, expiresAt: null })
         }
       },
+      cancelPremium: () => set({ active: false, expiresAt: null }),
       // Picking a built-in badge (or none) clears the custom image.
       setBadge: (badge) => set({ badge, customBadge: null }),
       setCustomBadge: (customBadge) => set({ customBadge }),

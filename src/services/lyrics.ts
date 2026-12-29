@@ -949,10 +949,20 @@ async function request<T>(url: string, signal?: AbortSignal): Promise<T | null> 
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort)
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
+    // Route through the same-origin relay so LRCLIB is never a cross-origin browser request.
+    const res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    })
     if (res.status === 400 || res.status === 404) return null
     if (!res.ok) throw new Error(`LRCLIB responded ${res.status}`)
-    return (await res.json()) as T
+    const data = (await res.json()) as (T & { proxyError?: unknown; status?: unknown }) | null
+    if (data && typeof data === 'object' && data.proxyError === true) {
+      const status = typeof data.status === 'number' ? data.status : 0
+      if (status === 400 || status === 404) return null
+      throw new Error(`LRCLIB unavailable (${status || 'network'})`)
+    }
+    return data as T | null
   } catch (err) {
     if (signal?.aborted) return null
     throw err

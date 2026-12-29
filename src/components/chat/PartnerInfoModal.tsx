@@ -140,17 +140,10 @@ export function PartnerInfoModal({
               <span aria-hidden="true" className="text-dim/50">
                 ·
               </span>
-              <span
-                className={`inline-flex shrink-0 items-center gap-1 ${
-                  partner.premium ? 'text-accent' : 'text-dim'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-1 w-1 rounded-full ${partner.premium ? 'bg-accent' : 'bg-dim/60'}`}
-                />
+              <span className="inline-flex shrink-0 items-center gap-1 text-accent">
+                <span aria-hidden="true" className="h-1 w-1 rounded-full bg-accent" />
                 <span className="sr-only">{t('chat.info.status')}: </span>
-                {partner.premium ? t('chat.premiumTag') : t('chat.freeTag')}
+                {t('chat.premiumTag')}
               </span>
             </div>
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { CloseIcon } from '@/components/icons'
 import { Switch } from '@/components/ui/Switch'
 import { useT } from '@/lib/i18n'
 import {
@@ -28,6 +29,8 @@ import {
   clearOfflineCache,
   getOfflineStats,
   isOfflineAutoCacheEnabled,
+  listCachedTracks,
+  removeCachedById,
   setOfflineAutoCacheEnabled,
   subscribeOfflineCache,
 } from '@/services/offlineCache'
@@ -261,13 +264,16 @@ function formatMb(bytes: number): string {
   return `${Math.round(mb)} MB`
 }
 
-/** Offline cache: auto-cache toggle, live usage and clear button. */
+/** Offline cache: auto-cache toggle, live usage, a bounded ready list and clear button. */
 export function OfflineCacheControls() {
   const t = useT()
   useServiceTick(subscribeOfflineCache)
   const stats = getOfflineStats()
   const auto = isOfflineAutoCacheEnabled()
   const [clearing, setClearing] = useState(false)
+  const [removing, setRemoving] = useState<string | null>(null)
+  // Only the most recent few rows are shown, so the card stays short at every screen width.
+  const recent = listCachedTracks().slice(0, 5)
   return (
     <div className="divide-y divide-white/[0.06]">
       <Row label={t('offline.auto')} hint={t('offline.hint')}>
@@ -301,6 +307,42 @@ export function OfflineCacheControls() {
           {clearing ? t('offline.working') : t('offline.clear')}
         </button>
       </div>
+      {recent.length > 0 && (
+        <div className="px-4 py-3.5">
+          <p className="text-xs font-medium text-dim">{t('offline.readyTitle')}</p>
+          <ul className="mt-2 space-y-1.5">
+            {recent.map((entry) => {
+              const label = entry.title || t('offline.unknownTrack')
+              return (
+                <li key={entry.trackId} className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-xs text-fg">
+                    {label}
+                    {entry.artist ? <span className="text-dim"> · {entry.artist}</span> : null}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={removing === entry.trackId}
+                    aria-label={`${t('offline.remove')}: ${label}`}
+                    title={t('offline.remove')}
+                    onClick={() => {
+                      setRemoving(entry.trackId)
+                      void removeCachedById(entry.trackId).finally(() => setRemoving(null))
+                    }}
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:opacity-40"
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          {stats.trackCount > recent.length && (
+            <p className="tnum mt-1.5 text-[11px] text-dim">
+              {t('offline.more', { n: stats.trackCount - recent.length })}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }

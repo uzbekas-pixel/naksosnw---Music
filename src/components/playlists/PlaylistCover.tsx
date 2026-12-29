@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CoverArt } from '@/components/ui/CoverArt'
 import { resolveArtwork } from '@/services/defaultCovers'
+import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useLibrary } from '@/store/library'
 import { useSettings } from '@/store/settings'
 
@@ -34,13 +35,16 @@ export function PlaylistCover({ trackIds, name, artwork, className = '' }: Props
     <div className={`hairline relative overflow-hidden rounded-sm bg-raised ${className}`}>
       {showImage ? (
         <img
-          src={src}
+          src={imageSrc(src)}
           alt=""
           draggable={false}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover object-center"
+          onLoad={(event) => {
+            if (isProxyFailure(event.currentTarget, src)) setFailedSrc(src ?? null)
+          }}
           onError={() => setFailedSrc(src ?? null)}
         />
       ) : (

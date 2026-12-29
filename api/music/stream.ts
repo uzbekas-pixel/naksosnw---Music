@@ -8,7 +8,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { audioStreamUrl, CORS_HEADERS, preflight, requestUrl, sendJson, type AudioStream } from './_providers.ts'
+import { audioStreamUrl, CORS_HEADERS, forgetStream, preflight, requestUrl, sendJson, type AudioStream } from './_providers.ts'
 import { VIDEO_ID } from '../../src/services/youtubeFilter.ts'
 
 /** A hung upstream socket must not leave the audio element "playing" forever with no sound. */
@@ -50,8 +50,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    await proxy(req, res, stream)
+    await proxy(req, res, stream, id)
   } catch {
+    // A stale cached URL is the usual cause: drop it so the next attempt re-resolves a fresh one.
+    forgetStream(id)
     // The client may already be receiving bytes; only fall back to JSON when nothing was sent.
     if (!res.headersSent) sendJson(res, 502, { error: 'Stream failed' })
     else if (!res.writableEnded) res.end()
@@ -80,7 +82,7 @@ function contentType(stream: AudioStream, upstream: string | null): string {
  * connection is bounded by a time-to-first-byte timeout, each body read by an idle timeout, and the
  * whole transfer is aborted the moment the client disconnects.
  */
-async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStream): Promise<void> {
+async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStream, id: string): Promise<void> {
   const target = stream.url
   const range = req.headers.range
   const controller = new AbortController()
@@ -115,6 +117,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
   if (clientClosed || res.writableEnded || res.destroyed) return
 
   if (!upstream.ok && upstream.status !== 206) {
+    forgetStream(id)
     sendJson(res, 502, { error: `Upstream responded ${upstream.status}` })
     return
   }
