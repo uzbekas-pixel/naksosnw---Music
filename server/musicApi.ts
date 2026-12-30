@@ -28,7 +28,7 @@ import { youtubeDl } from 'youtube-dl-exec'
 import { VIDEO_ID, parseTrackTitle, rankEntries, type YouTubeEntry } from '../src/services/youtubeFilter.ts'
 // Server-side public-instance fallback: when yt-dlp is bot-gated or rate-limited, the same
 // Invidious / Piped resolution the production functions use still finds a full-length stream.
-import { audioStreamUrl, forgetStream } from '../api/music/_providers.ts'
+import { audioStreamUrl, forgetStream, searchYouTube as searchYouTubePublic } from '../api/music/_providers.ts'
 
 /** Must match `API_BASE` in `src/services/discovery.ts`. */
 const MOUNT = '/api/music'
@@ -384,6 +384,50 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
+/**
+ * Search yt-dlp first, then fall back to the public Invidious / Piped pool used in production when
+ * yt-dlp fails (bot gate, rate limit, network) or returns nothing. A temporary extractor failure
+ * therefore no longer turns every search into a 502; only when both tiers fail does the route error.
+ */
+async function searchWithFallback(
+  query: string,
+  limit: number,
+  targetDuration: number,
+  category: boolean,
+  hub: boolean,
+): Promise<ApiTrack[]> {
+  const startedAt = Date.now()
+  let ytDlpFailed = false
+  try {
+    const tracks = await searchYouTube(query, limit, targetDuration, category, hub)
+    if (tracks.length > 0 || hub) return tracks
+  } catch (error) {
+    ytDlpFailed = true
+    logFailure(`search "${query}" failed`, error)
+    traceLog('server:yt-dlp-search:fail', {
+      query,
+      ms: Date.now() - startedAt,
+      error: errorMessage(error),
+    })
+  }
+  const fallbackStartedAt = Date.now()
+  try {
+    const fallback = await searchYouTubePublic(query, limit, targetDuration, category, hub)
+    if (fallback.length > 0) {
+      traceLog('server:public-search:ok', {
+        query,
+        ms: Date.now() - fallbackStartedAt,
+        rows: fallback.length,
+      })
+      return fallback
+    }
+  } catch (error) {
+    logFailure(`public search fallback "${query}" failed`, error)
+  }
+  if (ytDlpFailed) throw new Error('Search providers are temporarily unavailable')
+  return []
+}
+
 async function handleSearch(res: ServerResponse, url: URL): Promise<void> {
   const query = url.searchParams.get('q')?.trim()
   if (!query) {
@@ -397,7 +441,7 @@ async function handleSearch(res: ServerResponse, url: URL): Promise<void> {
   const category = url.searchParams.get('category') === '1'
   const hub = url.searchParams.get('hub') === '1'
   try {
-    sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category, hub) })
+    sendJson(res, 200, { tracks: await searchWithFallback(query, limit, targetDuration, category, hub) })
   } catch (error) {
     logFailure(`search "${query}" failed`, error)
     sendJson(res, 502, { error: errorMessage(error) })

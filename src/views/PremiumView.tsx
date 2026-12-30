@@ -142,7 +142,7 @@ export function PremiumView() {
 
       <div className="relative animate-fade space-y-5">
         {/* Hero card: title and the current Premium status. */}
-        <div className="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-white/[0.02] p-5 backdrop-blur-md sm:p-6">
+        <div className="relative overflow-hidden rounded-3xl border border-line bg-fg/[0.03] p-5 backdrop-blur-md sm:p-6">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 opacity-70"
@@ -152,7 +152,7 @@ export function PremiumView() {
             }}
           />
           <div className="relative">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fg/[0.06] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">
               <SparkleIcon size={12} className="text-accent" />
               {t('premium.heroTag')}
             </span>
@@ -164,7 +164,7 @@ export function PremiumView() {
                 className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium ${
                   active
                     ? 'border-accent/40 bg-accent/15 text-accent'
-                    : 'border-white/10 bg-white/[0.04] text-dim'
+                    : 'border-line bg-fg/[0.05] text-dim'
                 }`}
               >
                 <span
@@ -180,7 +180,7 @@ export function PremiumView() {
               </p>
             )}
             {active && expiresAt != null && (
-              <div className="mt-4 min-w-0 rounded-2xl border border-white/[0.07] bg-base/35 p-3 backdrop-blur-md sm:p-4">
+              <div className="mt-4 min-w-0 rounded-2xl border border-line bg-base/35 p-3 backdrop-blur-md sm:p-4">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 font-mono text-[10px] uppercase tracking-[0.16em] text-dim">
                     {t('premium.countdown.title')}
@@ -217,7 +217,7 @@ export function PremiumView() {
                       <button
                         type="button"
                         onClick={() => setConfirmCancel(false)}
-                        className="inline-flex h-9 min-w-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-medium text-fg transition-colors hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                        className="inline-flex h-9 min-w-0 items-center justify-center rounded-full border border-line bg-fg/[0.05] px-4 text-xs font-medium text-fg transition-colors hover:bg-fg/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
                       >
                         {t('premium.cancelKeep')}
                       </button>
@@ -237,7 +237,7 @@ export function PremiumView() {
         </div>
 
         {/* Redeem a promo code: adds days on top of any active Premium time. */}
-        <div className="rounded-3xl border border-white/[0.06] bg-white/[0.02] p-4 backdrop-blur-md sm:p-5">
+        <div className="rounded-3xl border border-line bg-fg/[0.03] p-4 backdrop-blur-md sm:p-5">
           <h2 className="text-sm font-semibold text-fg">{t('premium.redeem.title')}</h2>
           <p className="mt-1 text-xs leading-relaxed text-dim">{t('premium.redeem.subtitle')}</p>
           <form onSubmit={onRedeem} className="mt-4 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center">
@@ -253,7 +253,7 @@ export function PremiumView() {
               spellCheck={false}
               placeholder={t('premium.redeem.placeholder')}
               aria-label={t('premium.redeem.placeholder')}
-              className="min-h-12 w-full min-w-0 flex-1 rounded-xl border border-white/10 bg-base/50 px-4 py-3 font-mono text-base uppercase tracking-wide text-fg placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:min-h-11 sm:text-sm"
+              className="min-h-12 w-full min-w-0 flex-1 rounded-xl border border-line bg-base/50 px-4 py-3 font-mono text-base uppercase tracking-wide text-fg placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:min-h-11 sm:text-sm"
             />
             <button
               type="submit"
@@ -282,7 +282,7 @@ export function PremiumView() {
           {FEATURES.map((feature) => (
             <div
               key={feature.title}
-              className="flex min-w-0 gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4 backdrop-blur-md"
+              className="flex min-w-0 gap-3 rounded-2xl border border-line bg-fg/[0.03] p-4 backdrop-blur-md"
             >
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
                 {feature.icon}
@@ -296,11 +296,11 @@ export function PremiumView() {
         </div>
 
         {/* Badge picker + live name preview. */}
-        <div className="rounded-3xl border border-white/[0.06] bg-white/[0.02] p-4 backdrop-blur-md sm:p-5">
+        <div className="rounded-3xl border border-line bg-fg/[0.03] p-4 backdrop-blur-md sm:p-5">
           <h2 className="text-sm font-semibold text-fg">{t('premium.badge.title')}</h2>
           <p className="mt-1 text-xs leading-relaxed text-dim">{t('premium.badge.subtitle')}</p>
 
-          <div className="mt-4 flex min-w-0 items-center gap-2 rounded-2xl border border-white/[0.06] bg-base/40 px-3 py-2.5">
+          <div className="mt-4 flex min-w-0 items-center gap-2 rounded-2xl border border-line bg-base/40 px-3 py-2.5">
             <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.16em] text-dim">
               {t('profile.title')}
             </span>
@@ -319,7 +319,7 @@ export function PremiumView() {
               className={`flex h-11 min-w-0 items-center justify-center rounded-xl border text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:cursor-not-allowed disabled:opacity-45 ${
                 !customBadge && badge === null
                   ? 'border-accent/50 bg-accent/10 text-accent'
-                  : 'border-white/[0.08] bg-white/[0.03] text-dim hover:bg-white/[0.06] hover:text-fg'
+                  : 'border-line bg-fg/[0.04] text-dim hover:bg-fg/[0.07] hover:text-fg'
               }`}
             >
               <span className="truncate">{t('premium.badge.none')}</span>
@@ -334,7 +334,7 @@ export function PremiumView() {
                 className={`flex h-11 min-w-0 items-center justify-center gap-2 rounded-xl border px-2 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:cursor-not-allowed disabled:opacity-45 ${
                   !customBadge && badge === option.id
                     ? 'border-accent/50 bg-accent/10 text-fg'
-                    : 'border-white/[0.08] bg-white/[0.03] text-dim hover:bg-white/[0.06]'
+                    : 'border-line bg-fg/[0.04] text-dim hover:bg-fg/[0.07]'
                 }`}
               >
                 <PremiumBadge id={option.id} />
@@ -350,7 +350,7 @@ export function PremiumView() {
               className={`flex h-11 min-w-0 items-center justify-center gap-2 rounded-xl border px-2 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:cursor-not-allowed disabled:opacity-45 ${
                 customBadge
                   ? 'border-accent/50 bg-accent/10 text-fg'
-                  : 'border-white/[0.08] bg-white/[0.03] text-dim hover:bg-white/[0.06]'
+                  : 'border-line bg-fg/[0.04] text-dim hover:bg-fg/[0.07]'
               }`}
             >
               {customBadge ? (
@@ -385,7 +385,7 @@ export function PremiumView() {
 
         <Link
           to="/chat"
-          className="group flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] px-4 py-3.5 text-left backdrop-blur-md transition-colors hover:bg-white/[0.04] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          className="group flex w-full items-center gap-3 rounded-2xl border border-line bg-fg/[0.03] px-4 py-3.5 text-left backdrop-blur-md transition-colors hover:bg-fg/[0.05] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
             <ChatIcon size={16} />

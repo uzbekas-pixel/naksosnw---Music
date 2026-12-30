@@ -914,7 +914,7 @@ export function LyricsView({
           {playbackLyrics.durationMismatch && playbackLyrics.plain.length > 0 && (
             <p
               role="status"
-              className="mx-auto max-w-md rounded-full border border-white/10 bg-black/35 px-3 py-1.5 text-xs leading-snug text-white/80 backdrop-blur-md"
+              className="mx-auto max-w-md rounded-full border border-line bg-raised/70 px-3 py-1.5 text-xs leading-snug text-fg/80 backdrop-blur-md"
             >
               {t('lyrics.mismatchPlain')}
             </p>

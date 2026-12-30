@@ -45,13 +45,13 @@ export function PremiumCountdown({ expiresAt }: { expiresAt: number }) {
     <div
       role="timer"
       aria-label={t('premium.countdown.title')}
-      className="relative mt-2.5 min-w-0 overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.025]"
+      className="relative mt-2.5 min-w-0 overflow-hidden rounded-2xl border border-line bg-fg/[0.035]"
     >
       <span
         aria-hidden="true"
         className="pointer-events-none absolute inset-y-0 right-0 w-1/4 bg-[radial-gradient(circle_at_50%_50%,rgba(168,85,247,0.16),transparent_72%)]"
       />
-      <div className="relative grid min-w-0 grid-cols-4 divide-x divide-white/[0.06]">
+      <div className="relative grid min-w-0 grid-cols-4 divide-x divide-line">
         {units.map((unit) => (
           <div
             key={unit.key}

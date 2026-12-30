@@ -5,6 +5,7 @@ import { AddMenu } from '@/components/import/AddMenu'
 import { Artwork } from '@/components/player/Artwork'
 import { EmptyState } from '@/components/tracklist/EmptyState'
 import type { QueueContext, Track } from '@/data/types'
+import { artistHref, rankArtistPlays } from '@/lib/artists'
 import { tCount, useT, type TKey } from '@/lib/i18n'
 import type { SeasonalSelection } from '@/lib/seasonal'
 import { SEARCH_COLLECTIONS } from '@/lib/searchCollections'
@@ -82,13 +83,8 @@ export function SearchDiscovery({
       .map(([id, stat]) => ({ track: tracksById[id], plays: stat.plays }))
   }, [trackStats, tracksById])
 
-  /** Top artists from the local listening stats (name + play count). */
-  const topArtists = useMemo(() => {
-    return Object.entries(artistStats)
-      .filter(([, count]) => count > 0)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-  }, [artistStats])
+  /** Top artists from the local listening stats, grouped by canonical artist identity. */
+  const topArtists = useMemo(() => rankArtistPlays(artistStats).slice(0, 6), [artistStats])
 
   const playTrack = (list: Track[], index: number) => {
     const player = usePlayer.getState()
@@ -173,7 +169,7 @@ export function SearchDiscovery({
               />
               <div className="relative flex min-w-0 flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex w-full min-w-0 items-start gap-3.5 sm:flex-1 sm:items-center sm:gap-4">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-black/20 text-accent backdrop-blur-sm">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-line bg-fg/[0.05] text-accent backdrop-blur-sm">
                     <ZapIcon size={18} />
                   </span>
                   <div className="min-w-0 flex-1">
@@ -259,8 +255,13 @@ export function SearchDiscovery({
             <section aria-label={t('search.popular.topArtists')} className="min-w-0">
               <SectionTitle>{t('search.popular.topArtists')}</SectionTitle>
               <ul className="flex min-w-0 snap-x gap-2.5 overflow-x-auto px-0.5 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {topArtists.map(([name, count]) => (
-                  <TopArtistCard key={name} name={name} count={count} onSelect={applyQuery} />
+                {topArtists.map((entry) => (
+                  <TopArtistCard
+                    key={artistHref(entry.name)}
+                    name={entry.name}
+                    count={entry.plays}
+                    onSelect={applyQuery}
+                  />
                 ))}
               </ul>
             </section>
@@ -277,7 +278,7 @@ export function SearchDiscovery({
                     onClick={() => applyQuery(collection.query)}
                     className={`group flex h-full w-full min-w-0 items-center gap-2.5 rounded-xl border border-line/70 bg-gradient-to-br p-3 text-left backdrop-blur-sm transition-[border-color,transform] duration-150 hover:border-accent/45 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${collection.tone}`}
                   >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-black/20 text-accent transition-transform duration-150 group-hover:scale-105 motion-reduce:transition-none">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-fg/[0.05] text-accent transition-transform duration-150 group-hover:scale-105 motion-reduce:transition-none">
                       <collection.Icon size={15} />
                     </span>
                     <span className="min-w-0 truncate text-sm font-medium text-fg">{t(collection.labelKey)}</span>

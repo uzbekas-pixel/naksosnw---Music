@@ -31,10 +31,10 @@ import { useUserPlaylists } from '@/store/userPlaylists'
 const APP_VERSION = 'naksosnw - Music v1.0'
 
 const FIELD =
-  'mt-2 w-full rounded-xl border border-white/[0.08] bg-base/50 px-3.5 py-2.5 text-base text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:text-sm'
+  'mt-2 w-full rounded-xl border border-line bg-base/50 px-3.5 py-2.5 text-base text-fg placeholder:text-dim transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/25 focus:outline-none sm:text-sm'
 const LABEL = 'font-mono text-[11px] uppercase tracking-[0.18em] text-dim'
 const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80'
-const SURFACE = 'border border-white/[0.06] bg-white/[0.02] backdrop-blur-md'
+const SURFACE = 'border border-line bg-fg/[0.03] backdrop-blur-md'
 
 type ProfileScreen = 'home' | 'edit' | 'help' | 'feedback'
 
@@ -57,7 +57,7 @@ function SubHeader({ title, onBack }: { title: string; onBack: () => void }) {
         type="button"
         aria-label={t('action.back')}
         onClick={onBack}
-        className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 hover:bg-white/[0.05] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
       >
         <BackIcon size={18} />
       </button>
@@ -82,7 +82,7 @@ function ActionRow({
 }) {
   const body = (
     <>
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.04] text-dim transition-colors duration-150 group-hover:text-accent motion-reduce:transition-none">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-fg/[0.05] text-dim transition-colors duration-150 group-hover:text-accent motion-reduce:transition-none">
         {icon}
       </span>
       <span className="min-w-0 flex-1">
@@ -95,7 +95,7 @@ function ActionRow({
       />
     </>
   )
-  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none ${FOCUS}`
+  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none ${FOCUS}`
   if (to) {
     return (
       <Link to={to} className={cls}>
@@ -119,7 +119,7 @@ function FaqItem({ q, a }: { q: string; a: string }) {
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className={`group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none ${FOCUS}`}
+        className={`group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none ${FOCUS}`}
       >
         <span className="min-w-0 flex-1 text-sm font-medium">{q}</span>
         <ChevronRightIcon
@@ -259,7 +259,7 @@ export function ProfileView() {
                 <ProfileAvatar
                   name={displayName || email || ''}
                   avatarUrl={avatarUrl}
-                  className="relative h-24 w-24 rounded-full text-4xl shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] ring-1 ring-white/10 sm:h-28 sm:w-28"
+                  className="relative h-24 w-24 rounded-full text-4xl shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] ring-1 ring-line sm:h-28 sm:w-28"
                   iconSize={40}
                 />
                 {userId && (
@@ -268,7 +268,7 @@ export function ProfileView() {
                     onClick={startEdit}
                     aria-label={t('profile.uploadPhoto')}
                     title={t('profile.edit')}
-                    className={`absolute bottom-0.5 right-0.5 grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-base/80 text-fg backdrop-blur-md transition-colors duration-150 hover:border-accent/50 hover:text-accent motion-reduce:transition-none ${FOCUS}`}
+                    className={`absolute bottom-0.5 right-0.5 grid h-8 w-8 place-items-center rounded-full border border-line bg-base/80 text-fg backdrop-blur-md transition-colors duration-150 hover:border-accent/50 hover:text-accent motion-reduce:transition-none ${FOCUS}`}
                   >
                     <CameraIcon size={15} />
                   </button>
@@ -294,7 +294,7 @@ export function ProfileView() {
                     <button
                       type="button"
                       onClick={startEdit}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-medium text-fg backdrop-blur-md transition-colors duration-150 hover:border-accent/45 hover:text-accent motion-reduce:transition-none ${FOCUS}`}
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-fg/[0.05] px-4 text-xs font-medium text-fg backdrop-blur-md transition-colors duration-150 hover:border-accent/45 hover:text-accent motion-reduce:transition-none ${FOCUS}`}
                     >
                       <PencilIcon size={14} />
                       {t('profile.edit')}
@@ -323,8 +323,8 @@ export function ProfileView() {
                 <Link
                   key={stat.to}
                   to={stat.to}
-                  className={`group flex min-w-0 flex-col items-center gap-1 px-2 py-4 text-center transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none ${FOCUS} ${
-                    index > 0 ? 'border-l border-white/[0.06]' : ''
+                  className={`group flex min-w-0 flex-col items-center gap-1 px-2 py-4 text-center transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none ${FOCUS} ${
+                    index > 0 ? 'border-l border-line' : ''
                   }`}
                 >
                   <span className="tnum text-xl font-semibold leading-none text-fg transition-colors duration-150 group-hover:text-accent motion-reduce:transition-none">
@@ -338,7 +338,7 @@ export function ProfileView() {
             {/* Compact history shortcut into the dedicated date-grouped Listening History view. */}
             <Link
               to="/history"
-              className={`group flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none ${SURFACE} ${FOCUS}`}
+              className={`group flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none ${SURFACE} ${FOCUS}`}
             >
               <ListIcon size={16} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
               <span className="min-w-0 flex-1 truncate text-sm text-fg">{t('history.title')}</span>
@@ -352,7 +352,7 @@ export function ProfileView() {
             {/* Grouped hairline action list. */}
             <section
               aria-label={t('profile.actions')}
-              className={`divide-y divide-white/[0.06] overflow-hidden rounded-2xl ${SURFACE}`}
+              className={`divide-y divide-line overflow-hidden rounded-2xl ${SURFACE}`}
             >
               {userId && (
                 <ActionRow
@@ -417,7 +417,7 @@ export function ProfileView() {
                         <button
                           type="button"
                           onClick={() => setConfirmSignOut(false)}
-                          className={`rounded-full px-3.5 py-1.5 text-xs text-dim transition-colors hover:bg-white/[0.05] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
+                          className={`rounded-full px-3.5 py-1.5 text-xs text-dim transition-colors hover:bg-fg/[0.06] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
                         >
                           {t('profile.cancel')}
                         </button>
@@ -471,10 +471,10 @@ export function ProfileView() {
                       <ProfileAvatar
                         name={draftName || displayName}
                         avatarUrl={draftAvatar.trim() || null}
-                        className="h-24 w-24 rounded-full text-4xl ring-1 ring-white/10"
+                        className="h-24 w-24 rounded-full text-4xl ring-1 ring-line"
                         iconSize={40}
                       />
-                      <span className="absolute bottom-0 right-0 grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-base/85 text-fg backdrop-blur-md">
+                      <span className="absolute bottom-0 right-0 grid h-8 w-8 place-items-center rounded-full border border-line bg-base/85 text-fg backdrop-blur-md">
                         <CameraIcon size={15} />
                       </span>
                     </button>
@@ -535,7 +535,7 @@ export function ProfileView() {
                   <button
                     type="button"
                     onClick={backHome}
-                    className={`h-10 flex-1 rounded-full border border-white/10 bg-white/[0.03] text-sm text-dim transition-colors duration-150 hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
+                    className={`h-10 flex-1 rounded-full border border-line bg-fg/[0.04] text-sm text-dim transition-colors duration-150 hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none ${FOCUS}`}
                   >
                     {t('profile.cancel')}
                   </button>
@@ -557,13 +557,13 @@ export function ProfileView() {
             <SubHeader title={t('profile.help')} onBack={backHome} />
 
             {/* Shortcuts + FAQ accordions. */}
-            <div className={`divide-y divide-white/[0.06] overflow-hidden rounded-2xl ${SURFACE}`}>
+            <div className={`divide-y divide-line overflow-hidden rounded-2xl ${SURFACE}`}>
               <button
                 type="button"
                 onClick={() => useUi.getState().openShortcuts()}
-                className={`group hidden w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none md:flex ${FOCUS}`}
+                className={`group hidden w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none md:flex ${FOCUS}`}
               >
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.04] text-dim transition-colors group-hover:text-accent">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-fg/[0.05] text-dim transition-colors group-hover:text-accent">
                   <KeyboardIcon size={15} />
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{t('settings.shortcuts')}</span>
@@ -578,7 +578,7 @@ export function ProfileView() {
             </div>
 
             {/* Version and author link. */}
-            <div className={`divide-y divide-white/[0.06] overflow-hidden rounded-2xl ${SURFACE}`}>
+            <div className={`divide-y divide-line overflow-hidden rounded-2xl ${SURFACE}`}>
               <div className="flex w-full items-center gap-3 px-4 py-3.5">
                 <span className="min-w-0 flex-1 truncate text-sm text-fg">{APP_VERSION}</span>
               </div>
@@ -586,7 +586,7 @@ export function ProfileView() {
                 href="https://t.me/naksosnw"
                 target="_blank"
                 rel="noopener noreferrer"
-                className={`group flex items-center gap-3 px-4 py-3.5 text-sm text-fg transition-colors duration-150 hover:bg-white/[0.035] motion-reduce:transition-none ${FOCUS}`}
+                className={`group flex items-center gap-3 px-4 py-3.5 text-sm text-fg transition-colors duration-150 hover:bg-fg/[0.045] motion-reduce:transition-none ${FOCUS}`}
               >
                 <TelegramIcon size={15} className="shrink-0 text-dim transition-colors group-hover:text-accent" />
                 <span className="min-w-0 flex-1 truncate">{t('settings.telegram')}</span>

@@ -1,23 +1,28 @@
 import type { BadgeId } from '@/lib/badges'
+import type { UserProfile } from '@/services/profiles'
 
-/** A chat contact. Only Premium members can appear in the people list. */
+/** A chat contact built from a public profile row. */
 export interface ChatPartner {
   id: string
   name: string
   handle: string
-  /** Premium status of the contact. */
+  avatarUrl: string | null
+  /** True while the profile's synced Premium expiry is still in the future. */
   premium: boolean
   /** Badge shown beside the contact's name while Premium is active. */
   badge: BadgeId | null
 }
 
-/** True only for contacts whose Premium status is active. */
-export function isPremiumPartner(partner: ChatPartner): boolean {
-  return partner.premium === true
+/** Convert a public profile row into the shape the chat UI renders. */
+export function profileToChatPartner(profile: UserProfile): ChatPartner {
+  const handle = profile.username?.trim() ?? ''
+  const name = profile.displayName?.trim() || handle || 'User'
+  return {
+    id: profile.id,
+    name,
+    handle,
+    avatarUrl: profile.avatarUrl,
+    premium: profile.premiumUntil != null && profile.premiumUntil > Date.now(),
+    badge: null,
+  }
 }
-
-/**
- * Real Premium contacts. The old seeded demo directory was removed, so this starts empty and
- * the people list only shows contacts that pass `isPremiumPartner`.
- */
-export const CHAT_PARTNERS: readonly ChatPartner[] = []

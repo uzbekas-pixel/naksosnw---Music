@@ -26,7 +26,7 @@ export function SidebarProfile() {
       <ProfileAvatar
         name={displayName}
         avatarUrl={avatarUrl}
-        className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-white/10"
+        className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-line"
         iconSize={16}
       />
       <span className="min-w-0 flex-1">

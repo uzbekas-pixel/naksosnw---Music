@@ -110,7 +110,7 @@ function CollectionResultCard({ item, from }: { item: CollectionResult; from: st
       <div className="hairline min-w-0 rounded-2xl bg-raised/50 p-2 backdrop-blur-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out group-hover:border-accent/45 group-hover:bg-raised-2/70 group-hover:shadow-float motion-reduce:transition-none">
         <div className="relative aspect-square w-full overflow-hidden rounded-xl">
           <PlaylistCover trackIds={item.trackIds} name={item.title} artwork={item.artwork} className="h-full w-full" />
-          <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/[0.06] transition-colors duration-200 group-hover:ring-accent/30" />
+          <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-line transition-colors duration-200 group-hover:ring-accent/30" />
         </div>
         <div className="min-w-0 px-1 pb-1 pt-2.5">
           <p className="truncate text-sm font-medium leading-snug text-fg transition-colors group-hover:text-accent">{item.title}</p>
@@ -411,7 +411,7 @@ export function SearchView() {
                       onClick={() => runQuery(collection.query)}
                       className={`group flex h-full w-full min-w-0 items-center gap-2.5 rounded-xl border border-line/70 bg-gradient-to-br p-3 text-left backdrop-blur-sm transition-[border-color,background-color] duration-150 hover:border-accent/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${collection.tone}`}
                     >
-                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-black/20 text-accent">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-fg/[0.05] text-accent">
                         <collection.Icon size={15} />
                       </span>
                       <span className="min-w-0 truncate text-sm font-medium text-fg">{t(collection.labelKey)}</span>

@@ -283,6 +283,20 @@ export function applyAppearance(theme: ThemeKey, accent: string, backdropActive 
   root.style.setProperty('--color-line-strong', palette.lineStrong)
   root.style.setProperty('--color-accent', accent)
   root.style.setProperty('--color-on-accent', onAccentFor(accent))
+  // Theme-aware surface shadows: light mode uses a soft neutral lift instead of the dark mode's
+  // deep black halo, so floating cards and the mobile player bar never look harsh on pale surfaces.
+  const isLight = theme === 'light'
+  root.dataset.theme = theme
+  root.style.setProperty(
+    '--shadow-float',
+    isLight
+      ? '0 6px 22px rgba(18,18,21,0.10), 0 0 0 1px rgba(18,18,21,0.06)'
+      : '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.08)',
+  )
+  root.style.setProperty(
+    '--shadow-player',
+    isLight ? '0 4px 16px -8px rgba(18,18,21,0.18)' : '0 10px 30px -14px rgba(0,0,0,0.75)',
+  )
   // Keep native widgets (scrollbars, form controls, the UA `buttontext` fallback) in the same
   // light/dark mode as the theme, so their text can never go dark on a dark surface.
   root.style.colorScheme = theme === 'light' ? 'light' : 'dark'

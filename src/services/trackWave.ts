@@ -1,7 +1,7 @@
 import type { Track } from '@/data/types'
 import { isPreviewTrack, searchOnline, searchOnlineArtwork } from '@/services/discovery'
 import { findFallbackArtwork, usableArtwork } from '@/services/trackArtwork'
-import { artistsOverlap, normalizeArtist, splitArtistNames, trackIdentityKey } from '@/services/trackMetadata'
+import { artistsOverlap, isNonArtistName, normalizeArtist, splitArtistNames, trackIdentityKey } from '@/services/trackMetadata'
 import { isShortTrack } from '@/services/shortTracks'
 import { detectLanguage } from '@/services/trackLanguage'
 import { useHistory } from '@/store/history'
@@ -32,6 +32,14 @@ function titleTokens(title: string): string[] {
  * Relevance score between a seed track and one candidate. Negative means "not related / same
  * song" and the candidate is skipped. Higher is closer.
  */
+/** Reject non-artist uploaders, raw underscore filenames and spam/channel names. */
+function isNoiseArtist(raw: string): boolean {
+  const name = (raw ?? '').trim()
+  if (!name) return true
+  if (isNonArtistName(name)) return true
+  return /_/.test(name)
+}
+
 export function trackSimilarityScore(seed: Track, candidate: Track): number {
   if (!candidate || !candidate.id || !candidate.title?.trim()) return -1
   if (candidate.id === seed.id) return -1
@@ -89,6 +97,7 @@ export function findSimilarTracks(seed: Track, catalog: readonly Track[], limit 
 
   for (const candidate of catalog) {
     if (!candidate || !candidate.id || !candidate.title?.trim()) continue
+    if (isNoiseArtist(candidate.artist)) continue
     // Automatic similar picks never use 30-second snippets; preview-backed rows with full
     // metadata are kept and resolved to their full-length stream on play.
     if (isShortTrack(candidate)) continue
@@ -203,6 +212,7 @@ export async function findOnlineSimilarTracks(
       for (const candidate of raw) {
         if (out.length >= limit) break
         if (!candidate || !candidate.id || !candidate.title?.trim()) continue
+        if (isNoiseArtist(candidate.artist)) continue
         if (isShortTrack(candidate)) continue
         const family = trackIdentityKey(candidate.artist, candidate.title)
         if (seenIds.has(candidate.id) || seenFamilies.has(family)) continue

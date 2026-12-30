@@ -144,3 +144,18 @@ export function forget(key: string): void {
 onScopeChange(() => {
   memory.clear()
 })
+
+/** Drop every cached query/portrait entry from both tiers (used after global artist changes). */
+export function clearOnlineCache(): void {
+  memory.clear()
+  try {
+    const doomed: string[] = []
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (key && key.includes(PREFIX)) doomed.push(key)
+    }
+    for (const key of doomed) sessionStorage.removeItem(key)
+  } catch {
+    /* disabled storage: memory is already cleared */
+  }
+}

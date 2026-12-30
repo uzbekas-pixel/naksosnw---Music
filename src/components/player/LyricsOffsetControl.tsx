@@ -60,8 +60,8 @@ export function LyricsOffsetControl({
         aria-controls={controlsId}
         aria-label={t(open ? 'lyrics.offsetHide' : 'lyrics.offsetShow')}
         title={t(open ? 'lyrics.offsetHide' : 'lyrics.offsetShow')}
-        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors hover:bg-white/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
-          offset !== 0 ? 'text-accent' : 'text-white/85'
+        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors hover:bg-fg/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+          offset !== 0 ? 'text-accent' : 'text-fg/85'
         }`}
       >
         <span className="tnum leading-none">±0.5s</span>
@@ -89,21 +89,21 @@ export function LyricsOffsetControl({
         aria-hidden={!open}
         inert={!open}
         className={`liquid-panel grid w-full justify-items-center overflow-hidden motion-reduce:transition-none ${
-          expandUp ? 'mb-1.5' : 'mt-1.5'
+          open ? (expandUp ? 'mb-1.5' : 'mt-1.5') : ''
         } ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
       >
         <div className="min-h-0 overflow-hidden">
           <div
             role="toolbar"
             aria-label={t('lyrics.offsetLabel')}
-            className="flex max-w-full items-center gap-1 rounded-full bg-base/60 p-1 text-xs text-white/90"
+            className="flex max-w-full items-center gap-1 rounded-full bg-base/60 p-1 text-xs text-fg/90"
           >
             <button
               type="button"
               onClick={() => nudge(currentId, -0.5)}
               aria-label={t('lyrics.offsetEarlier')}
               title={t('lyrics.offsetEarlier')}
-              className="h-8 min-w-9 shrink-0 rounded-full px-2.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/10 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              className="h-8 min-w-9 shrink-0 rounded-full px-2.5 text-xs font-medium text-fg/90 transition-colors hover:bg-fg/10 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
             >
               -0.5s
             </button>
@@ -112,8 +112,8 @@ export function LyricsOffsetControl({
               onClick={() => reset(currentId)}
               aria-label={`${t('lyrics.offsetReset')} (${formatUserOffset(offset)})`}
               title={t('lyrics.offsetReset')}
-              className={`h-8 min-w-[3.4rem] shrink-0 rounded-full px-2.5 text-xs font-semibold tnum transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                offset !== 0 ? 'text-accent' : 'text-white/80'
+              className={`h-8 min-w-[3.4rem] shrink-0 rounded-full px-2.5 text-xs font-semibold tnum transition-colors hover:bg-fg/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+                offset !== 0 ? 'text-accent' : 'text-fg/80'
               }`}
             >
               {formatUserOffset(offset)}
@@ -123,7 +123,7 @@ export function LyricsOffsetControl({
               onClick={() => nudge(currentId, 0.5)}
               aria-label={t('lyrics.offsetLater')}
               title={t('lyrics.offsetLater')}
-              className="h-8 min-w-9 shrink-0 rounded-full px-2.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/10 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              className="h-8 min-w-9 shrink-0 rounded-full px-2.5 text-xs font-medium text-fg/90 transition-colors hover:bg-fg/10 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
             >
               +0.5s
             </button>

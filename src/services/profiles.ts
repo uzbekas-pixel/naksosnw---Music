@@ -15,6 +15,8 @@ export interface UserProfile {
   bio: string | null
   avatarUrl: string | null
   role: 'user' | 'admin' | string
+  /** Premium expiry in epoch ms; mirrored from the account's Premium state so chat can list Premium users. */
+  premiumUntil?: number | null
   updatedAt?: string | null
 }
 
@@ -25,6 +27,7 @@ interface ProfileRow {
   bio: string | null
   avatar_url: string | null
   role: string | null
+  premium_until?: number | string | null
   updated_at?: string | null
 }
 
@@ -43,6 +46,7 @@ function toProfile(row: ProfileRow): UserProfile {
     bio: row.bio ?? null,
     avatarUrl: row.avatar_url ?? null,
     role: row.role ?? 'user',
+    premiumUntil: row.premium_until != null ? Number(row.premium_until) : null,
     updatedAt: row.updated_at ?? null,
   }
 }
@@ -88,6 +92,58 @@ export async function fetchProfile(userId: string): Promise<UserProfile | null> 
   const { data, error } = await client.from('profiles').select('*').eq('id', userId).maybeSingle()
   if (error) throw error
   return data ? toProfile(data as ProfileRow) : null
+}
+
+/**
+ * Premium-only public-profile directory search for the chat people list. It searches both display
+ * name and username, is case-insensitive, ignores leading `@`, and returns only profiles whose
+ * `premium_until` is still in the future (see `syncProfilePremium`).
+ * The database RLS policy (see `supabase/migrations/20261230000000_profiles_chat_directory.sql`)
+ * lets signed-in users read public profiles; this function never exposes private tables.
+ */
+export async function searchPublicProfiles(
+  query: string,
+  excludeUserId?: string | null,
+  limit = 40,
+): Promise<UserProfile[]> {
+  if (!supabase) return []
+  const q = query.trim().replace(/^@+/, '').trim()
+  let request = supabase
+    .from('profiles')
+    .select('id, username, display_name, bio, avatar_url, role, premium_until, updated_at')
+    .gt('premium_until', Date.now())
+    .order('username', { ascending: true })
+    .limit(limit)
+  if (excludeUserId) request = request.neq('id', excludeUserId)
+  if (q) {
+    // Escape LIKE wildcards and quotes so a name such as `o_brien` or `"Sam"` matches literally.
+    const pattern = `%${escapeLike(q).replace(/"/g, '\\"')}%`
+    request = request.or(`username.ilike."${pattern}",display_name.ilike."${pattern}"`)
+  }
+  const { data, error } = await request
+  if (error) throw error
+  return ((data ?? []) as ProfileRow[]).map(toProfile)
+}
+
+/**
+ * Mirror the signed-in account's Premium expiry into its public profile row so the chat people
+ * directory can list only active Premium members. A null value clears Premium. Errors are logged
+ * and never block the Premium UI.
+ */
+export async function syncProfilePremium(
+  userId: string | null | undefined,
+  premiumUntil: number | null,
+): Promise<void> {
+  if (!supabase || !userId) return
+  try {
+    const { error } = await supabase
+      .from('profiles')
+      .update({ premium_until: premiumUntil, updated_at: new Date().toISOString() })
+      .eq('id', userId)
+    if (error) console.warn('[profile] could not sync Premium status', error.message)
+  } catch (err) {
+    console.warn('[profile] could not sync Premium status', err)
+  }
 }
 
 /**

@@ -33,7 +33,10 @@ let audiusHosts = new Set<string>()
 let audiusHostsAt = 0
 const AUDIUS_HOSTS_TTL_MS = 10 * 60 * 1000
 const AUDIUS_GATEWAY = 'https://api.audius.co'
-const TIMEOUT_MS = 6000
+/** One upstream attempt stays well under the client timeout so a retry still fits in the budget. */
+const ATTEMPT_TIMEOUT_MS = 3500
+const MAX_ATTEMPTS = 2
+const RETRY_DELAY_MS = 200
 /** Successful JSON replies are held briefly, so repeated lookups for the same URL skip the upstream. */
 const RESPONSE_CACHE_TTL_MS = 15_000
 const RESPONSE_CACHE_MAX = 100
@@ -126,53 +129,104 @@ export async function handleProxyRequest(req: IncomingMessage, res: ServerRespon
   }
   if (cached) responseCache.delete(cacheKey)
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
-  req.on('close', () => controller.abort())
+  // A client that navigates away drops the response socket; stop the upstream call in that case.
+  // Listening on the response (not the request) avoids aborting a normal GET that already ended.
+  const clientAbort = new AbortController()
+  const onClientClose = () => {
+    if (!res.writableEnded) clientAbort.abort()
+  }
+  res.on('close', onClientClose)
+  const canRespond = () => !clientAbort.signal.aborted && !res.writableEnded && !res.destroyed
+  let lastStatus: number | undefined
   try {
-    const upstream = await fetch(target, {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': USER_AGENT },
-    })
-    // A redirect must stay on an allowlisted host as well.
-    const finalUrl = new URL(upstream.url || target.toString())
-    if (finalUrl.protocol !== 'https:' || !(await isAllowedHost(finalUrl.hostname))) {
-      // Provider failures ride inside HTTP 200 as `{ proxyError: true }`, so the browser console
-      // shows no red "502 / 410" lines while the client still gets the real upstream status.
-      sendJson(res, 200, { proxyError: true, error: 'Upstream redirected to a blocked host', status: 502 })
-      return
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      if (clientAbort.signal.aborted) return
+      const controller = new AbortController()
+      const onClientAbort = () => controller.abort()
+      clientAbort.signal.addEventListener('abort', onClientAbort, { once: true })
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, ATTEMPT_TIMEOUT_MS)
+      let retry = false
+      try {
+        const upstream = await fetch(target, {
+          signal: controller.signal,
+          redirect: 'follow',
+          headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': USER_AGENT },
+        })
+        // A redirect must stay on an allowlisted host as well.
+        const finalUrl = new URL(upstream.url || target.toString())
+        if (finalUrl.protocol !== 'https:' || !(await isAllowedHost(finalUrl.hostname))) {
+          // Provider failures ride inside HTTP 200 as `{ proxyError: true }`, so the browser console
+          // shows no red "502 / 410" lines while the client still gets the real upstream status.
+          if (canRespond()) {
+            sendJson(res, 200, { proxyError: true, error: 'Upstream redirected to a blocked host', status: 502 })
+          }
+          return
+        }
+        if (!upstream.ok) {
+          lastStatus = upstream.status
+          if (upstream.status === 429 || upstream.status >= 500) {
+            void upstream.body?.cancel().catch(() => undefined)
+            retry = true
+          } else {
+            if (canRespond()) {
+              sendJson(res, 200, {
+                proxyError: true,
+                error: `Upstream responded ${upstream.status}`,
+                status: upstream.status,
+              })
+            }
+            return
+          }
+        } else {
+          const text = await upstream.text()
+          if (text.length > MAX_BODY_CHARS) {
+            if (canRespond()) sendJson(res, 200, { proxyError: true, error: 'Upstream body too large', status: 502 })
+            return
+          }
+          if (!text.trim()) {
+            if (canRespond()) sendJson(res, 200, { proxyError: true, error: 'Empty upstream body', status: 502 })
+            return
+          }
+          responseCache.set(cacheKey, { body: text, at: Date.now() })
+          if (responseCache.size > RESPONSE_CACHE_MAX) {
+            const oldest = [...responseCache.entries()]
+              .sort((a, b) => a[1].at - b[1].at)
+              .slice(0, responseCache.size - RESPONSE_CACHE_MAX)
+            for (const [key] of oldest) responseCache.delete(key)
+          }
+          if (canRespond()) {
+            res.writeHead(200, JSON_HEADERS)
+            res.end(text)
+          }
+          return
+        }
+      } catch {
+        // A genuine client disconnect is silent; a network error or timeout gets one retry.
+        if (clientAbort.signal.aborted) return
+        lastStatus = timedOut ? 504 : undefined
+        retry = true
+      } finally {
+        clearTimeout(timer)
+        clientAbort.signal.removeEventListener('abort', onClientAbort)
+      }
+      if (retry && attempt < MAX_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+        continue
+      }
+      break
     }
-    if (!upstream.ok) {
+    if (canRespond()) {
       sendJson(res, 200, {
         proxyError: true,
-        error: `Upstream responded ${upstream.status}`,
-        status: upstream.status,
+        error: lastStatus === 504 ? 'Upstream timed out' : 'Upstream request failed',
+        status: lastStatus ?? 502,
       })
-      return
     }
-    const text = await upstream.text()
-    if (text.length > MAX_BODY_CHARS) {
-      sendJson(res, 200, { proxyError: true, error: 'Upstream body too large', status: 502 })
-      return
-    }
-    if (!text.trim()) {
-      sendJson(res, 200, { proxyError: true, error: 'Empty upstream body', status: 502 })
-      return
-    }
-    responseCache.set(cacheKey, { body: text, at: Date.now() })
-    if (responseCache.size > RESPONSE_CACHE_MAX) {
-      const oldest = [...responseCache.entries()]
-        .sort((a, b) => a[1].at - b[1].at)
-        .slice(0, responseCache.size - RESPONSE_CACHE_MAX)
-      for (const [key] of oldest) responseCache.delete(key)
-    }
-    res.writeHead(200, JSON_HEADERS)
-    res.end(text)
-  } catch {
-    // Network failure or timeout: no status, so the client puts that mirror into a long cooldown.
-    sendJson(res, 200, { proxyError: true, error: 'Upstream request failed' })
   } finally {
-    clearTimeout(timer)
+    res.off('close', onClientClose)
   }
 }

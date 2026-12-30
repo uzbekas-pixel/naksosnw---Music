@@ -122,10 +122,10 @@ function ToolButton({
       title={ariaLabel}
       className={`grid min-h-11 min-w-0 flex-1 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none ${
         disabled
-          ? 'pointer-events-none border-white/[0.05] bg-white/[0.02] text-dim opacity-40'
+          ? 'pointer-events-none border-line bg-fg/[0.03] text-dim opacity-40'
           : active
             ? 'border-accent/35 bg-accent/10 text-accent'
-            : 'border-white/[0.08] bg-white/[0.03] text-dim hover:border-white/15 hover:bg-white/[0.06] hover:text-fg'
+            : 'border-line bg-fg/[0.04] text-dim hover:border-line-strong hover:bg-fg/[0.07] hover:text-fg'
       }`}
     >
       {icon}
@@ -284,7 +284,7 @@ export function PlayerCoverTools({
 
   return (
     <div className="flex max-w-full flex-col items-center gap-2">
-      <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-sm">
+      <div className="flex items-center gap-1.5 rounded-full border border-line bg-fg/[0.08] p-1.5 shadow-[0_8px_32px_rgba(0,0,0,0.35)] backdrop-blur-sm">
         {tools.map((tool) => (
           <button
             key={tool.label}
@@ -296,7 +296,7 @@ export function PlayerCoverTools({
             className={`grid h-11 w-11 place-items-center rounded-full border transition-all duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
               tool.active
                 ? 'border-accent/50 bg-accent/20 text-accent shadow-[0_0_18px_color-mix(in_srgb,var(--color-accent)_35%,transparent)]'
-                : 'border-white/10 bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
+                : 'border-line bg-white/5 text-white/85 hover:border-white/25 hover:bg-white/15 hover:text-white hover:shadow-[0_0_18px_rgba(255,255,255,0.18)]'
             }`}
           >
             {tool.icon}

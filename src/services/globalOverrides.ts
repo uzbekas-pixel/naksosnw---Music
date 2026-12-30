@@ -2,6 +2,8 @@ import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { setGlobalTrackOverrides, type TrackOverride } from '@/services/trackOverrides'
 import { useArtistOverrides, type ArtistOverride } from '@/store/artistOverrides'
+import { useArtistCatalog, type ArtistCatalogEntry } from '@/store/artistCatalog'
+import type { Track } from '@/data/types'
 import { useAuth } from '@/store/auth'
 import { useOverrideStatus } from '@/store/overrideStatus'
 
@@ -33,6 +35,13 @@ interface TrackRow {
   title: string | null
   artist: string | null
   artwork: string | null
+  updated_at?: string | number | null
+}
+
+interface CatalogRow {
+  artist_key: string
+  tracks: unknown
+  deleted: boolean | null
   updated_at?: string | number | null
 }
 
@@ -87,6 +96,25 @@ function toTrack(row: TrackRow): TrackOverride {
   return out
 }
 
+function isCatalogTrack(value: unknown): value is Track {
+  if (!value || typeof value !== 'object') return false
+  const t = value as Record<string, unknown>
+  return (
+    typeof t.id === 'string' && t.id.length > 0 &&
+    typeof t.title === 'string' && t.title.length > 0 &&
+    typeof t.artist === 'string' && t.artist.length > 0 &&
+    typeof t.src === 'string' && t.src.length > 0
+  )
+}
+
+function toCatalog(row: CatalogRow): ArtistCatalogEntry {
+  const tracks = Array.isArray(row.tracks) ? row.tracks.filter(isCatalogTrack) : []
+  const out: ArtistCatalogEntry = { tracks, deleted: Boolean(row.deleted) }
+  const updatedAt = toMillis(row.updated_at)
+  if (updatedAt !== undefined) out.updatedAt = updatedAt
+  return out
+}
+
 /** Tell every other open client to pull the changed rows right away. */
 function notifyGlobalOverridesChanged(): void {
   void syncChannel?.send({
@@ -117,6 +145,48 @@ export async function fetchTrackOverrides(): Promise<Record<string, TrackOverrid
 }
 
 /** Upsert an artist override for everyone; an empty override deletes the row instead. */
+export async function fetchArtistCatalog(): Promise<Record<string, ArtistCatalogEntry>> {
+  const { data, error } = await requireClient()
+    .from('artist_catalog')
+    .select('artist_key, tracks, deleted, updated_at')
+  if (error) throw error
+  const out: Record<string, ArtistCatalogEntry> = {}
+  for (const row of (data ?? []) as CatalogRow[]) out[row.artist_key] = toCatalog(row)
+  return out
+}
+
+/** Upsert one global artist catalog row (created tracks or a deletion tombstone). */
+export async function publishArtistCatalogEntry(
+  key: string,
+  entry: ArtistCatalogEntry | null,
+): Promise<void> {
+  const client = requireClient()
+  const tracks = entry && !entry.deleted ? entry.tracks.filter(isCatalogTrack) : []
+  if (!key || !entry || (!entry.deleted && tracks.length === 0)) {
+    const { error } = await client.from('artist_catalog').delete().eq('artist_key', key)
+    if (error) {
+      useOverrideStatus.getState().setError(`Artist catalog delete failed: ${formatOverrideError(error)}`)
+      throw error
+    }
+    notifyGlobalOverridesChanged()
+    return
+  }
+  const { error } = await client.from('artist_catalog').upsert(
+    {
+      artist_key: key,
+      tracks,
+      deleted: Boolean(entry.deleted),
+      updated_at: entry.updatedAt ?? Date.now(),
+    },
+    { onConflict: 'artist_key' },
+  )
+  if (error) {
+    useOverrideStatus.getState().setError(`Artist catalog save failed: ${formatOverrideError(error)}`)
+    throw error
+  }
+  notifyGlobalOverridesChanged()
+}
+
 export async function publishArtistOverride(key: string, override: ArtistOverride | null): Promise<void> {
   const client = requireClient()
   if (!override || (!override.displayName && !override.imageUrl && !override.bio)) {
@@ -212,7 +282,11 @@ export async function refreshGlobalOverrides(): Promise<void> {
   const request = ++refreshSeq
   const writesAtStart = trackWriteSeq
   useOverrideStatus.getState().setLoading(true)
-  const [artists, tracks] = await Promise.allSettled([fetchArtistOverrides(), fetchTrackOverrides()])
+  const [artists, tracks, catalog] = await Promise.allSettled([
+    fetchArtistOverrides(),
+    fetchTrackOverrides(),
+    fetchArtistCatalog(),
+  ])
   const errors: string[] = []
 
   // A newer refresh started meanwhile: let that one publish its result and its loading/error state.
@@ -232,6 +306,13 @@ export async function refreshGlobalOverrides(): Promise<void> {
   } else {
     console.warn('[overrides] could not load track overrides', tracks.reason)
     errors.push(`Track overrides: ${formatOverrideError(tracks.reason)}`)
+  }
+
+  if (catalog.status === 'fulfilled') {
+    useArtistCatalog.getState().setCloud(catalog.value)
+  } else {
+    console.warn('[overrides] could not load artist catalog', catalog.reason)
+    errors.push(`Artist catalog: ${formatOverrideError(catalog.reason)}`)
   }
 
   useOverrideStatus.getState().setLoading(false)
@@ -263,6 +344,11 @@ export function startGlobalOverrides(): void {
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'artist_overrides' },
+      () => void refreshGlobalOverrides(),
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'artist_catalog' },
       () => void refreshGlobalOverrides(),
     )
     .on(

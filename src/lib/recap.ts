@@ -1,4 +1,4 @@
-import { artistKey, parseArtists } from '@/lib/artists'
+import { artistKey, parseArtists, rankArtistPlays } from '@/lib/artists'
 import { monthKey, type PeriodStat } from '@/store/stats'
 
 /** Which recap is shown: one calendar month or one calendar year. */
@@ -75,9 +75,7 @@ function rankTracks(period: PeriodStat): RecapTrack[] {
 }
 
 function rankArtists(period: PeriodStat): RecapArtist[] {
-  return Object.entries(period.artists)
-    .map(([name, plays]) => ({ name, plays }))
-    .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name))
+  return rankArtistPlays(period.artists)
 }
 
 /** Number of days in a period, capped at today for the period that is still running. */

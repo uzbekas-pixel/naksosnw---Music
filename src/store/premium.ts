@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { createScopedStorage, onScopeChange, scopedKey } from '@/lib/accountScope'
 import type { ActiveBadge, BadgeId } from '@/lib/badges'
+import { syncProfilePremium } from '@/services/profiles'
+import { useAuth } from '@/store/auth'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -68,9 +70,38 @@ export const usePremium = create<PremiumState>()(
   ),
 )
 
+// Mirror the signed-in account's Premium expiry into its public profile row so the Premium-only
+// chat directory can find it. Called when Premium changes and when the signed-in account changes.
+let lastPremiumSync = ''
+function syncPremiumToProfile(): void {
+  const userId = useAuth.getState().userId
+  if (!userId) return
+  const { active, expiresAt } = usePremium.getState()
+  const until = active && expiresAt != null && expiresAt > Date.now() ? expiresAt : null
+  const key = `${userId}:${until ?? ''}`
+  if (key === lastPremiumSync) return
+  lastPremiumSync = key
+  void syncProfilePremium(userId, until)
+}
+
 // Turn Premium off everywhere as soon as its promo-granted time runs out.
-usePremium.persist.onFinishHydration(() => usePremium.getState().reconcile())
+usePremium.persist.onFinishHydration(() => {
+  usePremium.getState().reconcile()
+  syncPremiumToProfile()
+})
 usePremium.getState().reconcile()
+usePremium.subscribe((state, prev) => {
+  if (state.active !== prev.active || state.expiresAt !== prev.expiresAt) {
+    lastPremiumSync = ''
+    syncPremiumToProfile()
+  }
+})
+useAuth.subscribe((state, prev) => {
+  if (state.userId !== prev.userId) {
+    lastPremiumSync = ''
+    syncPremiumToProfile()
+  }
+})
 
 // Each account keeps its own Premium state and badge choice.
 onScopeChange(() => {
@@ -79,7 +110,10 @@ onScopeChange(() => {
 })
 
 if (typeof window !== 'undefined') {
-  window.setInterval(() => usePremium.getState().reconcile(), 60000)
+  window.setInterval(() => {
+    usePremium.getState().reconcile()
+    syncPremiumToProfile()
+  }, 60000)
   window.addEventListener('storage', (e) => {
     if (e.key === scopedKey(STORAGE_KEY)) void usePremium.persist.rehydrate()
   })

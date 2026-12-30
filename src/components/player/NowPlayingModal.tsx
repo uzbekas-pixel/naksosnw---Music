@@ -142,8 +142,17 @@ export function NowPlayingModal({
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)')
     const onChange = () => setMobileView(!mq.matches)
+    // Sync once on mount, then react to both media-query changes and plain window resizes so the
+    // layout can never keep a stale mobile/desktop flag after the viewport changes.
+    onChange()
     mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
+    window.addEventListener('resize', onChange)
+    window.addEventListener('orientationchange', onChange)
+    return () => {
+      mq.removeEventListener('change', onChange)
+      window.removeEventListener('resize', onChange)
+      window.removeEventListener('orientationchange', onChange)
+    }
   }, [])
   // Verified clip for the current track; when absent the mobile tool bar switches to its clean
   // alternate pill layout instead of showing an empty video slot. Desktop never runs this lookup.
@@ -336,31 +345,38 @@ export function NowPlayingModal({
                     }`}
                   >
                     {lyricsOpen && mobileView ? (
-                      <div
-                        onTouchStart={(event) => event.stopPropagation()}
-                        onTouchEnd={(event) => event.stopPropagation()}
-                        className="absolute inset-0 overflow-hidden rounded-lg bg-base/60 backdrop-blur-md"
-                      >
-                        <Suspense fallback={<LyricsFallback />}>
-                          <LyricsView
-                            key={`compact-${current.id}`}
-                            track={current}
-                            appearance="compact"
-                          />
-                        </Suspense>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setLyricsExpanded(true)
-                          }}
-                          aria-label={t('lyrics.expand')}
-                          title={t('lyrics.expand')}
-                          className="absolute right-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full text-white/80 transition-colors hover:bg-white/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                      <>
+                        {/* Mobile-only compact lyrics. `md:hidden` keeps the desktop artwork slot on
+                            the cover even if the viewport changes faster than the media-query state. */}
+                        <div
+                          onTouchStart={(event) => event.stopPropagation()}
+                          onTouchEnd={(event) => event.stopPropagation()}
+                          className="absolute inset-0 overflow-hidden rounded-lg bg-base/45 backdrop-blur-lg md:hidden"
                         >
-                          <ExpandIcon size={17} />
-                        </button>
-                      </div>
+                          <Suspense fallback={<LyricsFallback />}>
+                            <LyricsView
+                              key={`compact-${current.id}`}
+                              track={current}
+                              appearance="compact"
+                            />
+                          </Suspense>
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setLyricsExpanded(true)
+                            }}
+                            aria-label={t('lyrics.expand')}
+                            title={t('lyrics.expand')}
+                            className="absolute right-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full text-fg/80 transition-colors hover:bg-fg/5 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                          >
+                            <ExpandIcon size={17} />
+                          </button>
+                        </div>
+                        <div className="absolute inset-0 hidden md:block">
+                          <Artwork track={current} className="h-full w-full" />
+                        </div>
+                      </>
                     ) : (
                       <div className="absolute inset-0">
                         <Artwork track={current} className="h-full w-full" />
@@ -555,7 +571,7 @@ export function NowPlayingModal({
           aria-label={t('lyrics.title')}
           onTouchStart={(event) => event.stopPropagation()}
           onTouchEnd={(event) => event.stopPropagation()}
-          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-base text-white md:hidden"
+          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-base text-fg md:hidden"
         >
           {/* Persistent top header, identical to the compact player header: dismiss chevron,
               context pill and queue button all stay intact while lyrics are expanded. */}
@@ -575,13 +591,13 @@ export function NowPlayingModal({
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* Collapse control sits at the top edge of the lyrics section, above the lines. */}
-            <div className="flex shrink-0 items-center justify-end px-4 pb-1">
+            <div className="lyrics-control-row flex shrink-0 items-center justify-end px-4 pb-1">
               <button
                 type="button"
                 onClick={() => setLyricsExpanded(false)}
                 aria-label={t('lyrics.collapse')}
                 title={t('lyrics.collapse')}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/80 transition-colors hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                className="relative z-10 grid h-9 w-9 shrink-0 place-items-center rounded-full text-fg/80 transition-colors hover:bg-fg/5 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
               >
                 <CollapseIcon size={18} />
               </button>
@@ -594,29 +610,25 @@ export function NowPlayingModal({
                   appearance="large"
                 />
               </Suspense>
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-base via-base/70 to-transparent"
-              />
             </div>
           </div>
 
-          <div className="relative z-10 flex shrink-0 flex-col items-center px-3 pb-2">
-            <LyricsOffsetControl placement="up" />
+          <div className="lyrics-control-row flex shrink-0 flex-col items-center px-3 pb-2">
+            <LyricsOffsetControl placement="up" className="relative z-10" />
           </div>
 
           <div className="relative z-10 shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             <div
               onTouchStart={cardSwipe.onTouchStart}
               onTouchEnd={cardSwipe.onTouchEnd}
-              className="flex touch-pan-y items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.06] p-2.5 shadow-[0_16px_44px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+              className="lyrics-dock-card flex touch-pan-y items-center gap-3 rounded-xl border border-line bg-raised/70 p-2.5 shadow-[var(--shadow-float)] backdrop-blur-xl"
             >
               <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg">
                 <Artwork track={current} className="h-full w-full" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-white">{current.title}</p>
-                <p className="truncate text-xs text-white/60">{current.artist}</p>
+                <p className="truncate text-sm font-semibold text-fg">{current.title}</p>
+                <p className="truncate text-xs text-dim">{current.artist}</p>
               </div>
               <LikeButton trackId={current.id} size="md" />
               <DockPlayButton />

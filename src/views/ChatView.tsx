@@ -45,9 +45,11 @@ import { ActiveBadgeMark, PremiumBadge } from '@/components/premium/PremiumBadge
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { analyzeVoicePeaks, WAVE_BAR_COUNT } from '@/services/voiceWaveform'
-import { CHAT_PARTNERS, isPremiumPartner } from '@/lib/chatPartners'
+import { searchPublicProfiles } from '@/services/profiles'
+import { profileToChatPartner, type ChatPartner } from '@/lib/chatPartners'
 import { formatTime } from '@/lib/format'
 import { useT, type TKey, type Translator } from '@/lib/i18n'
+import { useAuth } from '@/store/auth'
 import { useChat, type ChatMessage } from '@/store/chat'
 import { usePlayer } from '@/store/player'
 import { useActiveBadge, usePremium } from '@/store/premium'
@@ -142,11 +144,11 @@ function PinGlyph({ size = 13, className = '' }: { size?: number; className?: st
 function DateDivider({ label }: { label: string }) {
   return (
     <div className="my-3 flex min-w-0 items-center gap-2 first:mt-0" role="separator" aria-label={label}>
-      <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-white/[0.06]" />
-      <span className="shrink-0 rounded-full border border-white/[0.06] bg-white/[0.03] px-2.5 py-0.5 text-[10px] font-medium text-dim">
+      <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-fg/[0.07]" />
+      <span className="shrink-0 rounded-full border border-line bg-fg/[0.04] px-2.5 py-0.5 text-[10px] font-medium text-dim">
         {label}
       </span>
-      <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-white/[0.06]" />
+      <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-fg/[0.07]" />
     </div>
   )
 }
@@ -201,7 +203,7 @@ function ToastPill({
   return (
     <div
       role="status"
-      className="animate-fade pointer-events-auto relative min-w-0 max-w-full overflow-hidden rounded-full border border-white/10 bg-raised/95 text-sm text-fg shadow-2xl backdrop-blur-xl"
+      className="animate-fade pointer-events-auto relative min-w-0 max-w-full overflow-hidden rounded-full border border-line bg-raised/95 text-sm text-fg shadow-2xl backdrop-blur-xl"
     >
       <div className="flex min-w-0 items-center gap-3 px-4 py-2.5">
         <span className="min-w-0 truncate">{text}</span>
@@ -241,24 +243,27 @@ export function ChatView() {
   const lastSeenMap = useChat((s) => s.lastSeen)
   const readAtMap = useChat((s) => s.readAt)
 
+  const userId = useAuth((s) => s.userId)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [infoOpen, setInfoOpen] = useState(false)
-  const premiumPartners = useMemo(() => CHAT_PARTNERS.filter(isPremiumPartner), [])
-  const partner = useMemo(
-    () => premiumPartners.find((p) => p.id === selectedId) ?? null,
-    [premiumPartners, selectedId],
-  )
-  const trimmedQuery = query.trim().toLowerCase().replace(/^@/, '')
+  const [partners, setPartners] = useState<ChatPartner[]>([])
+  const [selectedPartner, setSelectedPartner] = useState<ChatPartner | null>(null)
+  const [peopleLoading, setPeopleLoading] = useState(true)
+  const partner = useMemo(() => {
+    if (!selectedId) return null
+    return partners.find((p) => p.id === selectedId) ?? selectedPartner
+  }, [partners, selectedId, selectedPartner])
+  const trimmedQuery = query.trim().toLowerCase().replace(/^@+/, '')
   const filteredPartners = useMemo(() => {
-    if (!trimmedQuery) return premiumPartners
-    return premiumPartners.filter(
+    if (!trimmedQuery) return partners
+    return partners.filter(
       (p) =>
         p.name.toLowerCase().includes(trimmedQuery) || p.handle.toLowerCase().includes(trimmedQuery),
     )
-  }, [premiumPartners, trimmedQuery])
+  }, [partners, trimmedQuery])
   const messages: ChatMessage[] = selectedId ? (threads[selectedId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES
-  const canChat = selfPremium && partner !== null && isPremiumPartner(partner)
+  const canChat = selfPremium && partner !== null
 
   const [text, setText] = useState('')
   const [pendingImage, setPendingImage] = useState<string | null>(null)
@@ -549,6 +554,34 @@ export function ChatView() {
     return () => window.clearInterval(timer)
   }, [])
 
+  // Load the Premium-only profile directory from Supabase. Search covers display name and
+  // username, ignores a leading `@`, excludes the current account and hides non-Premium profiles.
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(
+      () => {
+        void searchPublicProfiles(query, userId)
+          .then((profiles) => {
+            if (cancelled) return
+            setPartners(profiles.map(profileToChatPartner).filter((p) => p.premium))
+          })
+          .catch((err) => {
+            if (cancelled) return
+            console.warn('[chat] could not load people', err)
+            setPartners([])
+          })
+          .finally(() => {
+            if (!cancelled) setPeopleLoading(false)
+          })
+      },
+      trimmedQuery ? 180 : 0,
+    )
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [query, trimmedQuery, userId])
+
   useEffect(() => {
     partnerIdRef.current = selectedId
   }, [selectedId])
@@ -736,7 +769,8 @@ export function ChatView() {
     closeMenu()
   }
 
-  const openPartner = (id: string) => {
+  const openPartner = (item: ChatPartner) => {
+    const id = item.id
     if (selectedId) saveDraft(selectedId)
     stopVoice()
     setError(null)
@@ -755,6 +789,7 @@ export function ChatView() {
     setUnreadDividerId(firstUnread ? firstUnread.id : null)
     const last = list[list.length - 1]
     if (last) state.markThreadRead(id, last.createdAt)
+    setSelectedPartner(item)
     setSelectedId(id)
     setText(draftsRef.current[id] ?? '')
   }
@@ -769,6 +804,7 @@ export function ChatView() {
     closeSearch()
     setUnreadDividerId(null)
     setNearBottom(true)
+    setSelectedPartner(null)
     setSelectedId(null)
   }
 
@@ -1231,7 +1267,7 @@ export function ChatView() {
     const selected = selectedIds.has(msg.id)
     const bubbleTone = mine
       ? 'rounded-br-md bg-accent/20 text-fg'
-      : 'rounded-bl-md border border-white/[0.06] bg-white/[0.04] text-fg'
+      : 'rounded-bl-md border border-line bg-fg/[0.05] text-fg'
     const parent = msg.replyTo ? messages.find((item) => item.id === msg.replyTo) : undefined
     const flashing = flashId === msg.id
     const gestureEnabled = canChat && !selectMode
@@ -1320,7 +1356,7 @@ export function ChatView() {
           className={`group flex min-w-0 max-w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
             mine
               ? 'border-accent/25 bg-accent/10 hover:bg-accent/15'
-              : 'border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.07]'
+              : 'border-line bg-fg/[0.05] hover:bg-fg/[0.08]'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(18rem, 80vw)' }}
         >
@@ -1344,7 +1380,7 @@ export function ChatView() {
       body = (
         <div
           className={`min-w-0 overflow-hidden rounded-2xl border p-1.5 ${
-            mine ? 'border-accent/25 bg-accent/10' : 'border-white/[0.06] bg-white/[0.04]'
+            mine ? 'border-accent/25 bg-accent/10' : 'border-line bg-fg/[0.05]'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(16rem, 80vw)' }}
         >
@@ -1372,7 +1408,7 @@ export function ChatView() {
       body = (
         <div
           className={`min-w-0 rounded-2xl border px-2.5 py-2.5 ${
-            mine ? 'border-accent/25 bg-accent/10' : 'border-white/[0.06] bg-white/[0.04]'
+            mine ? 'border-accent/25 bg-accent/10' : 'border-line bg-fg/[0.05]'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(16.5rem, 82vw)' }}
         >
@@ -1402,7 +1438,7 @@ export function ChatView() {
                     onClick={cycleVoiceRate}
                     aria-label={`${t('chat.voiceSpeed')}: ${speedLabel(voiceRate)}`}
                     title={t('chat.voiceSpeed')}
-                    className="tnum inline-flex h-5 items-center rounded-full border border-white/[0.08] bg-black/20 px-1.5 text-[10px] font-medium text-fg transition-colors hover:bg-black/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                    className="tnum inline-flex h-5 items-center rounded-full border border-line bg-fg/[0.05] px-1.5 text-[10px] font-medium text-fg transition-colors hover:bg-fg/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
                   >
                     {speedLabel(voiceRate)}
                   </button>
@@ -1455,7 +1491,7 @@ export function ChatView() {
               <span
                 aria-hidden="true"
                 className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none ${
-                  selected ? 'border-accent bg-accent text-on-accent' : 'border-white/25 text-transparent'
+                  selected ? 'border-accent bg-accent text-on-accent' : 'border-line-strong text-transparent'
                 }`}
               >
                 <CheckIcon size={10} />
@@ -1475,7 +1511,7 @@ export function ChatView() {
           <button
             type="button"
             onClick={() => jumpToMessage(parent.id)}
-            className={`block max-w-[85%] min-w-0 rounded-xl border-l-2 border-accent/60 bg-black/20 px-2.5 py-1.5 text-left text-[11px] leading-snug transition-colors hover:bg-black/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+            className={`block max-w-[85%] min-w-0 rounded-xl border-l-2 border-accent/60 bg-fg/[0.05] px-2.5 py-1.5 text-left text-[11px] leading-snug transition-colors hover:bg-fg/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
               mine ? 'self-end' : 'self-start'
             }`}
           >
@@ -1493,7 +1529,7 @@ export function ChatView() {
         {reactionGroups.length > 0 && (
           <div
             key={(msg.reactions ?? []).map((reaction) => `${reaction.emoji}:${reaction.from}`).join('|')}
-            className={`animate-reaction motion-reduce:animate-none mt-0.5 flex max-w-full min-w-0 flex-wrap items-center gap-0.5 rounded-2xl border border-white/[0.08] bg-raised/85 px-1 py-0.5 shadow-[0_4px_12px_-6px_rgba(0,0,0,0.6)] backdrop-blur-md ${
+            className={`animate-reaction motion-reduce:animate-none mt-0.5 flex max-w-full min-w-0 flex-wrap items-center gap-0.5 rounded-2xl border border-line bg-raised/85 px-1 py-0.5 shadow-[0_4px_12px_-6px_rgba(0,0,0,0.6)] backdrop-blur-md ${
               mine ? 'justify-end' : 'justify-start'
             }`}
           >
@@ -1505,7 +1541,7 @@ export function ChatView() {
                 aria-label={t('chat.removeReaction', { emoji: group.emoji })}
                 aria-pressed={group.mine}
                 className={`inline-flex h-6 min-w-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] leading-none transition-[background-color,transform] duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
-                  group.mine ? 'bg-accent/20 text-accent' : 'text-fg hover:bg-white/[0.08]'
+                  group.mine ? 'bg-accent/20 text-accent' : 'text-fg hover:bg-fg/[0.09]'
                 }`}
               >
                 <span className="inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center overflow-hidden [&>img]:h-full [&>img]:w-full [&>span]:text-[11px] [&>span]:leading-none">
@@ -1567,11 +1603,15 @@ export function ChatView() {
         </div>
       )}
 
-      <div className="grid min-w-0 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
-        {/* Partner list. On phones it fills the screen until a conversation is opened. */}
-        <aside className={`min-w-0 ${selectedId ? 'hidden md:block' : 'block'}`}>
-          <div className="overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl">
-            <div className="flex items-center gap-2.5 border-b border-line/60 px-4 py-3.5">
+      <div className="grid min-h-0 min-w-0 gap-4 md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)]">
+        {/* Partner list. Bounded height so many people scroll inside the card, never push the page down. */}
+        <aside
+          className={`h-[min(72dvh,660px)] min-h-[380px] min-w-0 flex-col md:h-full ${
+            selectedId ? 'hidden md:flex' : 'flex'
+          }`}
+        >
+          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl">
+            <div className="flex shrink-0 items-center gap-2.5 border-b border-line/60 px-4 py-3.5">
               <span
                 aria-hidden="true"
                 className="grid h-7 w-7 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent/10 text-accent"
@@ -1587,7 +1627,7 @@ export function ChatView() {
                 </span>
               )}
             </div>
-            <div className="border-b border-line/60 p-3">
+            <div className="shrink-0 border-b border-line/60 p-3">
               <div className="relative min-w-0">
                 <SearchIcon
                   size={14}
@@ -1596,7 +1636,10 @@ export function ChatView() {
                 <input
                   type="search"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setPeopleLoading(true)
+                  }}
                   placeholder={t('chat.searchPlaceholder')}
                   aria-label={t('chat.searchPlaceholder')}
                   maxLength={80}
@@ -1604,7 +1647,7 @@ export function ChatView() {
                 />
               </div>
             </div>
-            <div className="divide-y divide-line/50">
+            <div className="min-h-0 flex-1 divide-y divide-line/50 overflow-x-hidden overflow-y-auto overscroll-contain">
               {filteredPartners.length === 0 && (
                 <div className="flex flex-col items-center gap-2 px-5 py-8 text-center">
                   <span
@@ -1614,7 +1657,11 @@ export function ChatView() {
                     {trimmedQuery ? <SearchIcon size={17} /> : <ChatIcon size={17} />}
                   </span>
                   <p className="max-w-[15rem] text-balance text-xs leading-relaxed text-dim">
-                    {trimmedQuery ? t('chat.searchEmpty') : t('chat.emptyPeople')}
+                    {peopleLoading
+                      ? t('common.loading')
+                      : trimmedQuery
+                        ? t('chat.searchEmpty')
+                        : t('chat.emptyPeople')}
                   </p>
                 </div>
               )}
@@ -1624,7 +1671,7 @@ export function ChatView() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => openPartner(item.id)}
+                    onClick={() => openPartner(item)}
                     className={`group relative flex w-full min-w-0 items-center gap-3 px-3.5 py-3.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 ${
                       active ? 'bg-accent/[0.09]' : 'hover:bg-fg/[0.04]'
                     }`}
@@ -1637,7 +1684,8 @@ export function ChatView() {
                     )}
                     <ProfileAvatar
                       name={item.name}
-                      className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-white/10"
+                      avatarUrl={item.avatarUrl}
+                      className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-line"
                       iconSize={16}
                     />
                     <span className="min-w-0 flex-1">
@@ -1645,10 +1693,12 @@ export function ChatView() {
                         <span className="min-w-0 truncate text-sm font-medium text-fg">{item.name}</span>
                         {item.premium && item.badge && <PremiumBadge id={item.badge} />}
                       </span>
-                      <span className="mt-1 flex min-w-0 items-center gap-1.5">
-                        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                        <span className="truncate text-[11px] text-dim">{t('chat.premiumTag')}</span>
-                      </span>
+                      {item.handle && (
+                        <span className="mt-1 flex min-w-0 items-center gap-1.5">
+                          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/80" />
+                          <span className="truncate font-mono text-[11px] text-dim">@{item.handle}</span>
+                        </span>
+                      )}
                     </span>
                   </button>
                 )
@@ -1659,10 +1709,10 @@ export function ChatView() {
 
         {/* Conversation panel. On desktop it always shows; on phones only after opening a chat. */}
         <div
-          className={`min-w-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl ${
+          className={`min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl ${
             selectedId
-              ? 'flex h-[min(72dvh,660px)] min-h-[380px]'
-              : 'hidden h-[min(72dvh,660px)] min-h-[380px] md:flex'
+              ? 'flex h-[min(72dvh,660px)] min-h-[380px] md:h-full'
+              : 'hidden h-[min(72dvh,660px)] min-h-[380px] md:flex md:h-full'
           }`}
         >
           {!partner ? (
@@ -1678,13 +1728,13 @@ export function ChatView() {
           ) : (
             <>
               {/* Thread header: back on phones, partner identity with online / last seen status. */}
-              <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-white/[0.06] px-3 py-3 sm:px-4">
+              <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-line px-3 py-3 sm:px-4">
                 <button
                   type="button"
                   onClick={closeThread}
                   aria-label={t('chat.back')}
                   title={t('chat.back')}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:hidden"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:hidden"
                 >
                   <BackIcon size={18} />
                 </button>
@@ -1693,11 +1743,12 @@ export function ChatView() {
                   onClick={() => setInfoOpen(true)}
                   aria-label={t('chat.partnerInfo', { name: partner.name })}
                   title={t('chat.partnerInfo', { name: partner.name })}
-                  className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-white/[0.04] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.05] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                 >
                   <ProfileAvatar
                     name={partner.name}
-                    className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-white/10"
+                    avatarUrl={partner.avatarUrl}
+                    className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-line"
                     iconSize={15}
                   />
                   <div className="min-w-0 flex-1">
@@ -1742,7 +1793,7 @@ export function ChatView() {
                       title={t('chat.searchInChat')}
                       aria-pressed={searchOpen}
                       className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                        searchOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-white/[0.06] hover:text-fg'
+                        searchOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
                       }`}
                     >
                       <SearchIcon size={16} />
@@ -1753,7 +1804,7 @@ export function ChatView() {
                       disabled={!currentTrack}
                       aria-label={t('chat.shareTrack')}
                       title={currentTrack ? t('chat.shareTrack') : t('chat.shareTrackHint')}
-                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                     >
                       <NoteIcon size={17} />
                     </button>
@@ -1763,7 +1814,7 @@ export function ChatView() {
 
               {/* In-chat search bar with match count and previous / next controls. */}
               {searchOpen && canChat && !selectMode && (
-                <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-white/[0.06] bg-base/30 px-3 py-2 sm:px-4">
+                <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-line bg-base/30 px-3 py-2 sm:px-4">
                   <div className="relative min-w-0 flex-1">
                     <SearchIcon
                       size={13}
@@ -1786,7 +1837,7 @@ export function ChatView() {
                       placeholder={t('chat.searchChatPlaceholder')}
                       aria-label={t('chat.searchChatPlaceholder')}
                       maxLength={80}
-                      className="h-8 w-full min-w-0 rounded-full border border-white/[0.08] bg-base/50 pl-8 pr-2.5 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
+                      className="h-8 w-full min-w-0 rounded-full border border-line bg-base/50 pl-8 pr-2.5 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
                     />
                   </div>
                   {searchQuery.trim().length > 0 && (
@@ -1800,7 +1851,7 @@ export function ChatView() {
                     disabled={matches.length === 0}
                     aria-label={t('chat.prevMatch')}
                     title={t('chat.prevMatch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     <ChevronUpIcon size={14} />
                   </button>
@@ -1810,7 +1861,7 @@ export function ChatView() {
                     disabled={matches.length === 0}
                     aria-label={t('chat.nextMatch')}
                     title={t('chat.nextMatch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     <ChevronDownIcon size={14} />
                   </button>
@@ -1819,7 +1870,7 @@ export function ChatView() {
                     onClick={closeSearch}
                     aria-label={t('chat.closeSearch')}
                     title={t('chat.closeSearch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     <CloseIcon size={13} />
                   </button>
@@ -1828,13 +1879,13 @@ export function ChatView() {
 
               {/* Selection bar: count, cancel and bulk delete with undo. */}
               {selectMode && (
-                <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-white/[0.06] bg-accent/[0.06] px-3 py-2 sm:px-4">
+                <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-line bg-accent/[0.06] px-3 py-2 sm:px-4">
                   <button
                     type="button"
                     onClick={exitSelection}
                     aria-label={t('chat.cancelSelection')}
                     title={t('chat.cancelSelection')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     <CloseIcon size={14} />
                   </button>
@@ -1859,7 +1910,7 @@ export function ChatView() {
                   type="button"
                   onClick={jumpToNextPinned}
                   aria-label={t('chat.pinned')}
-                  className="flex min-w-0 shrink-0 items-center gap-2 border-b border-white/[0.06] bg-accent/[0.06] px-3 py-2 text-left transition-colors hover:bg-accent/[0.1] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70 sm:px-4"
+                  className="flex min-w-0 shrink-0 items-center gap-2 border-b border-line bg-accent/[0.06] px-3 py-2 text-left transition-colors hover:bg-accent/[0.1] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70 sm:px-4"
                 >
                   <PinGlyph size={13} className="shrink-0 text-accent" />
                   <span className="min-w-0 flex-1 truncate text-xs text-fg">
@@ -1916,7 +1967,7 @@ export function ChatView() {
                     onClick={scrollToBottom}
                     aria-label={t('chat.scrollToBottom')}
                     title={t('chat.scrollToBottom')}
-                    className="absolute bottom-3 right-3 z-10 inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full border border-white/10 bg-raised/95 px-2.5 text-fg shadow-xl backdrop-blur-xl transition-transform duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="absolute bottom-3 right-3 z-10 inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full border border-line bg-raised/95 px-2.5 text-fg shadow-xl backdrop-blur-xl transition-transform duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     <ChevronDownIcon size={15} />
                     {unreadTail > 0 && (
@@ -1928,11 +1979,11 @@ export function ChatView() {
                 )}
               </div>
 
-              {/* Composer: only when both users have active Premium. */}
+              {/* Composer: available while the signed-in user has active Premium. */}
               {canChat && (
-                <form onSubmit={submit} className="shrink-0 border-t border-white/[0.06] p-3 sm:p-4">
+                <form onSubmit={submit} className="shrink-0 border-t border-line p-3 sm:p-4">
                   {replyTo && replyTarget && (
-                    <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-white/[0.08] bg-base/40 px-2.5 py-2">
+                    <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-base/40 px-2.5 py-2">
                       <span className="min-w-0 flex-1">
                         <span className="block text-[10px] font-medium uppercase tracking-[0.12em] text-accent/90">
                           {t('chat.replyTo')}
@@ -1945,7 +1996,7 @@ export function ChatView() {
                         type="button"
                         onClick={() => setReplyTo(null)}
                         aria-label={t('chat.cancel')}
-                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-white/[0.06] hover:text-fg"
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
                       >
                         <CloseIcon size={13} />
                       </button>
@@ -1965,14 +2016,14 @@ export function ChatView() {
                         type="button"
                         onClick={cancelEdit}
                         aria-label={t('chat.cancel')}
-                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-white/[0.06] hover:text-fg"
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
                       >
                         <CloseIcon size={13} />
                       </button>
                     </div>
                   )}
                   {pendingImage && (
-                    <div className="mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-white/[0.06] bg-base/40 p-2.5">
+                    <div className="mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-line bg-base/40 p-2.5">
                       <img
                         src={pendingImage}
                         alt={t('chat.imageMessage')}
@@ -1983,7 +2034,7 @@ export function ChatView() {
                         <button
                           type="button"
                           onClick={() => setPendingImage(null)}
-                          className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 text-[11px] text-dim transition-colors hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                          className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-fg/[0.05] px-3 text-[11px] text-dim transition-colors hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                         >
                           <CloseIcon size={12} />
                           {t('chat.removeImage')}
@@ -2004,12 +2055,12 @@ export function ChatView() {
                         ref={emojiPanelRef}
                         role="dialog"
                         aria-label={t('chat.emojiPicker')}
-                        className="absolute bottom-full right-0 z-20 mb-2 w-[min(18rem,calc(100vw-2.5rem))] min-w-0 rounded-2xl border border-white/[0.08] bg-raised p-2 shadow-2xl"
+                        className="absolute bottom-full right-0 z-20 mb-2 w-[min(18rem,calc(100vw-2.5rem))] min-w-0 rounded-2xl border border-line bg-raised p-2 shadow-2xl"
                       >
                         <EmojiPicker onPick={insertEmoji} />
                       </div>
                     )}
-                    <div className="flex min-w-0 items-end gap-1 rounded-2xl border border-white/[0.08] bg-base/50 p-1.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
+                    <div className="flex min-w-0 items-end gap-1 rounded-2xl border border-line bg-base/50 p-1.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
                       <input
                         ref={imageInputRef}
                         type="file"
@@ -2022,7 +2073,7 @@ export function ChatView() {
                         onClick={() => imageInputRef.current?.click()}
                         aria-label={t('chat.attachImage')}
                         title={t('chat.attachImage')}
-                        className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                        className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                       >
                         <ImageIcon size={17} />
                       </button>
@@ -2056,7 +2107,7 @@ export function ChatView() {
                         aria-expanded={emojiOpen}
                         aria-pressed={emojiOpen}
                         className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                          emojiOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-white/[0.06] hover:text-fg'
+                          emojiOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
                         }`}
                       >
                         <EmojiIcon size={17} />
@@ -2082,7 +2133,7 @@ export function ChatView() {
                           className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
                             recording
                               ? 'bg-red-500/15 text-red-200'
-                              : 'text-dim hover:bg-white/[0.06] hover:text-fg'
+                              : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
                           }`}
                         >
                           {recording ? <CloseIcon size={15} /> : <MicIcon size={16} />}
@@ -2132,9 +2183,9 @@ export function ChatView() {
             aria-label={t('chat.messageMenu')}
             onClick={(e) => e.stopPropagation()}
             style={menuStyle}
-            className="fixed z-[80] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-raised/95 p-1.5 text-sm shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+            className="fixed z-[80] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line bg-raised/95 p-1.5 text-sm shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-xl"
           >
-            <div className="mb-1 flex items-center justify-between gap-0.5 border-b border-white/[0.06] px-1 pb-1.5">
+            <div className="mb-1 flex items-center justify-between gap-0.5 border-b border-line px-1 pb-1.5">
               {QUICK_REACTIONS.map((emoji) => (
                 <button
                   key={emoji}
@@ -2142,7 +2193,7 @@ export function ChatView() {
                   role="menuitem"
                   aria-label={t('chat.react') + ' ' + emoji}
                   onClick={() => reactTo(menu.msgId, emoji)}
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-base transition-transform duration-100 hover:scale-110 hover:bg-white/[0.08] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-base transition-transform duration-100 hover:scale-110 hover:bg-fg/[0.09] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
                 >
                   <AppleEmoji emoji={emoji} />
                 </button>
@@ -2154,7 +2205,7 @@ export function ChatView() {
                 aria-expanded={menuExpanded}
                 onClick={() => setMenuExpanded((open) => !open)}
                 className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
-                  menuExpanded ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-white/[0.08] hover:text-fg'
+                  menuExpanded ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.09] hover:text-fg'
                 }`}
               >
                 {menuExpanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
@@ -2162,7 +2213,7 @@ export function ChatView() {
             </div>
 
             {menuExpanded && (
-              <div className="mb-1 border-b border-white/[0.06] px-1 pb-2">
+              <div className="mb-1 border-b border-line px-1 pb-2">
                 <EmojiPicker onPick={(emoji) => reactTo(menu.msgId, emoji)} />
               </div>
             )}
@@ -2171,7 +2222,7 @@ export function ChatView() {
               const msg = menuMsg
               const mine = msg.from === 'me'
               const itemClass =
-                'flex w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] text-fg transition-colors hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70'
+                'flex w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] text-fg transition-colors hover:bg-fg/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70'
               return (
                 <>
                   <button type="button" role="menuitem" className={itemClass} onClick={() => startReply(msg)}>

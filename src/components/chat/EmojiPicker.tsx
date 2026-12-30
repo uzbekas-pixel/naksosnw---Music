@@ -33,7 +33,7 @@ export function EmojiPicker({
           placeholder={t('chat.searchEmoji')}
           aria-label={t('chat.searchEmoji')}
           maxLength={40}
-          className="h-8 w-full min-w-0 rounded-lg border border-white/[0.08] bg-base/50 pl-7 pr-2 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
+          className="h-8 w-full min-w-0 rounded-lg border border-line bg-base/50 pl-7 pr-2 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
         />
       </div>
 
@@ -50,7 +50,7 @@ export function EmojiPicker({
                 aria-pressed={active}
                 onClick={() => setCategoryId(category.id)}
                 className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg text-sm transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
-                  active ? 'bg-accent/20 ring-1 ring-accent/40' : 'hover:bg-white/[0.07]'
+                  active ? 'bg-accent/20 ring-1 ring-accent/40' : 'hover:bg-fg/[0.08]'
                 }`}
               >
                 <AppleEmoji emoji={category.icon} />
@@ -72,7 +72,7 @@ export function EmojiPicker({
                 onClick={() => onPick(item.emoji)}
                 aria-label={item.emoji}
                 title={item.emoji}
-                className="grid h-8 min-w-0 place-items-center rounded-lg transition-colors hover:bg-white/[0.08] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                className="grid h-8 min-w-0 place-items-center rounded-lg transition-colors hover:bg-fg/[0.09] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
               >
                 <AppleEmoji emoji={item.emoji} />
               </button>

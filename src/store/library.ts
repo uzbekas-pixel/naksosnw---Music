@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import { applyOverride, onOverridesChange } from '@/services/trackOverrides'
 import { cleanTrackMetadata } from '@/services/trackMetadata'
+import { catalogTracks, isTrackArtistDeleted, useArtistCatalog } from '@/store/artistCatalog'
 import type { Album, Library, Playlist, Track } from '@/data/types'
 
 const LIBRARY_URL: string = import.meta.env.VITE_LIBRARY_URL || '/library.json'
@@ -97,7 +98,8 @@ function derive(local: Track[], online: Track[], remote: Track[], albumsById: Re
     ...local.map(applyOverride),
     ...online.map(applyOverride),
     ...remote.map(applyOverride),
-  ]
+    ...catalogTracks().map(applyOverride),
+  ].filter((t) => !isTrackArtistDeleted(t.artist))
   const tracksById: Record<string, Track> = {}
   const searchIndex: Record<string, string> = {}
   for (const t of tracks) {
@@ -213,15 +215,28 @@ export function useFilteredTracks(): Track[] {
 export function useSavedTracks(): Track[] {
   const online = useLibrary((s) => s.onlineTracks)
   const byId = useLibrary((s) => s.tracksById)
-  // Read the derived track (with admin edits applied), not the raw saved snapshot.
-  return useMemo(() => online.map((track) => byId[track.id] ?? applyOverride(track)), [online, byId])
+  // Read the derived track (with admin edits applied), not the raw saved snapshot. Globally deleted
+  // artists are hidden here too, because the raw saved list still holds their rows until re-saved.
+  return useMemo(
+    () =>
+      online
+        .filter((track) => !isTrackArtistDeleted(track.artist))
+        .map((track) => byId[track.id] ?? applyOverride(track)),
+    [online, byId],
+  )
 }
 
 /** Audio files imported on this device. Backs the dedicated "Imported" system playlist. */
 export function useImportedTracks(): Track[] {
   const local = useLibrary((s) => s.localTracks)
   const byId = useLibrary((s) => s.tracksById)
-  return useMemo(() => local.map((track) => byId[track.id] ?? applyOverride(track)), [local, byId])
+  return useMemo(
+    () =>
+      local
+        .filter((track) => !isTrackArtistDeleted(track.artist))
+        .map((track) => byId[track.id] ?? applyOverride(track)),
+    [local, byId],
+  )
 }
 
 /** Album title + artwork fallback for a track (used by Media Session and UI). */
@@ -232,3 +247,5 @@ export function trackMeta(track: Track): { album?: string; artwork?: string } {
 
 // Custom title/artist/cover edits live outside the store; re-derive whenever they change.
 onOverridesChange(() => useLibrary.getState().refreshTracks())
+// Admin-created tracks / deleted artists live in the catalog store; re-derive whenever they change.
+useArtistCatalog.subscribe(() => useLibrary.getState().refreshTracks())

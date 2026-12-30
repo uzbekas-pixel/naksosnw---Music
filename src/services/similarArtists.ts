@@ -4,6 +4,7 @@ import { searchOnline } from '@/services/discovery'
 import { isShortTrack } from '@/services/shortTracks'
 import { detectLanguage } from '@/services/trackLanguage'
 import { parseArtists } from '@/lib/artists'
+import { isNonArtistName, looksLikeTrackTitle } from '@/services/trackMetadata'
 
 /**
  * Style-matched artist recommendations.
@@ -23,6 +24,11 @@ const cache = new Map<string, { at: number; names: string[] }>()
 
 function sameArtist(name: string, target: string, targetKey: string): boolean {
   return artistKey(name) === targetKey || artistCreditMatches(name, target)
+}
+
+/** Drop cached similar-artist lists (after global artist create/delete). */
+export function clearSimilarArtistCache(): void {
+  cache.clear()
 }
 
 export function peekSimilarArtists(name: string): string[] | null {
@@ -63,9 +69,10 @@ export async function fetchSimilarArtists(
   if (cached) return cached.slice(0, limit)
 
   const scores = new Map<string, { name: string; score: number }>()
-  const add = (rawName: string, weight: number) => {
+  const add = (rawName: string, weight: number, title = '') => {
     const display = rawName.trim()
-    if (!display || sameArtist(display, target, targetKey)) return
+    if (!display || /_/.test(display) || isNonArtistName(display) || sameArtist(display, target, targetKey)) return
+    if (title && looksLikeTrackTitle(display, title)) return
     const key = artistKey(display)
     if (!key) return
     const existing = scores.get(key)
@@ -84,7 +91,7 @@ export async function fetchSimilarArtists(
       if (signal?.aborted) break
       const lang = detectLanguage(track)
       if (lang === 'other' || !languages.has(lang)) continue
-      for (const artist of parseArtists(track.artist)) add(artist, 1)
+      for (const artist of parseArtists(track.artist)) add(artist, 1, track.title)
     }
   }
 
@@ -98,7 +105,7 @@ export async function fetchSimilarArtists(
       if (!signal?.aborted) {
         for (const track of raw) {
           if (!track || isShortTrack(track)) continue
-          for (const artist of parseArtists(track.artist)) add(artist, 3)
+          for (const artist of parseArtists(track.artist)) add(artist, 3, track.title)
         }
       }
     } catch {

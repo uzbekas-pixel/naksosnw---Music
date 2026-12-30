@@ -216,7 +216,7 @@ function TopTrackSlide({ t, recap, tracksById, onPlay }: SlideProps) {
   const track = tracksById[top.id]
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
-      <div className="w-full max-w-[15rem] overflow-hidden rounded-3xl shadow-[0_26px_60px_-22px_rgba(0,0,0,0.85)] ring-1 ring-white/10 sm:max-w-[17rem]">
+      <div className="w-full max-w-[15rem] overflow-hidden rounded-3xl shadow-[0_26px_60px_-22px_rgba(0,0,0,0.85)] ring-1 ring-line sm:max-w-[17rem]">
         {track ? (
           <Artwork track={track} className="aspect-square w-full" />
         ) : (
@@ -439,7 +439,7 @@ function SummarySlide({
   return (
     <div className="flex h-full flex-col justify-center gap-4">
       <Kicker>{t('stats.recap.summaryKicker')}</Kicker>
-      <div className="overflow-hidden rounded-3xl border border-white/12 bg-white/[0.07] p-4 shadow-[0_24px_55px_-28px_rgba(0,0,0,0.9)] sm:p-5">
+      <div className="overflow-hidden rounded-3xl border border-white/12 bg-fg/[0.08] p-4 shadow-[0_24px_55px_-28px_rgba(0,0,0,0.9)] sm:p-5">
         <div className="flex items-center gap-3">
           <span className="min-w-0 flex-1 text-lg font-bold leading-tight">{periodTitle}</span>
           {recap.topTrack &&
@@ -684,7 +684,7 @@ export function RecapModal({ target, onClose }: RecapModalProps) {
       <div
         ref={panelRef}
         style={slideBackground(accent, colors, slide)}
-        className="relative flex h-full w-full max-w-[30rem] flex-col overflow-hidden text-white shadow-[0_30px_90px_rgba(0,0,0,0.7)] sm:aspect-[9/15] sm:h-auto sm:max-h-[min(94vh,54rem)] sm:rounded-[1.75rem] sm:border sm:border-white/10"
+        className="relative flex h-full w-full max-w-[30rem] flex-col overflow-hidden text-white shadow-[0_30px_90px_rgba(0,0,0,0.7)] sm:aspect-[9/15] sm:h-auto sm:max-h-[min(94vh,54rem)] sm:rounded-[1.75rem] sm:border sm:border-line"
       >
         {/* Lightweight floating light pools: radial gradients moved by transform only. */}
         <span
@@ -721,7 +721,7 @@ export function RecapModal({ target, onClose }: RecapModalProps) {
             onClick={onClose}
             aria-label={t('stats.recap.close')}
             title={t('action.close')}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 bg-black/25 text-white/85 transition-colors hover:bg-black/45 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/75"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line-strong bg-black/25 text-white/85 transition-colors hover:bg-black/45 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/75"
           >
             <CloseIcon size={16} />
           </button>
@@ -769,7 +769,7 @@ export function RecapModal({ target, onClose }: RecapModalProps) {
         </div>
 
         {holding && (
-          <span className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/15 bg-black/60 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-white/85">
+          <span className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-full border border-line-strong bg-black/60 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-white/85">
             {t('stats.recap.paused')}
           </span>
         )}

@@ -17,6 +17,13 @@ import App from './App'
 
 // Audio layer first, completely outside React: nothing here can be
 // duplicated or torn down by StrictMode, re-renders or route changes.
+// Dev only: a service worker left over from an earlier preview/build on the same origin can
+// serve stale CSS/JS on localhost:5173. Remove it so every reload shows the current source.
+if (import.meta.env.DEV && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((reg) => void reg.unregister()))
+  if ('caches' in window) void caches.keys().then((keys) => keys.forEach((key) => void caches.delete(key)))
+}
+
 initAudio()
 startOverridePropagation()
 void useLibrary.getState().load()

@@ -7,7 +7,7 @@ import { RecapModal } from '@/components/stats/RecapModal'
 import { CoverArt } from '@/components/ui/CoverArt'
 import { useArtistImage } from '@/hooks/useArtistImage'
 import { imageSrc, isProxyFailure } from '@/services/imageProxy'
-import { artistHref } from '@/lib/artists'
+import { artistHref, rankArtistPlays } from '@/lib/artists'
 import { tCount, useT } from '@/lib/i18n'
 import {
   formatRecapPeriod,
@@ -168,13 +168,7 @@ export function StatsView() {
     [scoped],
   )
 
-  const rankedArtists = useMemo<RecapArtist[]>(
-    () =>
-      Object.entries(scoped.artists)
-        .map(([name, count]) => ({ name, plays: count }))
-        .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name)),
-    [scoped],
-  )
+  const rankedArtists = useMemo<RecapArtist[]>(() => rankArtistPlays(scoped.artists), [scoped])
 
   const topTrack = rankedTracks[0] ?? null
   const topArtist = rankedArtists[0] ?? null

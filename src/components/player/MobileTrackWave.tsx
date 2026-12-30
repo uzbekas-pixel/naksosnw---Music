@@ -18,7 +18,7 @@ import {
   collectLocalCarouselTracks,
   fetchOnlineCarouselTracks,
 } from '@/services/carouselQueue'
-import { trackIdentityKey } from '@/services/trackMetadata'
+import { isNonArtistName, looksLikeTrackTitle, trackIdentityKey } from '@/services/trackMetadata'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
 import { useOnlineTracks } from '@/store/onlineTracks'
@@ -83,7 +83,7 @@ function WaveArtistCard({ name, track, single }: { name: string; track: Track; s
       onClick={() => useUi.getState().closeNowPlaying()}
       aria-label={`${t('trackWave.artist')}: ${name}`}
       title={name}
-      className={`group relative block shrink-0 snap-start overflow-hidden rounded-2xl border border-white/[0.08] bg-raised-2 text-left shadow-[0_18px_40px_-22px_rgba(0,0,0,0.9)] transition-colors hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+      className={`group relative block shrink-0 snap-start overflow-hidden rounded-2xl border border-line bg-raised-2 text-left shadow-[0_18px_40px_-22px_rgba(0,0,0,0.9)] transition-colors hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
         single
           ? 'aspect-[4/5] min-h-[320px] w-full'
           : 'aspect-[4/5] min-h-[300px] w-[82%] min-w-[260px] max-w-[300px]'
@@ -153,9 +153,11 @@ function WaveArtistCard({ name, track, single }: { name: string; track: Track; s
 export function TrackWaveArtists({ track }: { track: Track }) {
   const t = useT()
   const artists = useMemo(() => {
-    const parsed = parseArtists(track.artist)
-    return parsed.length > 0 ? parsed : [track.artist]
-  }, [track.artist])
+    const parsed = parseArtists(track.artist).filter((name) => !looksLikeTrackTitle(name, track.title))
+    if (parsed.length > 0) return parsed
+    if (!track.artist || isNonArtistName(track.artist) || looksLikeTrackTitle(track.artist, track.title)) return []
+    return [track.artist]
+  }, [track.artist, track.title])
 
   if (artists.length === 0) return null
   const single = artists.length === 1
@@ -198,12 +200,12 @@ export function TrackWaveButton() {
       title={active ? t('trackWave.toggleOn') : t('trackWave.toggleOff')}
       onClick={onPress}
       className={`flex w-full min-w-0 shrink-0 items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-        active ? 'border-accent/50 bg-accent/12' : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.05]'
+        active ? 'border-accent/50 bg-accent/12' : 'border-line bg-fg/[0.04] hover:bg-fg/[0.06]'
       }`}
     >
       <span
         className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none ${
-          active ? 'bg-accent text-on-accent' : 'bg-white/[0.05] text-dim'
+          active ? 'bg-accent text-on-accent' : 'bg-fg/[0.06] text-dim'
         }`}
       >
         <RadioIcon size={19} />
@@ -507,7 +509,7 @@ export function MobileMiniCarousel() {
             <div key={track.id} className="w-full min-w-full shrink-0 snap-center px-4">
               <div
                 className={`flex w-full min-w-0 items-center gap-2 rounded-2xl border p-2.5 shadow-[0_18px_40px_-24px_rgba(0,0,0,0.9)] backdrop-blur-sm transition-colors motion-reduce:transition-none ${
-                  isCurrent ? 'border-accent/50 bg-accent/10' : 'border-white/[0.08] bg-white/[0.04]'
+                  isCurrent ? 'border-accent/50 bg-accent/10' : 'border-line bg-fg/[0.05]'
                 }`}
               >
                 <button
@@ -532,7 +534,7 @@ export function MobileMiniCarousel() {
                   aria-label={t(showPause ? 'action.pause' : 'action.play')}
                   title={showPause ? t('action.pause') : t('action.play')}
                   className={`grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
-                    isCurrent ? 'bg-accent text-on-accent' : 'bg-white/[0.08] text-fg hover:bg-white/[0.14]'
+                    isCurrent ? 'bg-accent text-on-accent' : 'bg-fg/[0.09] text-fg hover:bg-white/[0.14]'
                   }`}
                 >
                   {showPause ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
@@ -661,7 +663,7 @@ export function TrackWaveSimilar({ track }: { track: Track }) {
                 onClick={() => playSimilar(index)}
                 aria-label={t('trackWave.play', { title: candidate.title })}
                 title={candidate.title}
-                className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition-colors hover:bg-white/[0.05] active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+                className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition-colors hover:bg-fg/[0.06] active:bg-fg/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
               >
                 <Artwork track={candidate} className="h-10 w-10 shrink-0 rounded-lg" />
                 <span className="min-w-0 flex-1">

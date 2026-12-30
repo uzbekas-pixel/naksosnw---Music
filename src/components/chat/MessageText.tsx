@@ -59,7 +59,7 @@ function renderInline(line: string, query: string, keyPrefix: string): ReactNode
       nodes.push(
         <code
           key={`${keyPrefix}-c-${n++}`}
-          className="rounded bg-black/35 px-1 py-0.5 font-mono text-[0.85em] break-all text-fg"
+          className="rounded bg-fg/[0.08] px-1 py-0.5 font-mono text-[0.85em] break-all text-fg"
         >
           {token.slice(1, -1)}
         </code>,

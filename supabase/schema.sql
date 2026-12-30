@@ -323,6 +323,7 @@ create table if not exists public.profiles (
   bio          text,
   avatar_url   text,
   role         text not null default 'user' check (role in ('user', 'admin')),
+  premium_until bigint,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
@@ -332,6 +333,7 @@ alter table public.profiles add column if not exists display_name text;
 alter table public.profiles add column if not exists bio text;
 alter table public.profiles add column if not exists avatar_url text;
 alter table public.profiles add column if not exists role text not null default 'user';
+alter table public.profiles add column if not exists premium_until bigint;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
 alter table public.profiles add column if not exists updated_at timestamptz not null default now();
 
@@ -423,6 +425,12 @@ create policy "profiles - read own or admin"
   on public.profiles for select
   to authenticated
   using (id = auth.uid() or public.is_app_admin());
+
+drop policy if exists "profiles - read directory" on public.profiles;
+create policy "profiles - read directory"
+  on public.profiles for select
+  to authenticated
+  using (true);
 
 drop policy if exists "profiles - insert own or admin" on public.profiles;
 create policy "profiles - insert own or admin"

@@ -109,7 +109,7 @@ function tidy(value: string): string {
  * so a real artist word ("New Order", "Top Cats") is never eaten.
  */
 const PREFIX_WORDS =
-  '(?:муз\\.?\\s*лит|музлит|музон|muzofond|zaycev(?:\\.net)?|zaycevnet|mp3|hits?|top|new|exclusive|premiere|premyera|premiera|премьера|official(?:\\s+(?:audio|video|music))?|официальный|audio|video|music|songs?|sound|lyrics?|lyric\\s+video|hd|hq|4k|8k|clips?|vid|mv)'
+  '(?:муз\\.?\\s*лит|музлит|музон|muzofond|zaycev(?:\\.net)?|zaycevnet|mp3|hits?|top|new|exclusive|premiere|premier|premyera|premiera|премьера|official(?:\\s+(?:audio|video|music))?|официальный|audio|video|music|songs?|sound|lyrics?|lyric\\s+video|hd|hq|4k|8k|clips?|vid|mv|скачать|download|slushat|слушать|listen|online|онлайн|трек|треки|track)'
 
 const PREFIX_TAG = new RegExp(
   `^(?:(?:\\(|\\[|【)\\s*${PREFIX_WORDS}\\s*(?:\\)|\\]|】)|${PREFIX_WORDS}(?![\\p{L}\\p{N}])\\s*(?::|：|\\||[-–—/]))\\s*`,
@@ -175,10 +175,26 @@ function normalizeCasing(value: string): string {
  * tags ("lyrc", "hq", "official"…), a trailing release year, emojis and doubled whitespace. A
  * title is never emptied: when stripping would leave nothing, the original text is kept.
  */
+/** A raw audio filename extension left on a title by a local file or re-upload. */
+const FILENAME_EXT = /\.(?:mp3|m4a|aac|wav|flac|ogg|opus|webm|mp4|mkv)(?=\s|$)/i
+/** A leading track number from a raw filename ("01. Song", "03 - Song", "2) Song"). */
+const LEADING_TRACK_NUMBER = /^\s*\d{1,2}\s*[.)\-–—]\s+/
+
+/**
+ * Strip raw filename artifacts (extensions, `Artist_-_Title` joins and leftover underscores) so a
+ * local file or a re-upload from a file name reads as a clean title. The `Artist_-_Title` shape
+ * keeps the part after the separator, matching how `cleanArtistName` keeps the part before it.
+ */
+function stripFilenameNoise(value: string): string {
+  let current = value.replace(FILENAME_EXT, ' ')
+  if (/_-_/.test(current)) current = current.split(/_-_/).pop() ?? current
+  return current.replace(/_+/g, ' ').replace(LEADING_TRACK_NUMBER, ' ')
+}
+
 export function cleanTrackTitle(raw: string): string {
   const source = raw.normalize('NFC')
   if (!source.trim()) return ''
-  const prefixed = stripNoisePrefixes(source)
+  const prefixed = stripNoisePrefixes(stripFilenameNoise(source))
 
   // Legitimate featuring credits and explicit "(Remix)" versions survive the bracket strip: park
   // them behind placeholders, clean everything else, then restore them into the final title.
@@ -236,21 +252,50 @@ const ARTIST_CREDIT = /\s*(?:\bfeat(?:uring)?\b\.?|\bft\b\.?)\s*[\s\S]*$/i
  * " - Topic" / VEVO filler, emojis, brackets, collab credits and trailing noisy tags, and normalise
  * casing/spacing.
  */
+/**
+ * Trailing channel / label / uploader words: "SHOXRUX TV", "AGA Official", "Song Records". These
+ * describe where a track was uploaded, not who performs it, so they are peeled off the credit when
+ * a real name remains before them. A single-word name that is only a channel word is left alone,
+ * so `isNonArtistName` can still reject it.
+ */
+const TRAILING_CHANNEL_WORDS =
+  /\s+(?:official(?:\s+(?:music|video|audio))?|music|records?|recordings?|channel|media|entertainment|studios?|productions?|production|label|tv|fanpage|reuploads?|uploads?)\s*$/i
+
+function stripTrailingChannelNoise(value: string): string {
+  let current = value
+  for (let i = 0; i < 3; i++) {
+    const match = TRAILING_CHANNEL_WORDS.exec(current)
+    if (!match) break
+    const rest = current.slice(0, match.index).trim()
+    // Keep the channel word when removing it would leave a tiny or empty name.
+    if (!rest || rest.replace(/[^\p{L}\p{N}]/gu, '').length < 3) break
+    current = rest
+  }
+  return current
+}
+
 export function cleanArtistName(raw?: string): string {
-  const source = (raw ?? '').normalize('NFC').trim()
+  let source = (raw ?? '').normalize('NFC').trim()
   if (!source) return ''
-  const stripped = tidy(
-    stripNoisePrefixes(source)
-      .replace(EMOJI, ' ')
-      .replace(HASHTAG, ' ')
-      .replace(TOPIC_CHANNEL, '')
-      .replace(VEVO_SUFFIX, '$1')
-      // Every bracket group goes, exactly as for a title.
-      .replace(BRACKETS, ' ')
-      .replace(COMMENT_TAIL, ' ')
-      // Collapse a trailing "feat." / "ft." credit to the primary artist ("A feat. B" → "A"); a bare
-      // "&" is kept, so real duos stay intact (see `ARTIST_CREDIT`).
-      .replace(ARTIST_CREDIT, ' '),
+  // Raw download / filename artist strings ("Гио_Пика_-_..."): keep the artist part before "_-_"
+  // and turn remaining underscores into spaces so they never reach a card or URL verbatim.
+  if (/_-_/.test(source)) source = source.split(/_-_/)[0]
+  source = source.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!source) return ''
+  const stripped = stripTrailingChannelNoise(
+    tidy(
+      stripNoisePrefixes(source)
+        .replace(EMOJI, ' ')
+        .replace(HASHTAG, ' ')
+        .replace(TOPIC_CHANNEL, '')
+        .replace(VEVO_SUFFIX, '$1')
+        // Every bracket group goes, exactly as for a title.
+        .replace(BRACKETS, ' ')
+        .replace(COMMENT_TAIL, ' ')
+        // Collapse a trailing "feat." / "ft." credit to the primary artist ("A feat. B" → "A"); a bare
+        // "&" is kept, so real duos stay intact (see `ARTIST_CREDIT`).
+        .replace(ARTIST_CREDIT, ' '),
+    ),
   )
   const cleaned = tidy(normalizeCasing(stripNoisyTags(stripped)))
   // A name that was nothing but a credit/tag keeps its original text rather than vanishing.
@@ -340,6 +385,113 @@ function fold(value: string): string {
     .trim()
 }
 
+/** Cyrillic -> Latin for artist matching. Uses the Uzbek reading first (ж -> j, х -> h, ў -> o). */
+const ARTIST_CYRILLIC: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'h', ц: 's', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya',
+  ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+}
+
+/** Common one-letter transliteration spellings of the same Uzbek/Russian name. */
+const ARTIST_TOKEN_ALIASES: Record<string, string> = {
+  usmon: 'usman', usmonov: 'usmanov', usmonova: 'usmanova', usmonovna: 'usmanovna',
+  yusupov: 'usupov', yusupova: 'usupova',
+}
+
+function transliterateArtist(value: string): string {
+  let out = ''
+  for (const ch of value) out += ARTIST_CYRILLIC[ch] ?? ch
+  return out
+}
+
+/**
+ * Safe Latin spelling variants of the same sound: Russian `х` is written `h` or `kh`, and `ж` is
+ * written `j` or `zh` ("Хамдам" → Hamdam/Khamdam, "Жалол" → Jalol/Zhalol). Both spellings fold to
+ * one key so the same artist does not split into two cards. This is exact after folding, never
+ * fuzzy, so genuinely different names stay separate.
+ */
+function foldLatinDigraphs(token: string): string {
+  return token.replace(/kh/g, 'h').replace(/zh/g, 'j')
+}
+
+/** Artist-only fold: diacritics/apostrophes + Cyrillic transliteration + safe spelling aliases. */
+function foldArtist(value: string): string {
+  return transliterateArtist(fold(value))
+    .split(' ')
+    .map((token) => {
+      const folded = foldLatinDigraphs(token)
+      return ARTIST_TOKEN_ALIASES[token] ?? ARTIST_TOKEN_ALIASES[folded] ?? folded
+    })
+    .join(' ')
+}
+
+/** Names that are labels, upload tags or generic phrases, not real performing artists. */
+const NON_ARTIST_NAMES = new Set([
+  'various artists', 'various', 'va', 'unknown', 'unknown artist', 'anonymous',
+  'official', 'official audio', 'official video', 'official music', 'topic',
+  'music', 'song', 'songs', 'soundtrack', 'ost', 'audio', 'video', 'lyrics', 'lyric',
+  'lyric video', 'premiere', 'premyera', 'remix', 'cover', 'karaoke', 'instrumental',
+  'compilation', 'playlist', 'mix', 'nonstop', 'best hits', 'top hits',
+  'youtube', 'youtube music', 'auto generated', 'auto-generated', 'no copyright', 'ncs',
+  'reupload', 're-upload', 'uploader', 'fanpage', 'fan page', 'subscribe',
+  'музыка', 'песня', 'песни', 'клип', 'премьера', 'сборник', 'хит', 'хиты', 'лучшие',
+  'ютуб', 'авто сгенерировано',
+])
+
+/** Tokens that, alone or together, describe a channel, label, upload tag or media brand. */
+const NON_ARTIST_TOKENS = new Set([
+  'music', 'media', 'official', 'records', 'record', 'label', 'channel', 'entertainment',
+  'studio', 'studios', 'production', 'productions', 'tv', 'network', 'digital', 'audio',
+  'video', 'lyrics', 'lyric', 'sound', 'sounds', 'songs', 'song', 'hits', 'hit', 'top',
+  'best', 'mix', 'playlist', 'compilation', 'nonstop', 'karaoke', 'remix', 'cover',
+  'instrumental', 'topic', 'release', 'releases', 'distribution', 'distributor', 'promo',
+  'promotion', 'management', 'mgmt', 'premiere', 'premyera', 'music',
+  'crypto', 'kripto', 'bitcoin', 'btc', 'forex', 'trading', 'trader', 'kazanc', 'kazanç',
+  'betting', 'casino', 'bahis', 'slot', 'bonus', 'subscribe', 'abone', 'instagram', 'telegram',
+  'youtube', 'yt', 'reupload', 're-upload', 'upload', 'uploads', 'uploader', 'fan', 'fans',
+  'fanpage', 'status', 'whatsapp', 'tiktok', 'shorts', 'viral', 'trending', 'trend', 'edits',
+  'edit', 'editz', 'stream', 'streaming', 'online', 'download', 'downloads', 'auto', 'generated',
+])
+
+/** Strong single-token markers: almost always a channel/label/upload tag, not an artist. */
+const STRONG_NON_ARTIST_TOKENS = new Set([
+  'media', 'label', 'channel', 'entertainment', 'distribution', 'distributor', 'official',
+  'topic', 'audio', 'video', 'lyrics', 'karaoke', 'compilation', 'playlist',
+  'crypto', 'kripto', 'bitcoin', 'forex', 'trading', 'kazanc', 'kazanç', 'betting', 'casino', 'bahis',
+  'youtube', 'reupload', 're-upload', 'uploader', 'fanpage',
+])
+
+/** True when a credit is clearly a label/tag/generic phrase rather than an artist name. */
+export function isNonArtistName(raw: string): boolean {
+  const source = (raw ?? '').trim()
+  if (!source) return true
+  // A truncated lyric/title fragment such as "Men Seni Sevga..." is never an artist name.
+  if (/(\.\.\.|…)/.test(source)) return true
+  // Raw filename-style uploader strings with underscores are not artist names.
+  if (/_/.test(source) && /[-_.]/.test(source)) return true
+  const key = fold(cleanArtistName(source))
+  if (!key) return true
+  // A name with no letters at all (a number, a symbol, a hashtag) is never an artist.
+  if (!/\p{L}/u.test(key)) return true
+  if (NON_ARTIST_NAMES.has(key)) return true
+  const tokens = key.split(' ').filter(Boolean)
+  if (tokens.length === 0) return true
+  // A phrase made only from generic media/label words ("Music Media", "Top Hits") is not a name.
+  if (tokens.every((token) => NON_ARTIST_TOKENS.has(token))) return true
+  if (tokens.some((token) => STRONG_NON_ARTIST_TOKENS.has(token))) return true
+  if (tokens.length >= 4 && tokens.some((token) => NON_ARTIST_TOKENS.has(token))) return true
+  return false
+}
+
+/** True when an artist string is just the track title or a leading fragment of it. */
+export function looksLikeTrackTitle(artist: string, title: string): boolean {
+  const a = normalizeArtist(artist)
+  const t = normalizeCoreTitle(title)
+  if (!a || !t) return false
+  return a === t || (a.length >= 5 && t.startsWith(a)) || (t.length >= 5 && a.startsWith(t))
+}
+
 /** Known duo/group acts written with `&` — kept whole by artist aggregation and query fallbacks. */
 const KNOWN_AMPERSAND_GROUPS = new Set(['simon garfunkel', 'artik asti', 'miyagi andy panda'])
 
@@ -348,9 +500,9 @@ export function isKnownAmpersandGroupName(name: string): boolean {
   return KNOWN_AMPERSAND_GROUPS.has(fold(cleanArtistName(name)))
 }
 
-/** The performing artist reduced to a canonical, punctuation- and case-insensitive key. */
+/** The performing artist reduced to a canonical, punctuation-, case- and script-insensitive key. */
 export function normalizeArtist(artist: string): string {
-  return fold(cleanArtistName(artist))
+  return foldArtist(cleanArtistName(artist))
 }
 
 /** Collapse whitespace and normalise ampersand spacing in an artist credit string. */

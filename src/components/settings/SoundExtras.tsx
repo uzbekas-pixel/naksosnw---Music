@@ -110,7 +110,7 @@ export function AcousticProfileControls() {
   const remember = isAcousticRememberEnabled()
   const source = acousticProfileSource(current)
   return (
-    <div className="divide-y divide-white/[0.06]">
+    <div className="divide-y divide-line">
       <Row label={t('acoustic.remember')} hint={t('acoustic.hint')}>
         <Switch
           checked={remember}
@@ -144,7 +144,7 @@ export function AudioBalanceControls() {
   const { monoEnabled, balance } = getAudioBalance()
   const percent = Math.round(balance * 100)
   return (
-    <div className="divide-y divide-white/[0.06]">
+    <div className="divide-y divide-line">
       <Row label={t('balance.mono')} hint={t('balance.monoHint')}>
         <Switch
           checked={monoEnabled}
@@ -198,7 +198,7 @@ export function AmbientMixerControls() {
   useServiceTick(subscribeAmbientMixer)
   const state = getAmbientMixerState()
   return (
-    <div className="divide-y divide-white/[0.06]">
+    <div className="divide-y divide-line">
       <Row label={t('ambient.title')} hint={t('ambient.hint')}>
         <Switch
           checked={state.enabled}
@@ -275,7 +275,7 @@ export function OfflineCacheControls() {
   // Only the most recent few rows are shown, so the card stays short at every screen width.
   const recent = listCachedTracks().slice(0, 5)
   return (
-    <div className="divide-y divide-white/[0.06]">
+    <div className="divide-y divide-line">
       <Row label={t('offline.auto')} hint={t('offline.hint')}>
         <Switch
           checked={auto}
@@ -328,7 +328,7 @@ export function OfflineCacheControls() {
                       setRemoving(entry.trackId)
                       void removeCachedById(entry.trackId).finally(() => setRemoving(null))
                     }}
-                    className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:opacity-40"
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 disabled:opacity-40"
                   >
                     <CloseIcon size={12} />
                   </button>
@@ -359,7 +359,7 @@ export function DataSaverControls() {
   useServiceTick(subscribeDataSaver)
   const settings = getDataSaverSettings()
   return (
-    <div className="divide-y divide-white/[0.06]">
+    <div className="divide-y divide-line">
       <Row label={t('saver.enable')} hint={t('saver.hint')}>
         <Switch
           checked={settings.dataSaverEnabled}

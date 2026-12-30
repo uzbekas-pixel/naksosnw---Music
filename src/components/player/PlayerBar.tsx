@@ -33,7 +33,7 @@ function CardProgressFill() {
       className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-2xl"
     >
       <div
-        className="h-full w-full origin-left bg-white/[0.09] transition-transform duration-300 ease-linear motion-reduce:transition-none"
+        className="h-full w-full origin-left bg-fg/[0.08] transition-transform duration-300 ease-linear motion-reduce:transition-none"
         style={{ transform: `scaleX(${progress})` }}
       />
     </div>
@@ -106,7 +106,7 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         aria-busy={loading || undefined}
         aria-hidden={hidden || undefined}
         inert={hidden}
-        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[0_10px_30px_-14px_rgba(0,0,0,0.75)] transition-[transform,left,bottom,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
+        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[var(--shadow-player)] transition-[transform,left,bottom,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
           chatThreadOpen
             ? 'bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
             : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)]'

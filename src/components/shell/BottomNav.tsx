@@ -59,7 +59,7 @@ export function BottomNav() {
       aria-label={t('nav.primary')}
       aria-hidden={threadOpen || undefined}
       inert={threadOpen}
-      className={`pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 overflow-hidden border-t border-line bg-raised/85 backdrop-blur-xl transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:hidden ${
+      className={`shell-bottom-nav pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 overflow-hidden border-t border-line bg-raised/85 backdrop-blur-xl transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:hidden ${
         threadOpen ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
       }`}
     >

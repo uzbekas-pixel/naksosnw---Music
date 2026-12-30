@@ -14,6 +14,11 @@ const SEED_TTL_MS = 10 * 60_000
 
 const cache = new Map<string, { tracks: Track[]; at: number }>()
 
+/** Drop cached starter queues (after global artist create/delete). */
+export function clearArtistSeedCache(): void {
+  cache.clear()
+}
+
 /** Stable key for a set of chosen artists, independent of order and repeated names. */
 export function artistSeedKey(artists: readonly string[]): string {
   const seen = new Set<string>()

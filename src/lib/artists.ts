@@ -1,5 +1,4 @@
-import { normalize } from '@/store/library'
-import { splitArtistNames } from '@/services/trackMetadata'
+import { cleanArtistName, isNonArtistName, normalizeArtist, splitArtistNames } from '@/services/trackMetadata'
 import { isGeneratedCover } from '@/services/defaultCovers'
 import type { Track } from '@/data/types'
 
@@ -25,7 +24,9 @@ function tidyArtistName(raw: string): string {
  * stay whole. Duplicates are dropped and the original casing is kept.
  */
 export function parseArtists(raw: string): string[] {
-  return splitArtistNames(raw).map(tidyArtistName)
+  return splitArtistNames(raw)
+    .map((name) => tidyArtistName(cleanArtistName(name)))
+    .filter((name) => name && !isNonArtistName(name))
 }
 
 export { artistCreditMatches, artistsOverlap } from '@/services/trackMetadata'
@@ -37,7 +38,51 @@ export { artistCreditMatches, artistsOverlap } from '@/services/trackMetadata'
  * is distinct from \"ANNA\" and \"ASTI\".
  */
 export function artistKey(name: string): string {
-  return tidyArtistName(normalize(name))
+  return tidyArtistName(normalizeArtist(name))
+}
+
+export interface RankedArtist {
+  name: string
+  plays: number
+}
+
+/**
+ * Group a raw `artist name -> play count` map (listening stats) by canonical artist identity.
+ * Spelling, casing, punctuation, script and transliteration variants collapse onto one entry
+ * ("Usmonova" / "Usmanova" / "Усманова"), collaborations split into their credited artists,
+ * fake/uploader/label strings are dropped, and the most frequent spelling becomes the display
+ * name. Returns entries sorted by plays, then name.
+ */
+export function rankArtistPlays(artists: Record<string, number>): RankedArtist[] {
+  const groups = new Map<string, { names: Map<string, number>; plays: number }>()
+  for (const [raw, count] of Object.entries(artists)) {
+    if (!Number.isFinite(count) || count <= 0) continue
+    for (const name of parseArtists(raw)) {
+      const key = artistKey(name)
+      if (!key) continue
+      let group = groups.get(key)
+      if (!group) {
+        group = { names: new Map(), plays: 0 }
+        groups.set(key, group)
+      }
+      group.plays += count
+      group.names.set(name, (group.names.get(name) ?? 0) + 1)
+    }
+  }
+  return [...groups.values()]
+    .map((group) => {
+      let best = ''
+      let bestCount = -1
+      for (const [name, uses] of group.names) {
+        if (uses > bestCount || (uses === bestCount && name.localeCompare(best) < 0)) {
+          best = name
+          bestCount = uses
+        }
+      }
+      return { name: best, plays: group.plays }
+    })
+    .filter((entry) => Boolean(entry.name))
+    .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name))
 }
 
 /** SPA route for an artist profile. */

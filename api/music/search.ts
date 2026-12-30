@@ -30,7 +30,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const hub = url.searchParams.get('hub') === '1'
   try {
     sendJson(res, 200, { tracks: await searchYouTube(query, limit, targetDuration, category, hub) })
-  } catch {
-    sendJson(res, 502, { error: 'Search failed' })
+  } catch (error) {
+    const message = error instanceof Error ? error.message.split('\n')[0] || 'Search failed' : 'Search failed'
+    console.error('[music-api] search failed:', message)
+    sendJson(res, 503, { error: 'Search temporarily unavailable' })
   }
 }

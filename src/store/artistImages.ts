@@ -394,6 +394,8 @@ interface ArtistImagesState {
   request: (name: string) => void
   /** Drop a broken automatic image and advance to the next candidate. */
   reject: (name: string, url: string) => void
+  /** Forget every cached portrait/candidate/rejection for one artist (after delete/recreate). */
+  clear: (name: string) => void
 }
 
 export const useArtistImages = create<ArtistImagesState>((set, get) => ({
@@ -445,6 +447,24 @@ export const useArtistImages = create<ArtistImagesState>((set, get) => ({
         inflight.delete(key)
       })
     inflight.set(key, task)
+  },
+
+  clear: (name) => {
+    const key = artistKey(name)
+    if (!key) return
+    forget(cacheKey(key))
+    forget(legacyCacheKey(key))
+    for (const old of OLD_CACHE_VERSIONS) forget(`artist-image:${old}:${key}`)
+    inflight.delete(key)
+    set((s) => {
+      const images = { ...s.images }
+      const candidates = { ...s.candidates }
+      const rejected = { ...s.rejected }
+      delete images[key]
+      delete candidates[key]
+      delete rejected[key]
+      return { images, candidates, rejected }
+    })
   },
 
   reject: (name, url) => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
-import { BackIcon, HeadphonesIcon } from '@/components/icons-extra'
+import { BackIcon, HeadphonesIcon, TrashIcon } from '@/components/icons-extra'
 import { ArtistAvatar } from '@/components/artist/ArtistAvatar'
 import { Artwork } from '@/components/player/Artwork'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
@@ -11,20 +11,23 @@ import { TrackMenu } from '@/components/tracklist/TrackMenu'
 import { MusicVideoRow } from '@/components/video/MusicVideoRow'
 import { artistCreditMatches, artistHref, artistKey, decodeArtistParam } from '@/lib/artists'
 import { useArtistImage } from '@/hooks/useArtistImage'
+import { useAdminAccess } from '@/lib/adminAccess'
 import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { useArtistMusicVideos } from '@/hooks/useMusicVideos'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { navigateBack } from '@/lib/nav'
+import { deleteAdminArtist, formatArtistCatalogError } from '@/services/artistCatalog'
 import { filterArtistDiscography } from '@/services/artistOwnership'
 import { fetchArtistFans } from '@/services/artistStats'
 import { peekArtistOnline, searchArtistOnline } from '@/services/discovery'
 import { fetchSimilarArtists, peekSimilarArtists } from '@/services/similarArtists'
-import { cleanTrackMetadata, isGenericTrackTitle, trackIdentityKey } from '@/services/trackMetadata'
+import { cleanTrackMetadata, isGenericTrackTitle, isNonArtistName, trackIdentityKey } from '@/services/trackMetadata'
 import { hasTrackOverride } from '@/services/trackOverrides'
 import { useTrackDuration } from '@/store/durations'
 import { useHistory } from '@/store/history'
 import { useLibrary } from '@/store/library'
+import { useArtistCatalog } from '@/store/artistCatalog'
 import { useArtistOverrides } from '@/store/artistOverrides'
 import { usePlayer } from '@/store/player'
 import { useUi } from '@/store/ui'
@@ -256,6 +259,7 @@ export function ArtistView() {
   const t = useT()
   const navigate = useNavigate()
   const location = useLocation()
+  const { allowed: isAdmin, canPublish } = useAdminAccess()
   const { name = '' } = useParams<{ name: string }>()
   const status = useLibrary((s) => s.status)
   const tracks = useLibrary((s) => s.tracks)
@@ -264,6 +268,11 @@ export function ArtistView() {
 
   const artistName = decodeArtistParam(name)
   const key = artistKey(artistName)
+  // A fake uploader / label / generic phrase is never a real artist profile, even if some raw row
+  // credits it. A globally deleted artist is hidden everywhere, including a direct profile link.
+  const catalogEntries = useArtistCatalog((s) => s.entries)
+  const deletedArtist = Boolean(catalogEntries[key]?.deleted)
+  const blockedArtist = isNonArtistName(artistName) || deletedArtist
 
   // Known context for this artist: library tracks plus listening history. Used to separate the
   // right artist from same-name namesakes (provider artist ID, language/script, collaborators).
@@ -281,6 +290,7 @@ export function ArtistView() {
   // the other way round). Admin-edited titles/artists stay verbatim, raw rows are cleaned, generic
   // junk is dropped, and the same song is listed once.
   const localTracks = useMemo(() => {
+    if (blockedArtist) return []
     const cleaned: Track[] = []
     for (const track of tracks) {
       if (!creditsArtist(track, key)) continue
@@ -290,24 +300,29 @@ export function ArtistView() {
       cleaned.push(title === track.title ? track : { ...track, title })
     }
     return filterArtistDiscography(artistName, cleaned, knownTracks)
-  }, [tracks, key, artistName, knownTracks])
+  }, [tracks, key, artistName, knownTracks, blockedArtist])
 
   // Opening a profile also searches the online catalogue — the same public API the search bar uses —
   // so an artist page shows everything available, not only what was saved locally.
   const [online, setOnline] = useState<{ for: string; tracks: Track[] } | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
 
   // A cached lookup for this artist is read during render, so opening a profile paints its online
   // tracks at 0 ms while the search below still runs and revalidates them. Reading the cache here
   // (rather than via a synchronous `setState` in the effect) keeps the first render already complete.
   const cachedOnline = useMemo(() => {
+    if (blockedArtist) return null
     const hit = peekArtistOnline(artistName)
     return hit ? filterArtistDiscography(artistName, hit, knownTracks) : null
-  }, [artistName, knownTracks])
+  }, [artistName, knownTracks, blockedArtist])
 
   useEffect(() => {
     // Switching artist aborts the previous lookup, so the abandoned network request stops instead of
     // resolving into a page the user has already left.
     const controller = new AbortController()
+    if (blockedArtist) return () => controller.abort()
     void searchArtistOnline(artistName, controller.signal)
       .then((results) => {
         if (controller.signal.aborted) return
@@ -321,13 +336,17 @@ export function ArtistView() {
         setOnline({ for: artistName, tracks: [] })
       })
     return () => controller.abort()
-  }, [artistName, key, knownTracks])
+  }, [artistName, key, knownTracks, blockedArtist])
 
   // Results are tagged with the artist they belong to, so switching profiles reads as "loading"
   // until the new lookup lands instead of showing the previous artist's tracks for a frame. Until
   // then, the freshly read cache stands in, so a revisited profile never shows that gap at all.
-  const onlineReady = online?.for === artistName
-  const onlineTracks = onlineReady ? (online?.tracks ?? NO_TRACKS) : (cachedOnline ?? NO_TRACKS)
+  const onlineReady = blockedArtist || online?.for === artistName
+  const onlineTracks = blockedArtist
+    ? NO_TRACKS
+    : onlineReady
+      ? (online?.tracks ?? NO_TRACKS)
+      : (cachedOnline ?? NO_TRACKS)
 
   // Saved library tracks first, then any online track not already shown (deduped by id and by song).
   const artistTracks = useMemo(() => mergeTracks(localTracks, onlineTracks), [localTracks, onlineTracks])
@@ -375,7 +394,20 @@ export function ArtistView() {
     })
     return () => controller.abort()
   }, [artistName, artistTracks, tracks])
-  const similarNames = similarState?.for === artistName ? similarState.names : (cachedSimilar ?? [])
+  const similarNames = useMemo(() => {
+    const raw = similarState?.for === artistName ? similarState.names : (cachedSimilar ?? [])
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const name of raw) {
+      const clean = name.trim()
+      if (!clean || isNonArtistName(clean) || artistCreditMatches(clean, artistName)) continue
+      const similarKey = artistKey(clean)
+      if (!similarKey || seen.has(similarKey) || catalogEntries[similarKey]?.deleted) continue
+      seen.add(similarKey)
+      out.push(clean)
+    }
+    return out
+  }, [similarState, artistName, cachedSimilar, catalogEntries])
 
   const context = useMemo<QueueContext>(() => ({ type: 'artist', name: artistName }), [artistName])
 
@@ -458,6 +490,20 @@ export function ArtistView() {
   // back to the history stack covers links that carry no state; `navigateBack` handles both.
   const goBack = () => navigateBack(navigate, location, '/')
 
+  const deleteArtist = async () => {
+    if (!isAdmin) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await deleteAdminArtist(artistName, canPublish)
+      navigate('/', { replace: true })
+    } catch (err) {
+      console.warn('[artist] could not delete artist', err)
+      setDeleteError(`${t('admin.deleteArtist.failed')} ${formatArtistCatalogError(err)}`)
+      setDeleting(false)
+    }
+  }
+
   return (
     <section className="pb-6">
       {/* Immersive hero: an ambient, blurred copy of the portrait washes colour across the header,
@@ -512,16 +558,70 @@ export function ArtistView() {
                 <span>{t('artist.listeners', { n: formatCount(listenerCount) })}</span>
               </p>
             )}
-            <button
-              type="button"
-              onClick={play}
-              aria-label={playingArtist ? t('action.pause') : t('action.play')}
-              aria-pressed={playingArtist}
-              className="mt-4 inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90"
-            >
-              {playingArtist ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
-              {playingArtist ? t('action.pause') : t('action.play')}
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={play}
+                aria-label={playingArtist ? t('action.pause') : t('action.play')}
+                aria-pressed={playingArtist}
+                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90"
+              >
+                {playingArtist ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
+                {playingArtist ? t('action.pause') : t('action.play')}
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDelete(true)
+                    setDeleteError('')
+                  }}
+                  disabled={deleting}
+                  className="hairline inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-raised/60 px-4 text-xs font-medium text-accent backdrop-blur-sm transition-colors hover:bg-raised-2 disabled:opacity-50"
+                >
+                  <TrashIcon size={14} />
+                  {t('admin.deleteArtist')}
+                </button>
+              )}
+            </div>
+            {isAdmin && confirmDelete && (
+              <div
+                role="alertdialog"
+                aria-label={t('admin.deleteArtist')}
+                className="hairline mt-3 w-full max-w-sm min-w-0 rounded-xl border border-line bg-base/80 p-3 text-left backdrop-blur-md"
+              >
+                <p className="break-words text-xs font-semibold text-fg">
+                  {t('admin.deleteArtist.confirmTitle', { name: override?.displayName ?? artistName })}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-dim">
+                  {t('admin.deleteArtist.confirmBody')}
+                </p>
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={deleting}
+                    className="hairline rounded-xl bg-raised/40 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-raised-2 disabled:opacity-50"
+                  >
+                    {t('admin.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteArtist()}
+                    disabled={deleting}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-500 px-3.5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <TrashIcon size={14} />
+                    {deleting ? t('admin.deleteArtist.deleting') : t('admin.deleteArtist.confirm')}
+                  </button>
+                </div>
+              </div>
+            )}
+            {deleteError && (
+              <p role="alert" className="mt-2 max-w-sm break-words text-xs text-accent">
+                {deleteError}
+              </p>
+            )}
           </div>
         </header>
       </div>

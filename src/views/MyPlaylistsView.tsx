@@ -70,7 +70,7 @@ export function MyPlaylistsView() {
                 <div className="hairline rounded-2xl bg-raised/50 p-2 backdrop-blur-sm transition-[border-color,background-color,box-shadow] duration-200 ease-out group-hover:border-accent/45 group-hover:bg-raised-2/70 group-hover:shadow-float motion-reduce:transition-none">
                   <div className="relative aspect-square w-full overflow-hidden rounded-xl">
                     <PlaylistCover trackIds={p.trackIds} name={p.name} artwork={p.artwork} className="h-full w-full" />
-                    <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/[0.06] transition-colors duration-200 group-hover:ring-accent/30" />
+                    <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-line transition-colors duration-200 group-hover:ring-accent/30" />
                   </div>
                   <div className="min-w-0 px-1 pb-1 pt-2.5">
                     <p className="truncate text-sm font-medium leading-snug text-fg transition-colors group-hover:text-accent">{p.name}</p>

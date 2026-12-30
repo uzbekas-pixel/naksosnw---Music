@@ -483,7 +483,7 @@ function QuickCover({ src, stacked = false }: { src: string; stacked?: boolean }
           <span className="absolute inset-0 translate-x-0.5 rotate-1 rounded-lg border border-line/80 bg-raised-2/80" />
         </>
       )}
-      <span className="relative block h-9 w-9 overflow-hidden rounded-lg border border-white/10 bg-raised">
+      <span className="relative block h-9 w-9 overflow-hidden rounded-lg border border-line bg-raised">
         <img
           src={imageSrc(src)}
           alt=""
@@ -619,7 +619,7 @@ function RecommendationCard({
             aria-label={`${actionLabel}: ${track.title} — ${track.artist}`}
             aria-pressed={showPause}
             title={`${actionLabel}: ${track.title} — ${track.artist}`}
-            className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-accent/90 text-on-accent shadow-[0_6px_16px_-6px_rgba(0,0,0,0.65)] ring-1 ring-white/10 transition duration-150 hover:scale-[1.04] hover:bg-accent active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none motion-reduce:hover:scale-100"
+            className="absolute bottom-2 right-2 grid h-9 w-9 place-items-center rounded-full bg-accent/90 text-on-accent shadow-[0_6px_16px_-6px_rgba(0,0,0,0.65)] ring-1 ring-line transition duration-150 hover:scale-[1.04] hover:bg-accent active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 motion-reduce:transition-none motion-reduce:hover:scale-100"
           >
             {showPause ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
           </button>
@@ -632,7 +632,7 @@ function RecommendationCard({
             aria-label={liked ? t('action.unlike') : t('action.like')}
             aria-pressed={liked}
             title={liked ? t('action.unlike') : t('action.like')}
-            className={`absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-black/45 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+            className={`absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full border border-line bg-black/45 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
               liked ? 'text-accent' : 'text-white/85 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
             }`}
           >
@@ -919,7 +919,7 @@ function NewReleasesSection() {
                     />
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute bottom-2.5 left-2.5 flex h-7 items-end gap-[2px] rounded-full border border-white/[0.08] bg-black/40 px-2 py-1.5 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-md"
+                      className="pointer-events-none absolute bottom-2.5 left-2.5 flex h-7 items-end gap-[2px] rounded-full border border-line bg-black/40 px-2 py-1.5 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-md"
                     >
                       {[5, 9, 4, 11, 7].map((height, bar) => (
                         <span
@@ -943,7 +943,7 @@ function NewReleasesSection() {
                       aria-label={`${actionLabel}: ${track.title} — ${track.artist}`}
                       aria-pressed={showPause}
                       title={`${actionLabel}: ${track.title} — ${track.artist}`}
-                      className={`absolute bottom-2.5 right-2.5 grid h-9 w-9 place-items-center rounded-full text-on-accent shadow-[0_4px_12px_-5px_rgba(0,0,0,0.65)] ring-1 ring-white/10 transition-[transform,filter,box-shadow,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.04] hover:brightness-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-raised motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100 ${
+                      className={`absolute bottom-2.5 right-2.5 grid h-9 w-9 place-items-center rounded-full text-on-accent shadow-[0_4px_12px_-5px_rgba(0,0,0,0.65)] ring-1 ring-line transition-[transform,filter,box-shadow,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.04] hover:brightness-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-raised motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100 ${
                         isCurrent ? 'bg-accent' : 'bg-accent/85 hover:bg-accent'
                       }`}
                     >
@@ -1612,7 +1612,7 @@ function DiscoveriesSection({ onMessage }: { onMessage: (text: string) => void }
                 />
                 <span
                   aria-hidden="true"
-                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-black/25 text-fg"
+                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-fg/[0.06] text-fg"
                   style={{ boxShadow: `inset 0 0 0 1px hsl(${wave.hue} 80% 72% / 0.4)` }}
                 >
                   {loading ? (
@@ -1691,7 +1691,7 @@ function MomentsSection({ onMessage }: { onMessage: (text: string) => void }) {
                 />
                 <span
                   aria-hidden="true"
-                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-black/25 text-fg"
+                  className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-fg/[0.06] text-fg"
                   style={{ boxShadow: `inset 0 0 0 1px hsl(${wave.hue} 80% 72% / 0.4)` }}
                 >
                   {loading ? (
@@ -1874,7 +1874,7 @@ function ShortHitsCard({ onMessage }: { onMessage: (text: string) => void }) {
         />
         <span className="relative flex items-center gap-3">
           <span
-            className="grid h-12 w-12 shrink-0 place-items-center rounded-md bg-black/25 text-fg backdrop-blur-md"
+            className="grid h-12 w-12 shrink-0 place-items-center rounded-md bg-fg/[0.06] text-fg backdrop-blur-md"
             style={{ boxShadow: 'inset 0 0 0 1px hsl(278 80% 72% / 0.4)' }}
           >
             {loading ? (

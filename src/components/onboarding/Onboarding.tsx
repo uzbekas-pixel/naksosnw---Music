@@ -48,7 +48,7 @@ export function Onboarding() {
       aria-label={t('onboarding.welcomeTitle')}
       className="animate-fade fixed inset-0 z-[80] grid place-items-center bg-base p-6"
     >
-      <div className="w-full max-w-sm min-w-0 rounded-2xl border border-white/5 bg-raised/80 p-6 text-center shadow-[0_24px_60px_-28px_rgba(0,0,0,0.6)] backdrop-blur-sm sm:p-8">
+      <div className="w-full max-w-sm min-w-0 rounded-2xl border border-line bg-raised/80 p-6 text-center shadow-[0_24px_60px_-28px_rgba(0,0,0,0.6)] backdrop-blur-sm sm:p-8">
         <BrandMark size={32} className="mx-auto mb-4 text-fg" />
         <p className="font-mono text-[11px] font-medium uppercase tracking-[0.24em] text-dim">naksosnw - Music</p>
         <h1 className="mt-3 text-xl font-semibold text-fg">{t('onboarding.welcomeTitle')}</h1>
@@ -68,7 +68,7 @@ export function Onboarding() {
                 }
                 setNeeded(false)
               }}
-              className="flex h-12 w-full min-w-0 items-center justify-center gap-2.5 rounded-xl border border-white/5 bg-base/60 text-sm font-medium text-fg transition-colors duration-150 hover:border-white/15 hover:bg-raised-2 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 active:scale-[0.99] motion-reduce:transition-none"
+              className="flex h-12 w-full min-w-0 items-center justify-center gap-2.5 rounded-xl border border-line bg-base/60 text-sm font-medium text-fg transition-colors duration-150 hover:border-line-strong hover:bg-raised-2 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 active:scale-[0.99] motion-reduce:transition-none"
             >
               <Flag lang={lang} size={22} />
               <span className="truncate">{nativeName(lang)}</span>

@@ -119,13 +119,14 @@ export function PartnerInfoModal({
         role="dialog"
         aria-modal="true"
         aria-label={t('chat.partnerInfo', { name: partner.name })}
-        className="relative flex max-h-[85dvh] w-full min-w-0 flex-col overflow-hidden rounded-t-3xl border border-white/[0.08] bg-raised shadow-2xl sm:max-w-md sm:rounded-3xl"
+        className="relative flex max-h-[85dvh] w-full min-w-0 flex-col overflow-hidden rounded-t-3xl border border-line bg-raised shadow-2xl sm:max-w-md sm:rounded-3xl"
       >
         {/* Compact header: avatar, name with borderless badge, handle and plan tag, close. */}
         <div className="flex min-w-0 shrink-0 items-center gap-2.5 px-4 py-3.5">
           <ProfileAvatar
             name={partner.name}
-            className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-white/10"
+            avatarUrl={partner.avatarUrl}
+            className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-line"
             iconSize={16}
           />
           <div className="min-w-0 flex-1">
@@ -137,14 +138,18 @@ export function PartnerInfoModal({
               <span className="min-w-0 truncate font-mono">
                 <span className="sr-only">{t('chat.info.handle')}: </span>@{partner.handle}
               </span>
-              <span aria-hidden="true" className="text-dim/50">
-                ·
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1 text-accent">
-                <span aria-hidden="true" className="h-1 w-1 rounded-full bg-accent" />
-                <span className="sr-only">{t('chat.info.status')}: </span>
-                {t('chat.premiumTag')}
-              </span>
+              {partner.premium && (
+                <>
+                  <span aria-hidden="true" className="text-dim/50">
+                    ·
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-accent">
+                    <span aria-hidden="true" className="h-1 w-1 rounded-full bg-accent" />
+                    <span className="sr-only">{t('chat.info.status')}: </span>
+                    {t('chat.premiumTag')}
+                  </span>
+                </>
+              )}
             </div>
           </div>
           <button
@@ -152,7 +157,7 @@ export function PartnerInfoModal({
             onClick={onClose}
             aria-label={t('chat.info.close')}
             title={t('chat.info.close')}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-white/[0.06] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
           >
             <CloseIcon size={16} />
           </button>
@@ -162,7 +167,7 @@ export function PartnerInfoModal({
         <div
           role="tablist"
           aria-label={t('chat.partnerInfo', { name: partner.name })}
-          className="flex min-w-0 shrink-0 items-stretch gap-1 border-b border-white/[0.06] px-3"
+          className="flex min-w-0 shrink-0 items-stretch gap-1 border-b border-line px-3"
         >
           {TABS.map((item) => (
             <button
@@ -189,7 +194,7 @@ export function PartnerInfoModal({
         <div role="tabpanel" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-3">
           {counts[tab] === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-12 text-center">
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.03] text-dim/70">
+              <span className="grid h-11 w-11 place-items-center rounded-full bg-fg/[0.04] text-dim/70">
                 {tab === 'images' ? (
                   <ImageIcon size={18} />
                 ) : tab === 'links' ? (
@@ -208,7 +213,7 @@ export function PartnerInfoModal({
                   type="button"
                   onClick={() => msg.image && setPreview(msg.image)}
                   aria-label={t('chat.info.previewImage')}
-                  className="min-w-0 overflow-hidden rounded-lg bg-white/[0.03] transition-transform duration-100 active:scale-[0.97] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  className="min-w-0 overflow-hidden rounded-lg bg-fg/[0.04] transition-transform duration-100 active:scale-[0.97] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                 >
                   <img
                     src={msg.image}
@@ -221,7 +226,7 @@ export function PartnerInfoModal({
               ))}
             </div>
           ) : tab === 'links' ? (
-            <ul className="min-w-0 divide-y divide-white/[0.06]">
+            <ul className="min-w-0 divide-y divide-line">
               {links.map((item) => (
                 <li key={item.key} className="min-w-0">
                   <a
@@ -230,9 +235,9 @@ export function PartnerInfoModal({
                     rel="noopener noreferrer"
                     aria-label={`${t('chat.info.openLink')}: ${item.url}`}
                     title={item.url}
-                    className="group flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2.5 transition-colors hover:bg-white/[0.04] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="group flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2.5 transition-colors hover:bg-fg/[0.05] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.04] text-dim transition-colors group-hover:text-accent">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-fg/[0.05] text-dim transition-colors group-hover:text-accent">
                       <LinkIcon size={15} />
                     </span>
                     <span className="min-w-0 flex-1">

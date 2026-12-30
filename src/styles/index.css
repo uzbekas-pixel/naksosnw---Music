@@ -30,6 +30,7 @@
 
   --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
   --shadow-float: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.08);
+  --shadow-player: 0 10px 30px -14px rgba(0,0,0,0.75);
 
   --spacing-player: 84px;     /* mobile mini-bar height, used to pad scroll areas */
   --spacing-nav: 56px;        /* mobile bottom navigation height (0 on desktop) */
@@ -111,11 +112,13 @@
 
 @layer base {
   html, body, #root { height: 100%; }
+  html {
+    /* `applyAppearance` sets this inline to light or dark on the html element. Keep body
+       inheriting it instead of forcing dark on body, which blocked Light mode for native widgets. */
+    color-scheme: dark;
+  }
   html, body {
     overflow-x: hidden;
-    /* Match UA-rendered widgets (scrollbars, form controls, the `buttontext` fallback used by
-       native buttons) to the default dark theme, so text never flips to the OS light default. */
-    color-scheme: dark;
   }
   body {
     /* The canvas stays opaque even while surfaces turn translucent for a custom backdrop, so the
@@ -473,7 +476,7 @@
       letter-spacing: -0.02em;
       padding-top: 0.35rem;
       padding-bottom: 0.35rem;
-      color: #fff;
+      color: var(--color-fg);
     }
     .lyrics-variant-compact .lyric-row__inner {
       --lyric-rest-scale: 1;
@@ -485,7 +488,7 @@
     }
     .lyrics-variant-compact .lyric-row[data-active='true'] .lyric-row__inner {
       opacity: 1;
-      color: #fff;
+      color: var(--color-fg);
     }
     .lyrics-variant-compact .lyric-row[data-distance='1'] .lyric-row__inner {
       opacity: 0.45;
@@ -506,7 +509,7 @@
       letter-spacing: -0.02em;
       padding-top: 0.35rem;
       padding-bottom: 0.35rem;
-      color: #fff;
+      color: var(--color-fg);
     }
     .lyrics-variant-large .lyric-row__inner {
       --lyric-rest-scale: 1;
@@ -529,7 +532,7 @@
     }
     .lyrics-variant-large .lyric-row[data-active='true'] .lyric-row__inner {
       opacity: 1;
-      color: #fff;
+      color: var(--color-fg);
     }
     .lyrics-variant-large .lyric-row[data-distance='1'] .lyric-row__inner {
       opacity: 0.45;
@@ -542,22 +545,22 @@
     }
     .lyrics-variant-large .lyric-glow,
     .lyrics-variant-compact .lyric-glow {
-      text-shadow: 0 0 18px rgba(255, 255, 255, 0.22);
+      text-shadow: 0 0 18px color-mix(in srgb, var(--color-fg) 22%, transparent);
     }
     .lyrics-variant-large .lyric-word-fill,
     .lyrics-variant-compact .lyric-word-fill {
       background-image: linear-gradient(
         90deg,
-        #fff 0%,
-        #fff max(0%, calc(var(--p, 0%) - 6%)),
-        rgba(255, 255, 255, 0.55) var(--p, 0%),
+        var(--color-fg) 0%,
+        var(--color-fg) max(0%, calc(var(--p, 0%) - 6%)),
+        color-mix(in srgb, var(--color-fg) 55%, transparent) var(--p, 0%),
         transparent min(100%, calc(var(--p, 0%) + 2%))
       );
     }
     .lyrics-variant-large .lyric-word-fill[data-sweep='done'],
     .lyrics-variant-compact .lyric-word-fill[data-sweep='done'] {
-      color: #fff;
-      -webkit-text-fill-color: #fff;
+      color: var(--color-fg);
+      -webkit-text-fill-color: var(--color-fg);
     }
   }
 
@@ -579,21 +582,33 @@
   }
   @media (max-width: 767px) {
     .lyrics-edge-fade {
+      /* Start fully transparent so the scroller edge never cuts a visible seam/band under the
+         expanded lyrics control rows; the fade reaches full strength just inside the edge. */
       -webkit-mask-image: linear-gradient(
         to bottom,
-        rgba(0, 0, 0, 0.35),
-        black 5%,
-        black 95%,
-        rgba(0, 0, 0, 0.35)
+        transparent 0%,
+        black 6%,
+        black 94%,
+        transparent 100%
       );
       mask-image: linear-gradient(
         to bottom,
-        rgba(0, 0, 0, 0.35),
-        black 5%,
-        black 95%,
-        rgba(0, 0, 0, 0.35)
+        transparent 0%,
+        black 6%,
+        black 94%,
+        transparent 100%
       );
     }
+  }
+
+  /* The collapse and ±0.5s rows in the expanded lyrics view carry layout only: no background,
+     border, shadow, blur or stacking layer. Only the interactive buttons sit above the lyrics. */
+  .lyrics-control-row {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   /*
@@ -803,6 +818,19 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+  /* Light mode bottom area: clean solid surfaces instead of a see-through strip. The bottom nav
+     has no backdrop blur on phones, so 85% white let page text show through as a dirty band. */
+  [data-theme='light'] .shell-bottom-nav {
+    background-color: var(--color-raised);
+    border-top-color: var(--color-line);
+  }
+  [data-theme='light'] .lyrics-dock-card {
+    background-color: var(--color-raised);
+    border-color: var(--color-line);
+  }
+  [data-theme='light'] .player-bar {
+    border-color: var(--color-line);
+  }
   .player-bar,
   .backdrop-glass,
   [data-backdrop='on'] .backdrop-glass,
@@ -873,3 +901,269 @@
   .recap-glow { will-change: auto; }
   .recap-eq-bar { transform: scaleY(0.55); }
 }
+
+/*
+ * Entry splash motion: soft accent halo, pulsing ring, staggered equalizer and wordmark rise.
+ * Only transform and opacity animate, and the halo uses a radial gradient instead of a blur
+ * filter, so the entrance stays smooth on phones. Colours come from the theme tokens, with a
+ * softer halo in Light mode so contrast stays clean on the pale canvas.
+ */
+.splash-ambient {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.splash-glow {
+  --splash-glow-max: 0.85;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(130vw, 34rem);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 9999px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--color-accent) 26%, transparent),
+    color-mix(in srgb, var(--color-accent) 10%, transparent) 45%,
+    transparent 72%
+  );
+  animation: splash-glow 2.2s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+[data-theme='light'] .splash-glow {
+  --splash-glow-max: 0.6;
+}
+.splash-wordmark {
+  animation: splash-word-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+@keyframes splash-glow {
+  from {
+    opacity: calc(var(--splash-glow-max, 0.85) * 0.45);
+    transform: scale(0.9);
+  }
+  to {
+    opacity: var(--splash-glow-max, 0.85);
+    transform: scale(1.08);
+  }
+}
+@keyframes splash-word-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-glow,
+  .splash-wordmark {
+    animation: none;
+  }
+  .splash-glow {
+    opacity: 0.45;
+    transform: none;
+    will-change: auto;
+  }
+  .splash-wordmark {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Story splash: walk -> check -> sad -> friend -> show -> focus -> zoom. 1 unit = var(--u). */
+.splash-root {
+  --sp-skin: #f7c8a1; --sp-skin-shade: #e0a47a; --sp-ink: #2e2636; --sp-hair: #3a2f47;
+  --sp-pants: #5a5070; --sp-shoe: #8b82a3; --sp-bag: #f0b05a; --sp-case: #34333b;
+  --sp-shade: rgba(0, 0, 0, 0.5);
+  --sp-shirt: var(--color-accent);
+  --sp-shirt-2: color-mix(in srgb, var(--color-accent) 48%, #ffffff);
+  --u: min(0.263vw, 0.192dvh, 1.6px);
+}
+[data-theme='light'] .splash-root {
+  --sp-pants: #4a4159; --sp-shoe: #2f2938; --sp-case: #2b2931;
+  --sp-shade: rgba(45, 32, 60, 0.22);
+  --sp-shirt-2: color-mix(in srgb, var(--color-accent) 62%, #ffffff);
+}
+.splash-world { background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--color-accent) 13%, transparent), transparent 62%); }
+.splash-stage { position: relative; width: calc(360 * var(--u)); height: calc(300 * var(--u)); }
+.splash-floor { position: absolute; bottom: 0; left: 0; right: 0; height: calc(20 * var(--u)); background: radial-gradient(closest-side, var(--sp-shade), transparent); }
+
+/* Characters. Limbs pivot on their shoulder or hip in SVG units, so they stay attached. */
+.sp-skin { fill: var(--sp-skin); }
+.sp-skin-shade { fill: var(--sp-skin-shade); }
+.sp-hair { fill: var(--sp-hair); }
+.sp-ink { fill: var(--sp-ink); }
+.sp-shoe { fill: var(--sp-shoe); }
+.sp-blush { fill: #ef8f8f; opacity: 0.42; }
+.sp-shirt { fill: var(--sp-shirt); }
+.sp-shirt2 { fill: var(--sp-shirt-2); }
+.sp-bag { fill: var(--sp-bag); }
+.sp-mini-phone { fill: var(--sp-case); }
+.sp-mini-screen { fill: color-mix(in srgb, var(--color-accent) 35%, #ffffff); transition: fill 250ms ease; }
+.sp-pants-line { stroke: var(--sp-pants); stroke-width: 17; }
+.sp-line { stroke: var(--sp-ink); }
+.sp-seam { stroke: var(--sp-ink); stroke-opacity: 0.16; stroke-width: 2; }
+.sp-limb { stroke: var(--sp-shirt); stroke-width: 15; }
+.sp-limb2 { stroke: var(--sp-shirt-2); stroke-width: 15; }
+.sp-shirt-shine, .sp-shirt2-shine { stroke: #fff; stroke-opacity: 0.3; stroke-width: 6; }
+.sp-hair-shine { stroke: #fff; stroke-opacity: 0.22; stroke-width: 3; }
+.sp-bag-strap { stroke: var(--sp-ink); stroke-opacity: 0.35; stroke-width: 4; }
+.sp-glass, .sp-glass-line { stroke: var(--sp-ink); stroke-width: 2.2; fill: none; }
+.sp-tear { fill: #6fc0f5; transform-box: fill-box; animation: sp-tear 800ms ease-in infinite; }
+.sp-spark { fill: var(--color-accent); }
+.sp-friend-arm .sp-skin, .sp-friend-wave .sp-skin { fill: var(--sp-skin); }
+
+.sp-arm-l, .sp-arm-r, .sp-leg, .sp-listener-head, .sp-friend-arm, .sp-friend-wave {
+  transform-box: view-box;
+  transition: transform 420ms cubic-bezier(0.34, 1.3, 0.64, 1), opacity 160ms ease;
+}
+.sp-arm-l { transform-origin: 44px 148px; }
+.sp-arm-r { transform-origin: 126px 148px; }
+.sp-listener-head { transform-origin: 85px 106px; }
+.sp-listener-leg-l { transform-origin: 64px 188px; }
+.sp-listener-leg-r { transform-origin: 106px 188px; }
+.sp-friend-leg-l { transform-origin: 126px 188px; }
+.sp-friend-leg-r { transform-origin: 168px 188px; }
+.sp-friend-arm { transform-origin: 116px 148px; }
+.sp-friend-wave { transform-origin: 180px 148px; }
+
+.sp-face, .sp-sigh, .sp-arm-hold, .sp-friend-spark { opacity: 0; transition: opacity 180ms ease; }
+.sp-sigh-dot { fill: var(--color-fg); opacity: 0.35; }
+.sp-sigh { transform-box: view-box; transform-origin: 44px 100px; }
+
+.splash-listener, .splash-friend { position: absolute; bottom: calc(10 * var(--u)); height: calc(200 * var(--u)); }
+.splash-listener { left: 0; width: calc(148 * var(--u)); }
+.splash-friend { left: calc(196 * var(--u)); width: calc(169 * var(--u)); opacity: 0; transform: translateX(calc(190 * var(--u))); }
+.splash-listener-figure, .splash-friend-figure { position: relative; width: 100%; height: 100%; transform-origin: 50% 100%; transition: transform 600ms ease; filter: drop-shadow(0 8px 10px var(--sp-shade)); }
+.splash-friend-figure { z-index: 1; }
+.splash-note, .splash-drop-note, .splash-listener-pop { position: absolute; opacity: 0; color: var(--color-accent); font-size: calc(18 * var(--u)); font-weight: 700; }
+.splash-note-1 { left: 80%; top: 24%; }
+.splash-note-2 { left: 4%; top: 10%; }
+.splash-note-3 { left: 66%; top: -4%; }
+.splash-drop-note { left: 82%; top: 34%; color: var(--color-dim); }
+.splash-listener-pop { left: 80%; top: 0; }
+
+/* The phone sits inside the friend; his hand (drawn above) grips its right edge. */
+.splash-phone {
+  position: absolute; left: calc(-46 * var(--u)); top: calc(10 * var(--u));
+  width: calc(64 * var(--u)); height: calc(118 * var(--u)); padding: calc(3 * var(--u));
+  border-radius: calc(12 * var(--u)); background: var(--sp-case);
+  box-shadow: 0 12px 24px -10px var(--sp-shade);
+  transform: perspective(500px) rotateY(-18deg) rotate(-4deg);
+  transition: transform 550ms ease-in-out;
+}
+.splash-screen { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: calc(9 * var(--u)); background: var(--color-canvas); }
+.splash-app { position: absolute; inset: 0; transition: opacity 260ms ease; zoom: 0.6; }
+.sp-clock { font-size: 8px; }
+.sp-phone-brand { font-size: calc(7 * var(--u)); }
+.splash-screen-sheen { position: absolute; inset: 0; opacity: 0; background: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.35) 50%, transparent 62%); }
+
+/* Brand: identical geometry in the phone and the portal. */
+.sp-brand { display: inline-flex; flex-direction: column; align-items: center; gap: 0.8em; line-height: 1; }
+.sp-brand-logo { display: flex; align-items: flex-end; gap: 0.25em; height: 1.9em; }
+.sp-brand-bar {
+  width: 0.34em; height: 100%; border-radius: 1em; background: var(--color-accent);
+  transform-origin: 50% 100%; animation: sp-eq 520ms ease-in-out infinite alternate;
+}
+.sp-brand-bar:nth-child(2) { animation-delay: -390ms; }
+.sp-brand-bar:nth-child(3) { animation-delay: -180ms; }
+.sp-brand-bar:nth-child(4) { animation-delay: -300ms; }
+.sp-brand-name { margin-right: -0.24em; letter-spacing: 0.24em; font-weight: 700; color: var(--color-fg); white-space: nowrap; }
+
+/* Full-size copy of the screen. Hidden until zoom, when the phone copy is removed in the same frame. */
+.splash-portal { position: absolute; inset: 0; z-index: 30; visibility: hidden; }
+.splash-portal-surface { position: absolute; inset: 0; background: var(--color-canvas); }
+.splash-root[data-beat='zoom'] .splash-portal { visibility: visible; }
+.splash-root[data-beat='zoom'] .splash-screen .sp-brand { visibility: hidden; }
+.splash-root[data-beat='zoom'] .splash-portal-surface { animation: sp-surface 950ms cubic-bezier(0.65, 0, 0.2, 1) both; }
+.splash-root[data-beat='zoom'] .splash-portal .sp-brand { animation: sp-brand-grow 950ms cubic-bezier(0.65, 0, 0.2, 1) both; }
+
+.splash-cue { bottom: 100%; opacity: 0; transform: translateY(12px); transition: opacity 260ms ease, transform 380ms ease; }
+.splash-bubble { background: var(--color-raised); box-shadow: 0 14px 30px -16px var(--sp-shade); }
+.splash-cue-drain { transform-origin: 0 50%; }
+
+/* 1. walk in, listening */
+.splash-root[data-beat='walk'] .splash-listener { animation: sp-enter-left 1700ms linear both; }
+.splash-root[data-beat='walk'] .splash-listener-figure { animation: sp-bob 280ms ease-in-out infinite alternate; }
+.splash-root[data-beat='walk'] :is(.sp-listener-leg-l, .sp-arm-r) { animation: sp-swing 560ms ease-in-out infinite; }
+.splash-root[data-beat='walk'] :is(.sp-listener-leg-r, .sp-arm-l) { animation: sp-swing 560ms ease-in-out -280ms infinite; }
+.splash-root[data-beat='walk'] .sp-face-neutral { opacity: 1; }
+.splash-root[data-beat='walk'] .splash-note { animation: sp-note 900ms ease-out infinite; }
+.splash-root[data-beat='walk'] .splash-note-2 { animation-delay: 300ms; }
+.splash-root[data-beat='walk'] .splash-note-3 { animation-delay: 600ms; }
+
+/* 2. song stops, looks down, reads the news, slumps */
+.splash-root[data-beat='check'] .splash-drop-note { animation: sp-note-fall 700ms ease-in both; }
+.splash-root:is([data-beat='check'], [data-beat='sad']) .sp-arm-hold { opacity: 1; }
+.splash-root:is([data-beat='check'], [data-beat='sad']) .sp-arm-r { opacity: 0; }
+.splash-root[data-beat='check'] .sp-face-look { opacity: 1; }
+.splash-root[data-beat='check'] .sp-listener-head { transform: translate(2px, 5px) rotate(8deg); }
+.splash-root:is([data-beat='sad'], [data-beat='friend']) .sp-arm-hold .sp-mini-screen { fill: #f87171; }
+.splash-root[data-beat='sad'] .splash-listener-figure { transform: translateY(calc(3 * var(--u))) scale(0.95, 0.9); }
+.splash-root[data-beat='sad'] .sp-listener-head { transform: translate(3px, 10px) rotate(11deg); }
+.splash-root[data-beat='sad'] .sp-face-sad { opacity: 1; }
+.splash-root[data-beat='sad'] .sp-sigh { animation: sp-sigh 1000ms ease-out 350ms both; }
+.splash-root[data-beat='sad'] .splash-cue-end { opacity: 1; transform: none; }
+.splash-root[data-beat='sad'] .splash-cue-drain { animation: sp-drain 900ms ease-in-out both; }
+
+/* 3. friend arrives; the boy notices after 600ms */
+.splash-root:is([data-beat='friend'], [data-beat='show'], [data-beat='focus'], [data-beat='zoom']) .splash-friend { opacity: 1; transform: none; }
+.splash-root[data-beat='friend'] .splash-friend { animation: sp-enter-right 850ms ease-out both; }
+.splash-root[data-beat='friend'] .sp-friend-leg-l { animation: sp-swing 425ms ease-in-out 2; }
+.splash-root[data-beat='friend'] .sp-friend-leg-r { animation: sp-swing 425ms ease-in-out -212ms 2; }
+.splash-root[data-beat='friend'] :is(.splash-listener-figure, .sp-listener-head, .sp-face, .sp-arm-hold, .sp-arm-r) { transition-delay: 600ms; }
+.splash-root[data-beat='friend'] .sp-face-curious { opacity: 1; }
+.splash-root[data-beat='friend'] .sp-listener-head { transform: translate(4px, 0) rotate(8deg); }
+
+/* The friend angles the screen to the boy, who looks first and then cheers. */
+.splash-root[data-beat='show'] .splash-phone { transform: perspective(500px) rotateY(-42deg) rotate(-6deg) scale(1.12); }
+.splash-root[data-beat='show'] .splash-screen-sheen { animation: sp-sheen 800ms ease-out 200ms both; }
+.splash-root[data-beat='show'] .sp-face-curious { animation: sp-until 600ms step-end; }
+.splash-root[data-beat='show'] .sp-face-happy { transition-delay: 600ms; }
+.splash-root:is([data-beat='show'], [data-beat='focus'], [data-beat='zoom']) .sp-face-happy { opacity: 1; }
+.splash-root[data-beat='show'] .splash-listener-figure { animation: sp-joy 330ms ease-in-out 600ms 4 alternate; }
+.splash-root[data-beat='show'] .sp-arm-l { transform: rotate(122deg); transition-delay: 600ms; }
+.splash-root[data-beat='show'] .sp-listener-head { transform: translate(3px, 0) rotate(6deg); }
+.splash-root[data-beat='show'] .splash-listener-pop { animation: sp-pop 700ms ease-out 650ms both; }
+.splash-root[data-beat='show'] .sp-friend-spark { opacity: 1; }
+
+/* 4. phone turns flat, then the camera pushes into it */
+.splash-root:is([data-beat='focus'], [data-beat='zoom']) .splash-phone { transform: none; transition-duration: 450ms; }
+.splash-root:is([data-beat='focus'], [data-beat='zoom']) .splash-app { opacity: 0; }
+.splash-root[data-beat='zoom'] .splash-world { animation: sp-camera 950ms cubic-bezier(0.65, 0, 0.2, 1) both; }
+
+@keyframes sp-camera { to { transform: translate(var(--cam-x, 0px), var(--cam-y, 0px)) scale(var(--cam-k, 2)); opacity: 0; } }
+@keyframes sp-enter-left { from { transform: translateX(calc(-190 * var(--u))); opacity: 0; } 20% { opacity: 1; } }
+@keyframes sp-enter-right { from { transform: translateX(calc(190 * var(--u))); opacity: 0; } 30% { opacity: 1; } }
+@keyframes sp-until { from { opacity: 1; } to { opacity: 0; } }
+@keyframes sp-bob { from { transform: rotate(-1.5deg); } to { transform: translateY(-6px) rotate(1.5deg); } }
+@keyframes sp-swing { 0%, 100% { transform: rotate(-10deg); } 50% { transform: rotate(10deg); } }
+@keyframes sp-note { 0% { opacity: 0; transform: translateY(8px) scale(0.7); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(10px, -24px) rotate(12deg); } }
+@keyframes sp-note-fall { 0% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translate(8px, 44px) rotate(35deg); } }
+@keyframes sp-sigh { 0% { opacity: 0; transform: scale(0.5); } 35% { opacity: 1; } 100% { opacity: 0; transform: translate(-14px, -10px) scale(1.3); } }
+@keyframes sp-tear { 0% { opacity: 0; transform: translateY(-3px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(18px); } }
+@keyframes sp-drain { from { transform: scaleX(1); } to { transform: scaleX(0.04); } }
+@keyframes sp-joy { from { transform: scale(1.03, 0.96); } to { transform: translateY(-16px) scale(0.98, 1.03); } }
+@keyframes sp-pop { 0% { opacity: 0; transform: scale(0.3) rotate(-20deg); } 50% { opacity: 1; transform: scale(1.35); } 100% { opacity: 0; transform: scale(1) translateY(-10px); } }
+@keyframes sp-sheen { 0% { opacity: 0; transform: translateX(-90%); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateX(90%); } }
+@keyframes sp-eq { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+@keyframes sp-surface {
+  from {
+    transform: translate(var(--surface-x, 0px), var(--surface-y, 0px)) scale(var(--surface-sx, 0.4), var(--surface-sy, 0.4));
+    border-radius: var(--surface-radius, 48px);
+  }
+  to { transform: none; border-radius: 0; }
+}
+@keyframes sp-brand-grow {
+  from { transform: translate(var(--brand-x, 0px), var(--brand-y, 0px)) scale(var(--brand-scale, 0.5)); }
+  to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-root, .splash-root * { animation: none !important; transition: none !important; }
+}
+
+.splash-root[data-paused='true'] * { animation-play-state: paused !important; }

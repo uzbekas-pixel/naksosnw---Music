@@ -43,6 +43,7 @@ import {
   variantNoise,
 } from '@/services/trackMetadata'
 import { applyOverride } from '@/services/trackOverrides'
+import { isTrackArtistDeleted } from '@/store/artistCatalog'
 import {
   isYouTubeUrl,
   parseTrackTitle,
@@ -203,6 +204,7 @@ function sanitizeTrack(track: Track | null): Track | null {
   const previous = qualityMeta.get(track)
   const { title, artist } = cleanTrackMetadata(track.title, track.artist)
   if (!title || isGenericTrackTitle(title)) return null
+  if (isTrackArtistDeleted(track.artist) || isTrackArtistDeleted(artist || track.artist)) return null
   const clean: Track = { ...track, title, artist: artist || track.artist }
   qualityMeta.set(clean, previous ?? rawTrackQuality(track))
   return clean
@@ -911,12 +913,31 @@ function coolDownInstance(hostOrUrl: string): void {
   persistInstanceCooldowns()
 }
 
+/** Delay before the single retry of a transient external lookup failure. */
+const RETRY_DELAY_MS = 250
+
+/** Wait, but end early when the caller cancels the lookup. */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal?.addEventListener('abort', finish, { once: true })
+  })
+}
+
 /**
  * GET + parse, with a hard timeout. Any failure — offline, CORS, an error payload — resolves null.
  * An optional `signal` lets a caller cancel the request too: aborting it (a superseded search, a
- * losing race) resolves null immediately instead of waiting out the timeout. When `instance` is
- * given, a CORS / network / timeout / 401 / 403 / 429 / 5xx failure puts that public host into a
- * short cooldown, so later lookups skip it quietly instead of repeating noisy failed requests.
+ * losing race) resolves null immediately instead of waiting out the timeout. External calls retry
+ * once on a transient failure (network, timeout, 5xx / 429) so a single blip does not empty the
+ * results. When `instance` is given, a real failure puts that public host into a short cooldown,
+ * so later lookups skip it quietly instead of repeating noisy failed requests. A caller abort is
+ * not a failure: it never counts, cools a host down, or logs a `http:fail` line.
  */
 async function getJson<T>(
   url: string,
@@ -942,26 +963,7 @@ async function getJson<T>(
     networkFailures++
     if (instance) coolDownInstance(instance)
   }
-  if (external && Date.now() < proxyDownUntil) {
-    logHttpFailure('/api/proxy', { reason: 'relay is in cooldown after earlier failure' })
-    noteNetworkFailure()
-    return null
-  }
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-  const onAbort = () => controller.abort()
-  signal?.addEventListener('abort', onAbort)
-  const noteFailure = (status?: number) => {
-    networkFailures++
-    // A losing race or user cancellation aborts the request; that is not a dead host.
-    if (!timedOut && signal?.aborted) {
-      const reason = (signal as AbortSignal & { reason?: unknown }).reason
-      if (reason !== 'timeout') return
-    }
+  const coolDownOnStatus = (status?: number) => {
     if (!instance) return
     if (
       status === undefined ||
@@ -975,71 +977,127 @@ async function getJson<T>(
       coolDownInstance(instance)
     }
   }
-  try {
-    // External provider calls go through the same-origin relay; backend routes are already local.
-    const requestUrl = external ? `${PROXY_ENDPOINT}?url=${encodeURIComponent(url)}` : url
-    const res = await fetch(requestUrl, { signal: controller.signal, headers: { Accept: 'application/json' } })
-    if (!res.ok) {
-      // A missing relay route (static host) answers with an HTML page or 405/501: stop asking it
-      // for a while. A JSON error body came from the relay itself (an upstream 4xx/5xx).
-      logHttpFailure('http', { status: res.status })
-      if (external) {
-        const errorType = res.headers.get('content-type') ?? ''
-        if (!/json/i.test(errorType) || res.status === 405 || res.status === 501) {
+  if (external && Date.now() < proxyDownUntil) {
+    logHttpFailure('/api/proxy', { reason: 'relay is in cooldown after earlier failure' })
+    noteNetworkFailure()
+    return null
+  }
+  const maxAttempts = external ? 2 : 1
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal?.aborted) return null
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    const onAbort = () => controller.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    // A transient failure that is worth one retry before reporting the lookup as failed.
+    let retryStep: string | null = null
+    let retryStatus: number | undefined
+    let retryExtra: Record<string, unknown> = {}
+    try {
+      // External provider calls go through the same-origin relay; backend routes are already local.
+      const requestUrl = external ? `${PROXY_ENDPOINT}?url=${encodeURIComponent(url)}` : url
+      const res = await fetch(requestUrl, { signal: controller.signal, headers: { Accept: 'application/json' } })
+      if (!res.ok) {
+        // A missing relay route (static host) answers with an HTML page or 405/501: stop asking it
+        // for a while. A JSON error body came from the relay itself (an upstream 4xx/5xx).
+        if (external) {
+          const errorType = res.headers.get('content-type') ?? ''
+          if (!/json/i.test(errorType) || res.status === 405 || res.status === 501) {
+            logHttpFailure('http', { status: res.status })
+            proxyDownUntil = Date.now() + PROXY_DOWN_MS
+            noteNetworkFailure()
+            return null
+          }
+        }
+        if (res.status === 429 || res.status >= 500) {
+          retryStep = 'http'
+          retryStatus = res.status
+          retryExtra = { status: res.status }
+        } else {
+          logHttpFailure('http', { status: res.status })
+          noteNetworkFailure()
+          coolDownOnStatus(res.status)
+          return null
+        }
+      } else {
+        const contentType = res.headers.get('content-type') ?? ''
+        if (external && !/json/i.test(contentType)) {
+          // The host answered with a page (for example an SPA fallback) instead of the relay JSON.
+          logHttpFailure('/api/proxy', { reason: 'non-JSON response', status: res.status, contentType })
           proxyDownUntil = Date.now() + PROXY_DOWN_MS
+          noteNetworkFailure()
+          return null
+        }
+        let data: (T & { error?: unknown }) | null
+        try {
+          data = (await res.json()) as (T & { error?: unknown }) | null
+        } catch {
+          retryStep = 'json-parse'
+          retryExtra = { status: res.status }
+          data = null
+          if (!external) {
+            logHttpFailure('json-parse', { status: res.status })
+            noteNetworkFailure()
+            return null
+          }
+        }
+        if (retryStep === null) {
+          if (!data || typeof data !== 'object') {
+            logHttpFailure('empty-body', { status: res.status })
+            return null
+          }
+          // The same-origin relay wraps upstream failures inside HTTP 200: retry transient ones
+          // and put a dead/gone mirror (404 / 410 / 5xx / timeout) into its long cooldown.
+          if ('proxyError' in data && (data as { proxyError?: unknown }).proxyError === true) {
+            const upstreamStatus = (data as { status?: unknown }).status
+            const statusNumber = typeof upstreamStatus === 'number' ? upstreamStatus : undefined
+            const errorText = String((data as { error?: unknown }).error ?? 'proxyError')
+            if (statusNumber === undefined || statusNumber === 429 || statusNumber >= 500) {
+              retryStep = '/api/proxy'
+              retryStatus = statusNumber
+              retryExtra = { status: statusNumber ?? null, error: errorText }
+            } else {
+              logHttpFailure('/api/proxy', { status: statusNumber, error: errorText })
+              noteNetworkFailure()
+              coolDownOnStatus(statusNumber)
+              return null
+            }
+          } else if ('error' in data) {
+            // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
+            logHttpFailure('provider-error-body', { error: String((data as { error?: unknown }).error).slice(0, 140) })
+            return null
+          } else {
+            return data
+          }
         }
       }
-      noteFailure(res.status)
-      return null
+    } catch (err) {
+      // A losing race or user cancellation aborts the request; that is not a dead host.
+      if (signal?.aborted && !timedOut) return null
+      retryStep = timedOut ? 'timeout' : 'network'
+      retryExtra = {
+        timedOut,
+        error: String((err as { message?: string })?.message ?? err).slice(0, 140),
+      }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
     }
-    const contentType = res.headers.get('content-type') ?? ''
-    if (external && !/json/i.test(contentType)) {
-      // The host answered with a page (for example an SPA fallback) instead of the relay JSON.
-      logHttpFailure('/api/proxy', { reason: 'non-JSON response', status: res.status, contentType })
-      proxyDownUntil = Date.now() + PROXY_DOWN_MS
-      noteFailure()
-      return null
+    if (attempt < maxAttempts && retryStep) {
+      await delay(RETRY_DELAY_MS, signal)
+      continue
     }
-    let data: (T & { error?: unknown }) | null
-    try {
-      data = (await res.json()) as (T & { error?: unknown }) | null
-    } catch {
-      logHttpFailure('json-parse', { status: res.status })
-      noteFailure()
-      return null
-    }
-    if (!data || typeof data !== 'object') {
-      logHttpFailure('empty-body', { status: res.status })
-      return null
-    }
-    // The same-origin relay wraps upstream failures inside HTTP 200: count the failure and put a
-    // dead/gone mirror (404 / 410 / 502 / 503 / timeout) into its long cooldown right away.
-    if ('proxyError' in data && (data as { proxyError?: unknown }).proxyError === true) {
-      const upstreamStatus = (data as { status?: unknown }).status
-      logHttpFailure('/api/proxy', {
-        status: typeof upstreamStatus === 'number' ? upstreamStatus : null,
-        error: String((data as { error?: unknown }).error ?? 'proxyError'),
-      })
-      noteFailure(typeof upstreamStatus === 'number' ? upstreamStatus : undefined)
-      return null
-    }
-    // These APIs signal "not found" with HTTP 200 and an `error` body rather than a 4xx status.
-    if ('error' in data) {
-      logHttpFailure('provider-error-body', { error: String((data as { error?: unknown }).error).slice(0, 140) })
-      return null
-    }
-    return data
-  } catch (err) {
-    logHttpFailure(timedOut ? 'timeout' : 'network', {
-      timedOut,
-      error: String((err as { message?: string })?.message ?? err).slice(0, 140),
-    })
-    noteFailure()
+    if (signal?.aborted) return null
+    logHttpFailure(retryStep ?? 'network', retryExtra)
+    noteNetworkFailure()
+    coolDownOnStatus(retryStatus)
     return null
-  } finally {
-    clearTimeout(timer)
-    signal?.removeEventListener('abort', onAbort)
   }
+  return null
 }
 
 /**
@@ -2327,7 +2385,7 @@ export async function searchOnline(
   options: SearchOptions = {},
 ): Promise<Track[]> {
   const tracks = await searchOnlineRaw(query, limit, signal, targetDuration, options)
-  return tracks.map(applyOverride)
+  return tracks.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist))
 }
 
 /**
@@ -2388,7 +2446,10 @@ export async function searchOnlineChecked(
   signal?: AbortSignal,
 ): Promise<{ tracks: Track[]; failed: boolean }> {
   const result = await searchOnlineCheckedRaw(query, signal)
-  return { ...result, tracks: result.tracks.map(applyOverride) }
+  return {
+    ...result,
+    tracks: result.tracks.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)),
+  }
 }
 
 /** In-flight searches by cache key, so two callers asking the same thing share one request. */
@@ -2407,7 +2468,7 @@ function searchCacheKey(query: string, limit: number, targetDuration = 0, option
  */
 export function peekOnlineSearch(query: string, limit = PAGE_LIMIT, targetDuration = 0): Track[] | null {
   const cached = peek<Track[]>(searchCacheKey(query, limit, targetDuration), SEARCH_TTL_MS)?.value
-  return cached ? cached.map(applyOverride) : null
+  return cached ? cached.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)) : null
 }
 
 /** The widened queries an artist profile runs: the name itself plus clean-audio and catalogue terms. */
@@ -2434,7 +2495,7 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
   const limit = ARTIST_PAGE_LIMIT
   const key = artistCacheKey(name, limit)
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
-  if (hit && !hit.stale) return hit.value
+  if (hit && !hit.stale) return hit.value.filter((track) => !isTrackArtistDeleted(track.artist))
   if (!signal) {
     const shared = inflightSearches.get(key)
     if (shared) return shared
@@ -2470,14 +2531,17 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
     })
     inflightSearches.set(key, request)
   }
-  return request.catch(() => hit?.value ?? [])
+  return request
+    .catch(() => hit?.value ?? [])
+    .then((tracks) => tracks.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)))
 }
 
 /** The cached widened artist lookup, or null on a miss (including a stale entry). */
 export function peekArtistOnline(artistName: string): Track[] | null {
   const name = artistName.trim()
   if (!name) return null
-  return peek<Track[]>(artistCacheKey(name, ARTIST_PAGE_LIMIT), SEARCH_TTL_MS)?.value ?? null
+  const cached = peek<Track[]>(artistCacheKey(name, ARTIST_PAGE_LIMIT), SEARCH_TTL_MS)?.value
+  return cached ? cached.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)) : null
 }
 
 /**

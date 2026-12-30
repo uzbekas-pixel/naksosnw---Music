@@ -34,7 +34,7 @@ export function ChatGate() {
         className="mx-auto flex min-h-[55dvh] max-w-md flex-col items-center justify-center px-1 py-8 text-center"
         aria-label={t('chat.title')}
       >
-        <div className="w-full min-w-0 rounded-3xl border border-white/[0.06] bg-white/[0.02] p-6 backdrop-blur-md sm:p-8">
+        <div className="w-full min-w-0 rounded-3xl border border-line bg-fg/[0.03] p-6 backdrop-blur-md sm:p-8">
           <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-accent/15 text-accent">
             <ChatIcon size={20} />
           </span>
@@ -60,11 +60,11 @@ export function ChatGate() {
         className="mx-auto flex min-h-[55dvh] max-w-md flex-col items-center justify-center px-1 py-8 text-center"
         aria-label={t('chat.title')}
       >
-        <div className="w-full min-w-0 rounded-3xl border border-white/[0.06] bg-white/[0.02] p-6 backdrop-blur-md sm:p-8">
+        <div className="w-full min-w-0 rounded-3xl border border-line bg-fg/[0.03] p-6 backdrop-blur-md sm:p-8">
           <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-accent/15 text-accent">
             <ChatIcon size={20} />
           </span>
-          <span className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">
+          <span className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-line bg-fg/[0.05] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">
             <SparkleIcon size={12} className="text-accent" />
             {t('chat.premiumTag')}
           </span>

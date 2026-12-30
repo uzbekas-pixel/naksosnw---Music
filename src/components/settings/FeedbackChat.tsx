@@ -219,7 +219,7 @@ function MessageAttachment({ attachment }: { attachment: FeedbackMessageAttachme
 
   if (!src || failed) {
     return (
-      <div className="m-2 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-black/15 px-2 py-1.5 text-[11px] opacity-80">
+      <div className="m-2 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-fg/[0.05] px-2 py-1.5 text-[11px] opacity-80">
         <ImageIcon size={14} className="shrink-0" />
         <span className="truncate">{t('help.feedback.imageUnavailable')}</span>
       </div>

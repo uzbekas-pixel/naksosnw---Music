@@ -78,7 +78,13 @@ export function SeasonalSnow({ active }: { active: boolean }) {
         const y = flake.y * height
         const wrappedX = ((x % width) + width) % width
         ctx.beginPath()
-        ctx.fillStyle = `rgba(226, 240, 255, ${flake.alpha.toFixed(3)})`
+        // Theme-aware flake colour: light flakes vanish on a light canvas, so use a soft dark
+        // slate in Light mode and keep the icy white in the dark themes.
+        const isLight = document.documentElement.style.colorScheme === 'light'
+        const flakeR = isLight ? 70 : 226
+        const flakeG = isLight ? 74 : 240
+        const flakeB = isLight ? 90 : 255
+        ctx.fillStyle = `rgba(${flakeR}, ${flakeG}, ${flakeB}, ${flake.alpha.toFixed(3)})`
         ctx.arc(wrappedX, y, flake.r, 0, Math.PI * 2)
         ctx.fill()
       }

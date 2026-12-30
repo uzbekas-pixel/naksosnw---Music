@@ -70,7 +70,7 @@ function PlaylistTile({
               {badge}
             </span>
           )}
-          <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-white/[0.06] transition-colors duration-200 group-hover:ring-accent/30" />
+          <span className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-line transition-colors duration-200 group-hover:ring-accent/30" />
         </div>
         <div className="min-w-0 px-1 pb-1 pt-2.5">
           <p className="truncate text-sm font-medium leading-snug text-fg transition-colors group-hover:text-accent">

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { NoteIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
-import { ArrowUpRightIcon, PencilIcon, ResetIcon } from '@/components/icons-extra'
+import { ArrowUpRightIcon, PencilIcon, PlusIcon, ResetIcon, TrashIcon } from '@/components/icons-extra'
+import { ArtistCreateDialog } from '@/components/admin/ArtistCreateDialog'
 import { ArtistEditDialog } from '@/components/admin/ArtistEditDialog'
 import { TrackEditDialog } from '@/components/admin/TrackEditDialog'
 import { DuplicateCleanupDialog } from '@/components/admin/DuplicateCleanupDialog'
@@ -17,6 +18,7 @@ import { useArtistImage } from '@/hooks/useArtistImage'
 import { formatTime } from '@/lib/format'
 import { tCount, useT } from '@/lib/i18n'
 import { deleteArtistOverride } from '@/services/artistOverrides'
+import { deleteAdminArtist } from '@/services/artistCatalog'
 import { formatOverrideError, refreshGlobalOverrides } from '@/services/globalOverrides'
 import { readOverrides } from '@/services/trackOverrides'
 import { useArtistImages } from '@/store/artistImages'
@@ -400,16 +402,20 @@ function ArtistInspector({
   publish,
   onEditArtist,
   onEditTrack,
+  onDeleted,
 }: {
   entry: ArtistEntry
   publish: boolean
   onEditArtist: (name: string) => void
   onEditTrack: (track: Track) => void
+  onDeleted: (name: string) => void
 }) {
   const t = useT()
   const photoLabel = usePhotoLabel(entry.photoKind)
   const durations = useDurations((s) => s.bySrc)
   const [resetting, setResetting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState('')
 
   const stats = useMemo(() => {
@@ -452,6 +458,21 @@ function ArtistInspector({
     }
   }
 
+  const deleteArtist = async () => {
+    setDeleting(true)
+    setError('')
+    try {
+      await deleteAdminArtist(entry.name, publish)
+      setConfirmDelete(false)
+      onDeleted(entry.name)
+    } catch (err) {
+      console.warn('[admin] could not delete artist', err)
+      setError(`${t('admin.deleteArtist.failed')} ${formatOverrideError(err)}`)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   return (
     <div>
       <div className="flex min-w-0 items-start gap-4">
@@ -486,8 +507,51 @@ function ArtistInspector({
             {resetting ? t('admin.resetting') : t('admin.resetOverride')}
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            setConfirmDelete(true)
+            setError('')
+          }}
+          disabled={deleting || resetting}
+          className={`${GHOST_BUTTON} text-accent`}
+        >
+          <TrashIcon size={14} />
+          {t('admin.deleteArtist')}
+        </button>
       </div>
-      {error && <p className="mt-2 text-xs text-accent">{error}</p>}
+      {error && <p className="mt-2 break-words text-xs text-accent">{error}</p>}
+      {confirmDelete && (
+        <div
+          role="alertdialog"
+          aria-label={t('admin.deleteArtist')}
+          className="hairline mt-3 min-w-0 rounded-xl border border-line bg-base/40 p-3"
+        >
+          <p className="break-words text-xs font-semibold text-fg">
+            {t('admin.deleteArtist.confirmTitle', { name: entry.displayName })}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-dim">{t('admin.deleteArtist.confirmBody')}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              disabled={deleting}
+              className={GHOST_BUTTON}
+            >
+              {t('admin.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void deleteArtist()}
+              disabled={deleting}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-500 px-3.5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <TrashIcon size={14} />
+              {deleting ? t('admin.deleteArtist.deleting') : t('admin.deleteArtist.confirm')}
+            </button>
+          </div>
+        </div>
+      )}
 
       <section className="mt-5" aria-label={t('artist.stats.title')}>
         <h3 className="mb-2 font-mono text-[10px] uppercase tracking-[0.18em] text-dim">{t('artist.stats.title')}</h3>
@@ -538,6 +602,7 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [editingTrack, setEditingTrack] = useState<Track | null>(null)
   const [dedupeOpen, setDedupeOpen] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
   const listRef = useRef<HTMLUListElement>(null)
 
   const artists = useMemo(() => {
@@ -629,6 +694,14 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
             </div>
             <button
               type="button"
+              onClick={() => setCreateOpen(true)}
+              className={`${PRIMARY_BUTTON} shrink-0`}
+            >
+              <PlusIcon size={14} />
+              {t('admin.createArtist')}
+            </button>
+            <button
+              type="button"
               onClick={() => setDedupeOpen(true)}
               className={`${GHOST_BUTTON} shrink-0`}
             >
@@ -708,6 +781,7 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
               publish={publish}
               onEditArtist={setEditing}
               onEditTrack={setEditingTrack}
+              onDeleted={(name) => setSelected((current) => (current === name ? null : current))}
             />
           ) : (
             <EmptyInspector title={t('admin.selectArtist')} body={t('admin.empty.selectArtistBody')} />
@@ -722,6 +796,17 @@ function ArtistsPanel({ publish }: { publish: boolean }) {
         <TrackEditDialog key={`${editingTrack.id}|${publish}`} track={editingTrack} onClose={() => setEditingTrack(null)} />
       )}
       {dedupeOpen && <DuplicateCleanupDialog onClose={() => setDedupeOpen(false)} />}
+      {createOpen && (
+        <ArtistCreateDialog
+          open
+          onClose={() => setCreateOpen(false)}
+          onCreated={(name) => {
+            setQuery('')
+            setFilter('all')
+            setSelected(name)
+          }}
+        />
+      )}
     </div>
   )
 }

@@ -67,7 +67,7 @@ function GroupHeader({ title }: { title: string }) {
  */
 function Card({ children }: { children: ReactNode }) {
   return (
-    <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] text-fg backdrop-blur-md">
+    <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-fg/[0.03] text-fg backdrop-blur-md">
       {children}
     </div>
   )
@@ -87,7 +87,7 @@ function Chip({ children }: { children: ReactNode }) {
  * link when `to` is given, otherwise a button that opens the matching picker via `onClick`.
  */
 function NavRow({ icon, label, value, to, onClick, className = '' }: { icon: ReactNode; label: string; value?: ReactNode; to?: string; onClick?: () => void; className?: string }) {
-  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors duration-150 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 motion-reduce:transition-none ${className}`
+  const cls = `group flex w-full items-center gap-3 px-4 py-3.5 text-left text-fg transition-colors duration-150 hover:bg-fg/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 motion-reduce:transition-none ${className}`
   const content = (
     <>
       <Chip>{icon}</Chip>
@@ -131,7 +131,7 @@ function ControlRow({ label, onClick, disabled, children }: { label: string; onC
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className={`${base} hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 disabled:opacity-50`}
+        className={`${base} hover:bg-fg/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 disabled:opacity-50`}
       >
         {content}
       </button>
@@ -497,7 +497,7 @@ export function SettingsView() {
         <Link
           to="/profile"
           aria-label={t('settings.back')}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 hover:bg-white/[0.05] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors duration-150 hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
         >
           <BackIcon size={18} />
         </Link>

@@ -39,7 +39,7 @@ export function MobilePlaylistQuickAdd() {
       onClick={add}
       aria-label={t('player.playlistAdd', { name: playlist.name })}
       title={t('player.playlistAdd', { name: playlist.name })}
-      className="flex w-full min-w-0 items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] p-2.5 text-left transition-colors hover:border-accent/40 hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+      className="flex w-full min-w-0 items-center gap-3 rounded-2xl border border-line bg-fg/[0.05] p-2.5 text-left transition-colors hover:border-accent/40 hover:bg-fg/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
     >
       <span className="block h-11 w-11 shrink-0 overflow-hidden rounded-xl">
         <PlaylistCover
@@ -59,7 +59,7 @@ export function MobilePlaylistQuickAdd() {
       <span
         aria-hidden="true"
         className={`grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none ${
-          added ? 'bg-accent/15 text-accent' : 'bg-white/[0.07] text-fg'
+          added ? 'bg-accent/15 text-accent' : 'bg-fg/[0.08] text-fg'
         }`}
       >
         {added ? <CheckIcon size={16} /> : <PlusIcon size={16} />}

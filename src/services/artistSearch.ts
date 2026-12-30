@@ -1,7 +1,7 @@
 import { STARTER_ARTISTS, type StarterArtistTag } from '@/data/starterArtists'
 import { artistKey } from '@/lib/artists'
 import { peek, put } from '@/services/onlineCache'
-import { cleanArtistName } from '@/services/trackMetadata'
+import { cleanArtistName, isNonArtistName } from '@/services/trackMetadata'
 
 /** Where one selectable artist came from. */
 export type ArtistSource = 'curated' | 'library' | 'online'
@@ -124,7 +124,7 @@ export function buildKnownArtists(localNames: readonly string[]): ArtistOption[]
   }
   for (const raw of localNames) {
     const name = cleanArtistName(raw)
-    if (!name) continue
+    if (!name || isNonArtistName(name)) continue
     add({ name, source: 'library' })
   }
   return out
