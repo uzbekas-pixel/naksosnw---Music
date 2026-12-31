@@ -46,11 +46,22 @@ import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { analyzeVoicePeaks, WAVE_BAR_COUNT } from '@/services/voiceWaveform'
 import { searchPublicProfiles } from '@/services/profiles'
+import {
+  CHAT_PRESENCE_TTL_MS,
+  deleteChatMessages,
+  editChatMessage,
+  fetchChatMessages,
+  fetchPresence,
+  markConversationRead,
+  restoreChatMessages,
+  sendChatMessage,
+  updateChatMessageRemote,
+} from '@/services/chat'
 import { profileToChatPartner, type ChatPartner } from '@/lib/chatPartners'
 import { formatTime } from '@/lib/format'
 import { useT, type TKey, type Translator } from '@/lib/i18n'
 import { useAuth } from '@/store/auth'
-import { useChat, type ChatMessage } from '@/store/chat'
+import { useChat, type ChatMessage, type ChatMessageStatus } from '@/store/chat'
 import { usePlayer } from '@/store/player'
 import { useActiveBadge, usePremium } from '@/store/premium'
 import { useUi } from '@/store/ui'
@@ -115,8 +126,23 @@ function searchHaystack(msg: ChatMessage): string {
   return parts.join(' ').toLowerCase()
 }
 
-/** Small single / double checkmark used for outgoing message read receipts. */
-function ReadCheck({ read }: { read: boolean }) {
+/** Delivery / read mark used for outgoing messages: sending, sent, read or failed. */
+function ReadCheck({ read, status }: { read: boolean; status?: ChatMessageStatus }) {
+  if (status === 'pending') {
+    return (
+      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true" className="shrink-0 animate-spin text-dim/80 motion-reduce:animate-none">
+        <circle cx="6" cy="6" r="4.2" stroke="currentColor" strokeWidth="1.4" strokeDasharray="16 8" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (status === 'failed') {
+    return (
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true" className="shrink-0 text-red-400">
+        <circle cx="6" cy="6" r="4.6" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M6 3.6v3.1M6 8.5v.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    )
+  }
   if (read) {
     return (
       <svg width="15" height="11" viewBox="0 0 18 12" fill="none" aria-hidden="true" className="shrink-0 text-accent">
@@ -240,7 +266,7 @@ export function ChatView() {
   const currentTrack = usePlayer((s) => s.current)
   const playerStatus = usePlayer((s) => s.status)
   const threads = useChat((s) => s.threads)
-  const lastSeenMap = useChat((s) => s.lastSeen)
+  const presenceMap = useChat((s) => s.presence)
   const readAtMap = useChat((s) => s.readAt)
 
   const userId = useAuth((s) => s.userId)
@@ -286,6 +312,13 @@ export function ChatView() {
   const [toast, setToast] = useState<{ id: number; text: string; undo?: () => void } | null>(null)
   // Clock snapshot for presence labels, refreshed each minute by an interval.
   const [nowTick, setNowTick] = useState(() => Date.now())
+  // Visual viewport box used by the full-screen mobile thread so the composer stays above the
+  // on-screen keyboard and the thread shrinks smoothly instead of clipping.
+  const [viewport, setViewport] = useState(() => ({
+    height: typeof window === 'undefined' ? 0 : window.innerHeight,
+    top: 0,
+    keyboard: false,
+  }))
 
   const [voiceId, setVoiceId] = useState<string | null>(null)
   const [voicePlaying, setVoicePlaying] = useState(false)
@@ -334,6 +367,18 @@ export function ChatView() {
     toastSeqRef.current += 1
     setToast({ id: toastSeqRef.current, text: message, undo })
   }, [])
+
+  // Tell the server that incoming messages in this thread were read, so the sender's receipt turns
+  // into a real double check via the realtime UPDATE event.
+  const markReadRemote = useCallback(
+    (partnerId: string) => {
+      if (!userId) return
+      void markConversationRead(userId, partnerId).catch((err) => {
+        console.warn('[chat] could not mark messages read', err)
+      })
+    },
+    [userId],
+  )
 
   const closeMenu = useCallback(() => {
     setMenu(null)
@@ -549,8 +594,9 @@ export function ChatView() {
     }
   }, [menu, closeMenu])
 
+  // Refresh the presence clock often enough to drop a stale heartbeat to Offline quickly.
   useEffect(() => {
-    const timer = window.setInterval(() => setNowTick(Date.now()), 60000)
+    const timer = window.setInterval(() => setNowTick(Date.now()), 10000)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -563,7 +609,17 @@ export function ChatView() {
         void searchPublicProfiles(query, userId)
           .then((profiles) => {
             if (cancelled) return
-            setPartners(profiles.map(profileToChatPartner).filter((p) => p.premium))
+            const list = profiles.map(profileToChatPartner).filter((p) => p.premium)
+            setPartners(list)
+            if (list.length === 0) return
+            void fetchPresence(list.map((p) => p.id))
+              .then((map) => {
+                if (cancelled) return
+                for (const [id, presence] of Object.entries(map)) {
+                  useChat.getState().setPresence(id, presence)
+                }
+              })
+              .catch((err) => console.warn('[chat] could not load presence', err))
           })
           .catch((err) => {
             if (cancelled) return
@@ -585,6 +641,75 @@ export function ChatView() {
   useEffect(() => {
     partnerIdRef.current = selectedId
   }, [selectedId])
+
+  // Track the visual viewport while a thread is open (mobile keyboard / browser chrome). The shell
+  // follows it, and when the reader was at the bottom the thread stays pinned to the newest message.
+  useEffect(() => {
+    if (!selectedId) return
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
+    let raf = 0
+    const apply = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const height = vv?.height ?? window.innerHeight
+        const top = vv?.offsetTop ?? 0
+        const keyboard = window.innerWidth < 768 && window.innerHeight - height > 120
+        setViewport((prev) =>
+          Math.abs(prev.height - height) < 0.5 &&
+          Math.abs(prev.top - top) < 0.5 &&
+          prev.keyboard === keyboard
+            ? prev
+            : { height, top, keyboard },
+        )
+        if (stickToBottomRef.current) {
+          const el = threadRef.current
+          if (el) el.scrollTop = el.scrollHeight
+        }
+      })
+    }
+    apply()
+    vv?.addEventListener('resize', apply)
+    vv?.addEventListener('scroll', apply)
+    window.addEventListener('resize', apply)
+    window.addEventListener('orientationchange', apply)
+    return () => {
+      cancelAnimationFrame(raf)
+      vv?.removeEventListener('resize', apply)
+      vv?.removeEventListener('scroll', apply)
+      window.removeEventListener('resize', apply)
+      window.removeEventListener('orientationchange', apply)
+    }
+  }, [selectedId])
+
+  // Load the conversation from the server when a partner is opened, then keep it reconciled while
+  // the thread stays open. Polling is a safety net for missed realtime events and reconnects;
+  // deleted/edited/read rows are removed or updated by the replace/merge step.
+  useEffect(() => {
+    if (!selectedId || !userId) return
+    let cancelled = false
+    const load = () => {
+      if (document.visibilityState === 'hidden') return
+      void fetchChatMessages(userId, selectedId)
+        .then((rows) => {
+          if (cancelled) return
+          useChat.getState().replaceServerMessages(selectedId, rows)
+        })
+        .catch((err) => console.warn('[chat] could not load messages', err))
+    }
+    load()
+    const poll = window.setInterval(load, 6000)
+    const onResume = () => load()
+    window.addEventListener('focus', onResume)
+    window.addEventListener('online', onResume)
+    document.addEventListener('visibilitychange', onResume)
+    return () => {
+      cancelled = true
+      window.clearInterval(poll)
+      window.removeEventListener('focus', onResume)
+      window.removeEventListener('online', onResume)
+      document.removeEventListener('visibilitychange', onResume)
+    }
+  }, [selectedId, userId])
 
   // Tell the shell when a direct thread is open so the mobile bottom nav slides away.
   useEffect(() => {
@@ -627,29 +752,6 @@ export function ChatView() {
     const next = Math.min(140, Math.max(40, el.scrollHeight))
     el.style.height = `${next}px`
   }, [text])
-
-  // When an outgoing message is visible in an open chat, the partner "types" briefly and then
-  // reads it: the single check turns into double accented checks and presence stays fresh.
-  const lastUnreadOutgoing = useMemo(() => {
-    if (!selectedId || !canChat) return null
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i]
-      if (message.from === 'me' && !message.read) return message.id
-    }
-    return null
-  }, [selectedId, canChat, messages])
-
-  // The partner is shown as typing while an outgoing message waits for its read receipt.
-  const typing = lastUnreadOutgoing !== null
-
-  useEffect(() => {
-    if (!selectedId || !lastUnreadOutgoing) return
-    const timer = window.setTimeout(() => {
-      useChat.getState().markOutgoingRead(selectedId)
-      useChat.getState().setLastSeen(selectedId, Date.now())
-    }, 1400)
-    return () => window.clearTimeout(timer)
-  }, [selectedId, lastUnreadOutgoing])
 
   // Incoming messages newer than the last read mark, used for the jump-to-latest unread badge.
   const unreadTail = useMemo(() => {
@@ -721,7 +823,10 @@ export function ChatView() {
         const list = state.threads[selectedId] ?? []
         const last = list[list.length - 1]
         const since = state.readAt?.[selectedId] ?? 0
-        if (last && last.createdAt > since) state.markThreadRead(selectedId, last.createdAt)
+        if (last && last.createdAt > since) {
+          state.markThreadRead(selectedId, last.createdAt)
+          markReadRemote(selectedId)
+        }
       }
     }
     cancelPress()
@@ -747,9 +852,10 @@ export function ChatView() {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
       if (selectedId && lastMsg?.from === 'them') {
         useChat.getState().markThreadRead(selectedId, lastMsg.createdAt)
+        markReadRemote(selectedId)
       }
     }
-  }, [selectedId, messages, lastMessageId])
+  }, [selectedId, messages, lastMessageId, markReadRemote])
 
   // When the main music player starts, stop any voice note so only one source is audible.
   useEffect(() => {
@@ -789,6 +895,7 @@ export function ChatView() {
     setUnreadDividerId(firstUnread ? firstUnread.id : null)
     const last = list[list.length - 1]
     if (last) state.markThreadRead(id, last.createdAt)
+    markReadRemote(id)
     setSelectedPartner(item)
     setSelectedId(id)
     setText(draftsRef.current[id] ?? '')
@@ -808,15 +915,50 @@ export function ChatView() {
     setSelectedId(null)
   }
 
+  // Add a pending message locally, then persist it. A failed send stays visible as failed and can
+  // be retried instead of pretending it was delivered.
+  const deliverMessage = (partnerId: string, message: ChatMessage) => {
+    if (!userId) {
+      useChat.getState().addMessage(partnerId, { ...message, status: 'failed' })
+      setError('chat.sendFailed')
+      return
+    }
+    useChat.getState().addMessage(partnerId, { ...message, status: 'pending' })
+    void sendChatMessage(userId, partnerId, message)
+      .then((saved) => {
+        // Keep local extras (pending row stays until this replace) but adopt server timestamps/read.
+        useChat.getState().upsertMessage(partnerId, saved)
+      })
+      .catch((err) => {
+        console.warn('[chat] send failed', err)
+        useChat.getState().setMessageStatus(partnerId, message.id, 'failed')
+        setError('chat.sendFailed')
+      })
+  }
+
   const push = (msg: Pick<ChatMessage, 'kind'> & Omit<Partial<ChatMessage>, 'kind' | 'id' | 'from' | 'createdAt'>) => {
     if (!selectedId) return
-    useChat.getState().addMessage(selectedId, {
+    deliverMessage(selectedId, {
       ...msg,
       id: newId(),
       from: 'me',
       kind: msg.kind,
       createdAt: Date.now(),
     })
+  }
+
+  const retryMessage = (msg: ChatMessage) => {
+    if (!selectedId || !userId || msg.from !== 'me' || msg.status !== 'failed') return
+    const partnerId = selectedId
+    useChat.getState().updateMessage(partnerId, msg.id, { status: 'pending' })
+    setError(null)
+    void sendChatMessage(userId, partnerId, { ...msg, status: 'sent' })
+      .then((saved) => useChat.getState().upsertMessage(partnerId, saved))
+      .catch((err) => {
+        console.warn('[chat] retry send failed', err)
+        useChat.getState().setMessageStatus(partnerId, msg.id, 'failed')
+        setError('chat.sendFailed')
+      })
   }
 
   const startRecording = async () => {
@@ -893,7 +1035,7 @@ export function ChatView() {
           .then(async (dataUrl) => {
             if (!target) return
             const peaks = await analyzeVoicePeaks(blob, WAVE_BAR_COUNT)
-            useChat.getState().addMessage(target, {
+            deliverMessage(target, {
               id,
               from: 'me',
               kind: 'voice',
@@ -947,15 +1089,29 @@ export function ChatView() {
     if (!canChat || !selectedId) return
     const trimmed = text.trim()
     if (editingId) {
-      if (!trimmed) return
+      if (!trimmed || !userId) return
+      const target = messages.find((item) => item.id === editingId)
+      const previousText = target?.text ?? ''
+      const previousEditedAt = target?.editedAt
       useChat.getState().updateMessage(selectedId, editingId, { text: trimmed, editedAt: Date.now() })
       setEditingId(null)
       setText('')
       setError(null)
+      void editChatMessage(userId, editingId, trimmed)
+        .then((saved) => useChat.getState().upsertMessage(selectedId, saved))
+        .catch((err) => {
+          console.warn('[chat] edit failed', err)
+          useChat.getState().updateMessage(selectedId, editingId, {
+            text: previousText,
+            editedAt: previousEditedAt,
+          })
+          setError('chat.sendFailed')
+        })
       return
     }
     if (!trimmed && !pendingImage) return
     const replyPatch = replyTo ? { replyTo } : {}
+    setError(null)
     if (pendingImage) {
       push({ kind: 'image', image: pendingImage, ...(trimmed ? { text: trimmed } : {}), ...replyPatch })
       setPendingImage(null)
@@ -964,7 +1120,6 @@ export function ChatView() {
     }
     setText('')
     setReplyTo(null)
-    setError(null)
     closeMenu()
     stickToBottomRef.current = true
   }
@@ -1124,15 +1279,45 @@ export function ChatView() {
   }
 
   const reactTo = (msgId: string, emoji: string) => {
-    if (!selectedId) return
-    useChat.getState().toggleReaction(selectedId, msgId, emoji)
+    if (!selectedId || !userId) return
+    const partnerId = selectedId
+    const target = useChat.getState().threads[partnerId]?.find((item) => item.id === msgId)
+    if (!target) return
+    const before = target.reactions
+    useChat.getState().toggleReaction(partnerId, msgId, emoji)
     closeMenu()
+    if (target.status === 'pending' || target.status === 'failed') return
+    const after = useChat.getState().threads[partnerId]?.find((item) => item.id === msgId)?.reactions ?? []
+    void updateChatMessageRemote(userId, msgId, { reactions: after, partnerId })
+      .then((saved) => useChat.getState().upsertMessage(partnerId, saved))
+      .catch((err) => {
+        console.warn('[chat] reaction failed', err)
+        useChat.getState().updateMessage(partnerId, msgId, { reactions: before })
+        setError('chat.sendFailed')
+      })
+  }
+
+  const togglePin = (msg: ChatMessage) => {
+    if (!selectedId || !userId) return
+    const partnerId = selectedId
+    const next = !msg.pinned
+    useChat.getState().updateMessage(partnerId, msg.id, { pinned: next })
+    closeMenu()
+    if (msg.status === 'pending' || msg.status === 'failed') return
+    void updateChatMessageRemote(userId, msg.id, { pinned: next })
+      .then((saved) => useChat.getState().upsertMessage(partnerId, saved))
+      .catch((err) => {
+        console.warn('[chat] pin failed', err)
+        useChat.getState().updateMessage(partnerId, msg.id, { pinned: !next })
+        setError('chat.sendFailed')
+      })
   }
 
   const deleteMessage = (msg: ChatMessage) => {
     if (!selectedId) return
     const index = messages.findIndex((item) => item.id === msg.id)
     const partnerId = selectedId
+    const onServer = msg.status !== 'pending' && msg.status !== 'failed'
     useChat.getState().deleteMessage(partnerId, msg.id)
     if (replyTo === msg.id) setReplyTo(null)
     if (editingId === msg.id) {
@@ -1140,9 +1325,31 @@ export function ChatView() {
       setText(draftsRef.current[partnerId] ?? '')
     }
     closeMenu()
-    showToast(t('chat.deleted'), () => {
-      useChat.getState().insertMessageAt(partnerId, msg, index < 0 ? 0 : index)
+    const restoreLocal = () => useChat.getState().insertMessageAt(partnerId, msg, index < 0 ? 0 : index)
+    const remote = onServer ? deleteChatMessages([msg.id]) : Promise.resolve()
+    void remote.catch((err) => {
+      console.warn('[chat] delete failed', err)
+      restoreLocal()
+      setError('chat.deleteFailed')
+      showToast(t('chat.deleteFailed'))
     })
+    showToast(
+      t('chat.deleted'),
+      msg.from === 'me'
+        ? () => {
+            restoreLocal()
+            if (onServer && userId) {
+              void remote
+                .then(() => restoreChatMessages(userId, partnerId, [msg]))
+                .catch((err) => {
+                  console.warn('[chat] restore failed', err)
+                  useChat.getState().deleteMessage(partnerId, msg.id)
+                  setError('chat.deleteFailed')
+                })
+            }
+          }
+        : undefined,
+    )
   }
 
   const toggleSelected = (msgId: string) => {
@@ -1180,10 +1387,45 @@ export function ChatView() {
     }
     setSelectedIds(new Set())
     closeMenu()
-    showToast(t('chat.bulkDeleted', { n: snapshot.length }), () => {
-      // Re-insert in ascending original index order to restore the exact thread order.
+    const serverIds = snapshot
+      .filter((item) => item.message.status !== 'pending' && item.message.status !== 'failed')
+      .map((item) => item.message.id)
+    const mineAll = snapshot.every((item) => item.message.from === 'me')
+    const restoreLocal = () => {
       for (const item of snapshot) useChat.getState().insertMessageAt(partnerId, item.message, item.index)
+    }
+    const remote = serverIds.length > 0 ? deleteChatMessages(serverIds) : Promise.resolve()
+    void remote.catch((err) => {
+      console.warn('[chat] bulk delete failed', err)
+      restoreLocal()
+      setError('chat.deleteFailed')
+      showToast(t('chat.deleteFailed'))
     })
+    showToast(
+      t('chat.bulkDeleted', { n: snapshot.length }),
+      mineAll
+        ? () => {
+            restoreLocal()
+            if (serverIds.length > 0 && userId) {
+              void remote
+                .then(() =>
+                  restoreChatMessages(
+                    userId,
+                    partnerId,
+                    snapshot.map((item) => item.message),
+                  ),
+                )
+                .catch((err) => {
+                  console.warn('[chat] bulk restore failed', err)
+                  for (const item of snapshot) {
+                    useChat.getState().deleteMessage(partnerId, item.message.id)
+                  }
+                  setError('chat.deleteFailed')
+                })
+            }
+          }
+        : undefined,
+    )
   }
 
   const pinnedMessages = useMemo(() => messages.filter((msg) => msg.pinned), [messages])
@@ -1227,23 +1469,21 @@ export function ChatView() {
       const state = useChat.getState()
       const list = state.threads[selectedId] ?? []
       const last = list[list.length - 1]
-      if (last) state.markThreadRead(selectedId, last.createdAt)
+      if (last) {
+        state.markThreadRead(selectedId, last.createdAt)
+        markReadRemote(selectedId)
+      }
     }
   }
 
-  // Presence is derived from real activity timestamps (last seen, last incoming message),
-  // refreshed when messages / last-seen change and each minute via `nowTick`.
+  // Presence comes only from the partner's heartbeat row (`chat_presence`): never from local chat
+  // actions or the age of a message. A stale heartbeat drops back to Offline after the TTL.
   const presence = useMemo(() => {
     if (!partner) return { online: false, label: '' }
-    const seenAt =
-      (lastSeenMap?.[partner.id] ?? 0) ||
-      (() => {
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i].from === 'them') return messages[i].createdAt
-        }
-        return 0
-      })()
-    if (seenAt && nowTick - seenAt < 2 * 60 * 1000) return { online: true, label: t('chat.online') }
+    const entry = presenceMap?.[partner.id]
+    const online = Boolean(entry?.online) && nowTick - (entry?.lastSeenAt ?? 0) < CHAT_PRESENCE_TTL_MS
+    if (online) return { online: true, label: t('chat.online') }
+    const seenAt = entry?.lastSeenAt ?? 0
     if (seenAt) {
       const date = new Date(seenAt)
       if (date.toDateString() === new Date(nowTick).toDateString()) {
@@ -1256,7 +1496,7 @@ export function ChatView() {
       }
     }
     return { online: false, label: t('chat.lastSeenRecently') }
-  }, [partner, lastSeenMap, messages, t, nowTick])
+  }, [partner, presenceMap, t, nowTick])
 
   const renderMessage = (
     msg: ChatMessage,
@@ -1266,8 +1506,8 @@ export function ChatView() {
     const mine = msg.from === 'me'
     const selected = selectedIds.has(msg.id)
     const bubbleTone = mine
-      ? 'rounded-br-md bg-accent/20 text-fg'
-      : 'rounded-bl-md border border-line bg-fg/[0.05] text-fg'
+      ? 'rounded-br-md border border-accent/25 bg-accent/[0.16] text-fg'
+      : 'rounded-bl-md border border-line/80 bg-raised text-fg'
     const parent = msg.replyTo ? messages.find((item) => item.id === msg.replyTo) : undefined
     const flashing = flashId === msg.id
     const gestureEnabled = canChat && !selectMode
@@ -1332,7 +1572,7 @@ export function ChatView() {
         const last = lastTapRef.current
         if (last && last.id === msg.id && now - last.time <= DOUBLE_TAP_MS) {
           lastTapRef.current = null
-          if (selectedId) useChat.getState().toggleReaction(selectedId, msg.id, QUICK_REACTIONS[0])
+          reactTo(msg.id, QUICK_REACTIONS[0])
           try {
             navigator.vibrate?.(8)
           } catch {
@@ -1355,8 +1595,8 @@ export function ChatView() {
           aria-label={`${t('chat.playTrack')}: ${msg.track.title}`}
           className={`group flex min-w-0 max-w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
             mine
-              ? 'border-accent/25 bg-accent/10 hover:bg-accent/15'
-              : 'border-line bg-fg/[0.05] hover:bg-fg/[0.08]'
+              ? 'border-accent/30 bg-accent/[0.14] hover:bg-accent/20'
+              : 'border-line/80 bg-raised hover:bg-raised-2'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(18rem, 80vw)' }}
         >
@@ -1380,7 +1620,7 @@ export function ChatView() {
       body = (
         <div
           className={`min-w-0 overflow-hidden rounded-2xl border p-1.5 ${
-            mine ? 'border-accent/25 bg-accent/10' : 'border-line bg-fg/[0.05]'
+            mine ? 'border-accent/30 bg-accent/[0.14]' : 'border-line/80 bg-raised'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(16rem, 80vw)' }}
         >
@@ -1408,7 +1648,7 @@ export function ChatView() {
       body = (
         <div
           className={`min-w-0 rounded-2xl border px-2.5 py-2.5 ${
-            mine ? 'border-accent/25 bg-accent/10' : 'border-line bg-fg/[0.05]'
+            mine ? 'border-accent/30 bg-accent/[0.14]' : 'border-line/80 bg-raised'
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(16.5rem, 82vw)' }}
         >
@@ -1537,7 +1777,7 @@ export function ChatView() {
               <button
                 key={group.emoji}
                 type="button"
-                onClick={() => selectedId && useChat.getState().toggleReaction(selectedId, msg.id, group.emoji)}
+                onClick={() => reactTo(msg.id, group.emoji)}
                 aria-label={t('chat.removeReaction', { emoji: group.emoji })}
                 aria-pressed={group.mine}
                 className={`inline-flex h-6 min-w-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] leading-none transition-[background-color,transform] duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
@@ -1556,11 +1796,41 @@ export function ChatView() {
         <span className="tnum flex items-center gap-1 px-1 text-[10px] text-dim/80">
           {msg.editedAt ? <span>{t('chat.edited')}</span> : null}
           <span>{messageTime(msg.createdAt)}</span>
-          {mine && (
-            <span aria-label={msg.read ? t('chat.read') : t('chat.sent')} title={msg.read ? t('chat.read') : t('chat.sent')}>
-              <ReadCheck read={Boolean(msg.read)} />
-            </span>
-          )}
+          {mine &&
+            (msg.status === 'failed' ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  retryMessage(msg)
+                }}
+                aria-label={`${t('chat.failed')} — ${t('chat.retry')}`}
+                title={`${t('chat.failed')} — ${t('chat.retry')}`}
+                className="inline-flex items-center gap-1 rounded-full px-1 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+              >
+                <ReadCheck read={false} status="failed" />
+                <span className="text-[10px] font-medium">{t('chat.retry')}</span>
+              </button>
+            ) : (
+              <span
+                aria-label={
+                  msg.status === 'pending'
+                    ? t('chat.sending')
+                    : msg.read
+                      ? t('chat.read')
+                      : t('chat.sent')
+                }
+                title={
+                  msg.status === 'pending'
+                    ? t('chat.sending')
+                    : msg.read
+                      ? t('chat.read')
+                      : t('chat.sent')
+                }
+              >
+                <ReadCheck read={Boolean(msg.read)} status={msg.status} />
+              </span>
+            ))}
         </span>
       </div>
     )
@@ -1578,8 +1848,24 @@ export function ChatView() {
   const replyTarget = replyTo ? messages.find((item) => item.id === replyTo) : undefined
   const editingTarget = editingId ? messages.find((item) => item.id === editingId) : undefined
 
+  const threadShellStyle = selectedId
+    ? ({
+        '--chat-vv-h': `${viewport.height}px`,
+        '--chat-vv-top': `${viewport.top}px`,
+      } as CSSProperties)
+    : undefined
+
   return (
-    <section className="relative mx-auto max-w-4xl overflow-x-hidden pb-10 pt-2 md:pt-4" aria-label={t('chat.title')}>
+    <section
+      className={`relative min-w-0 overflow-x-hidden ${
+        selectedId
+          ? 'chat-thread-shell md:static md:z-auto md:mx-auto md:block md:h-auto md:max-h-none md:max-w-4xl md:overflow-visible md:bg-transparent md:pb-10 md:pt-4'
+          : 'mx-auto max-w-4xl pb-10 pt-2 md:pt-4'
+      }`}
+      style={threadShellStyle}
+      data-kb-open={selectedId && viewport.keyboard ? 'true' : undefined}
+      aria-label={t('chat.title')}
+    >
       {/* Own Premium status banner, shown until Premium is active. */}
       {!selfPremium && (
         <div className="mb-4 rounded-2xl border border-accent/25 bg-accent/[0.06] p-4">
@@ -1603,7 +1889,13 @@ export function ChatView() {
         </div>
       )}
 
-      <div className="grid min-h-0 min-w-0 gap-4 md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)]">
+      <div
+        className={
+          selectedId
+            ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-0 md:grid md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)] md:gap-4'
+            : 'grid min-h-0 min-w-0 gap-4 md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)]'
+        }
+      >
         {/* Partner list. Bounded height so many people scroll inside the card, never push the page down. */}
         <aside
           className={`h-[min(72dvh,660px)] min-h-[380px] min-w-0 flex-col md:h-full ${
@@ -1667,6 +1959,10 @@ export function ChatView() {
               )}
               {filteredPartners.map((item) => {
                 const active = item.id === selectedId
+                const itemPresence = presenceMap?.[item.id]
+                const itemOnline =
+                  Boolean(itemPresence?.online) &&
+                  nowTick - (itemPresence?.lastSeenAt ?? 0) < CHAT_PRESENCE_TTL_MS
                 return (
                   <button
                     key={item.id}
@@ -1695,7 +1991,12 @@ export function ChatView() {
                       </span>
                       {item.handle && (
                         <span className="mt-1 flex min-w-0 items-center gap-1.5">
-                          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/80" />
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              itemOnline ? 'bg-emerald-400' : 'bg-dim/40'
+                            }`}
+                          />
                           <span className="truncate font-mono text-[11px] text-dim">@{item.handle}</span>
                         </span>
                       )}
@@ -1707,12 +2008,12 @@ export function ChatView() {
           </div>
         </aside>
 
-        {/* Conversation panel. On desktop it always shows; on phones only after opening a chat. */}
+        {/* Conversation panel. Full-bleed full-screen on phones once a chat opens; a card on desktop. */}
         <div
-          className={`min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl ${
+          className={`min-h-0 min-w-0 flex-col overflow-hidden md:rounded-2xl md:border md:border-line/70 md:bg-raised/55 md:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] md:backdrop-blur-xl ${
             selectedId
-              ? 'flex h-[min(72dvh,660px)] min-h-[380px] md:h-full'
-              : 'hidden h-[min(72dvh,660px)] min-h-[380px] md:flex md:h-full'
+              ? 'flex flex-1 bg-canvas md:h-full'
+              : 'hidden h-[min(72dvh,660px)] min-h-[380px] bg-raised/55 md:flex md:h-full'
           }`}
         >
           {!partner ? (
@@ -1728,7 +2029,7 @@ export function ChatView() {
           ) : (
             <>
               {/* Thread header: back on phones, partner identity with online / last seen status. */}
-              <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-line px-3 py-3 sm:px-4">
+              <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-line bg-canvas/95 px-3 py-2.5 backdrop-blur-xl sm:px-4 md:bg-transparent md:py-3 md:backdrop-blur-none">
                 <button
                   type="button"
                   onClick={closeThread}
@@ -1757,30 +2058,13 @@ export function ChatView() {
                       {partner.premium && partner.badge && <PremiumBadge id={partner.badge} />}
                     </div>
                     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim">
-                      {typing ? (
-                        <>
-                          <span className="flex shrink-0 items-center gap-0.5" aria-hidden="true">
-                            {[0, 1, 2].map((dot) => (
-                              <span
-                                key={dot}
-                                className="h-1 w-1 animate-dot rounded-full bg-accent"
-                                style={{ animationDelay: `${dot * 160}ms` }}
-                              />
-                            ))}
-                          </span>
-                          <span className="min-w-0 truncate text-accent/90">{t('chat.typing')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <span
-                            aria-hidden="true"
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              presence.online ? 'bg-emerald-400' : 'bg-dim/50'
-                            }`}
-                          />
-                          <span className="min-w-0 truncate">{presence.label}</span>
-                        </>
-                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          presence.online ? 'bg-emerald-400' : 'bg-dim/50'
+                        }`}
+                      />
+                      <span className="min-w-0 truncate">{presence.label}</span>
                     </div>
                   </div>
                 </button>
@@ -1981,7 +2265,10 @@ export function ChatView() {
 
               {/* Composer: available while the signed-in user has active Premium. */}
               {canChat && (
-                <form onSubmit={submit} className="shrink-0 border-t border-line p-3 sm:p-4">
+                <form
+                  onSubmit={submit}
+                  className="chat-composer shrink-0 border-t border-line/80 bg-raised/40 p-3 backdrop-blur-xl sm:p-4 md:bg-transparent md:backdrop-blur-none"
+                >
                   {replyTo && replyTarget && (
                     <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-base/40 px-2.5 py-2">
                       <span className="min-w-0 flex-1">
@@ -2060,7 +2347,7 @@ export function ChatView() {
                         <EmojiPicker onPick={insertEmoji} />
                       </div>
                     )}
-                    <div className="flex min-w-0 items-end gap-1 rounded-2xl border border-line bg-base/50 p-1.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
+                    <div className="flex min-w-0 items-end gap-1 rounded-2xl border border-line bg-raised/80 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
                       <input
                         ref={imageInputRef}
                         type="file"
@@ -2262,10 +2549,7 @@ export function ChatView() {
                     type="button"
                     role="menuitem"
                     className={itemClass}
-                    onClick={() => {
-                      if (selectedId) useChat.getState().updateMessage(selectedId, msg.id, { pinned: !msg.pinned })
-                      closeMenu()
-                    }}
+                    onClick={() => togglePin(msg)}
                   >
                     {msg.pinned ? t('chat.unpin') : t('chat.pin')}
                   </button>
@@ -2294,7 +2578,13 @@ export function ChatView() {
 
       {/* Dark pill toast with countdown bar and optional Undo. */}
       {toast && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+5.5rem)] z-[75] flex justify-center px-4 md:bottom-24">
+        <div
+          className={`pointer-events-none fixed inset-x-0 z-[75] flex justify-center px-4 md:bottom-24 ${
+            selectedId
+              ? 'bottom-[calc(env(safe-area-inset-bottom)+5.5rem)]'
+              : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+5.5rem)]'
+          }`}
+        >
           <ToastPill
             key={toast.id}
             text={toast.text}

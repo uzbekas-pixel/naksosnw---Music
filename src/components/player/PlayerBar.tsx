@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ListIcon, LyricsIcon } from '@/components/icons'
 import { EqualizerPanel } from '@/components/settings/EqualizerPanel'
 import { SpeedPanel } from '@/components/settings/SpeedPanel'
@@ -65,8 +65,21 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
   // Listening history lives in the ui store so the profile modal can open it too.
   const queueOpen = useUi((s) => s.queueOpen)
   const lyricsOpen = useUi((s) => s.lyricsOpen)
-  // Mobile: when a direct chat thread hides the bottom nav, the bar slides into that free space.
+  // Mobile: a full-screen direct chat tucks the bar away without stopping playback; it slides back
+  // when the thread closes. Desktop keeps the dock visible.
   const chatThreadOpen = useUi((s) => s.chatThreadOpen)
+  const [isMobile, setIsMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
+  )
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia('(max-width: 767px)')
+    const onChange = () => setIsMobile(media.matches)
+    media.addEventListener?.('change', onChange)
+    return () => media.removeEventListener?.('change', onChange)
+  }, [])
+  const tucked = chatThreadOpen && isMobile
+  const concealed = hidden || tucked
   const [eqOpen, setEqOpen] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
   const [qualityOpen, setQualityOpen] = useState(false)
@@ -104,13 +117,11 @@ export function PlayerBar({ hidden = false }: { hidden?: boolean }) {
         role="region"
         aria-label={t('player.region')}
         aria-busy={loading || undefined}
-        aria-hidden={hidden || undefined}
-        inert={hidden}
-        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[var(--shadow-player)] transition-[transform,left,bottom,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
-          chatThreadOpen
-            ? 'bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
-            : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)]'
-        } ${hidden ? 'pointer-events-none translate-y-[calc(100%+1rem)]' : 'translate-y-0'}`}
+        aria-hidden={concealed || undefined}
+        inert={concealed}
+        className={`player-bar backdrop-glass bg-raised fixed inset-x-2 bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.5rem)] z-30 overflow-hidden rounded-2xl border border-line/80 shadow-[var(--shadow-player)] transition-[transform,left,bottom,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:bottom-3 md:left-[calc(var(--sidebar-width)+0.75rem)] md:right-3 ${
+          concealed ? 'pointer-events-none translate-y-[calc(100%+1rem)] opacity-0' : 'translate-y-0 opacity-100'
+        }`}
       >
         {/* Soft in-card progress fill, above the card surface and below all controls. */}
         <CardProgressFill />

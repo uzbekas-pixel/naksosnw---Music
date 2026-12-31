@@ -5,6 +5,9 @@ import type { Track } from '@/data/types'
 
 export type ChatMessageKind = 'text' | 'track' | 'image' | 'voice'
 
+/** Delivery state of an outgoing message. Server-acknowledged messages are `sent`. */
+export type ChatMessageStatus = 'pending' | 'sent' | 'failed'
+
 export interface ChatVoice {
   dataUrl: string
   duration: number
@@ -15,6 +18,13 @@ export interface ChatVoice {
 export interface ChatReaction {
   emoji: string
   from: 'me' | 'them'
+}
+
+/** Real presence reported by the partner's heartbeat row. */
+export interface PartnerPresence {
+  online: boolean
+  /** Epoch ms of the partner's last heartbeat (or last active moment). */
+  lastSeenAt: number
 }
 
 export interface ChatMessage {
@@ -32,36 +42,48 @@ export interface ChatMessage {
   editedAt?: number
   /** True while the message is pinned to the top of the thread. */
   pinned?: boolean
-  /** Outgoing read receipt: false/undefined = sent, true = read by the partner. */
+  /** Outgoing read receipt: true only after the partner marked the row read on the server. */
   read?: boolean
+  /** Delivery state for outgoing messages (`sent` = stored on the server). */
+  status?: ChatMessageStatus
   /** Emoji reactions on this message. */
   reactions?: ChatReaction[]
 }
 
 interface ChatState {
   threads: Record<string, ChatMessage[]>
-  /** Epoch ms when the partner was last seen active (read a message), per partner id. */
-  lastSeen: Record<string, number>
   /** Epoch ms up to which the user has read each thread, per partner id. */
   readAt: Record<string, number>
+  /** Real online state and last heartbeat per partner id. */
+  presence: Record<string, PartnerPresence>
   markThreadRead: (partnerId: string, at: number) => void
   addMessage: (partnerId: string, message: ChatMessage) => void
   insertMessageAt: (partnerId: string, message: ChatMessage, index: number) => void
+  /** Insert or merge one message (dedupes optimistic + realtime echoes) and keep order. */
+  upsertMessage: (partnerId: string, message: ChatMessage) => void
+  /** Replace server-backed messages with a fresh fetch, keeping only local pending/failed rows. */
+  replaceServerMessages: (partnerId: string, serverMessages: ChatMessage[]) => void
   updateMessage: (partnerId: string, messageId: string, patch: Partial<ChatMessage>) => void
+  setMessageStatus: (partnerId: string, messageId: string, status: ChatMessageStatus) => void
   deleteMessage: (partnerId: string, messageId: string) => void
+  /** Remove a message from every cached thread (realtime DELETE has no partner filter). */
+  removeMessageEverywhere: (messageId: string) => void
   toggleReaction: (partnerId: string, messageId: string, emoji: string) => void
-  markOutgoingRead: (partnerId: string) => void
-  setLastSeen: (partnerId: string, at: number) => void
+  setPresence: (partnerId: string, presence: PartnerPresence | null) => void
 }
 
 const STORAGE_KEY = 'monolith:chat-v1'
+
+function sortMessages(list: ChatMessage[]): ChatMessage[] {
+  return [...list].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+}
 
 export const useChat = create<ChatState>()(
   persist(
     (set) => ({
       threads: {},
-      lastSeen: {},
       readAt: {},
+      presence: {},
       markThreadRead: (partnerId, at) =>
         set((s) => {
           const current = s.readAt ?? {}
@@ -72,14 +94,41 @@ export const useChat = create<ChatState>()(
         set((s) => {
           const previous = s.threads[partnerId] ?? []
           // Keep the newest 200 messages per thread so local storage stays bounded.
-          const next = [...previous, message].slice(-200)
+          const next = sortMessages([...previous, message]).slice(-200)
           return { threads: { ...s.threads, [partnerId]: next } }
         }),
       insertMessageAt: (partnerId, message, index) =>
         set((s) => {
           const previous = s.threads[partnerId] ?? []
           const at = Math.max(0, Math.min(previous.length, index))
-          const next = [...previous.slice(0, at), message, ...previous.slice(at)].slice(-200)
+          const next = sortMessages([...previous.slice(0, at), message, ...previous.slice(at)]).slice(-200)
+          return { threads: { ...s.threads, [partnerId]: next } }
+        }),
+      upsertMessage: (partnerId, message) =>
+        set((s) => {
+          const previous = s.threads[partnerId] ?? []
+          const index = previous.findIndex((item) => item.id === message.id)
+          let next: ChatMessage[]
+          if (index >= 0) {
+            next = previous.map((item, i) => {
+              if (i !== index) return item
+              // Keep a locally pending row marked pending until the server copy arrives.
+              const status = message.status ?? item.status
+              return { ...item, ...message, ...(status ? { status } : {}) }
+            })
+          } else {
+            next = [...previous, message]
+          }
+          return { threads: { ...s.threads, [partnerId]: sortMessages(next).slice(-200) } }
+        }),
+      replaceServerMessages: (partnerId, serverMessages) =>
+        set((s) => {
+          const local = s.threads[partnerId] ?? []
+          const serverIds = new Set(serverMessages.map((message) => message.id))
+          const unsaved = local.filter(
+            (message) => !serverIds.has(message.id) && (message.status === 'pending' || message.status === 'failed'),
+          )
+          const next = sortMessages([...serverMessages, ...unsaved]).slice(-200)
           return { threads: { ...s.threads, [partnerId]: next } }
         }),
       updateMessage: (partnerId, messageId, patch) =>
@@ -95,16 +144,37 @@ export const useChat = create<ChatState>()(
             },
           }
         }),
-      deleteMessage: (partnerId, messageId) =>
+      setMessageStatus: (partnerId, messageId, status) =>
         set((s) => {
           const previous = s.threads[partnerId]
           if (!previous) return s
           return {
             threads: {
               ...s.threads,
-              [partnerId]: previous.filter((message) => message.id !== messageId),
+              [partnerId]: previous.map((message) =>
+                message.id === messageId ? { ...message, status } : message,
+              ),
             },
           }
+        }),
+      deleteMessage: (partnerId, messageId) =>
+        set((s) => {
+          const previous = s.threads[partnerId]
+          if (!previous) return s
+          const next = previous.filter((message) => message.id !== messageId)
+          if (next.length === previous.length) return s
+          return { threads: { ...s.threads, [partnerId]: next } }
+        }),
+      removeMessageEverywhere: (messageId) =>
+        set((s) => {
+          let changed = false
+          const threads: Record<string, ChatMessage[]> = {}
+          for (const [partnerId, list] of Object.entries(s.threads)) {
+            const next = list.filter((message) => message.id !== messageId)
+            threads[partnerId] = next
+            if (next.length !== list.length) changed = true
+          }
+          return changed ? { threads } : s
         }),
       toggleReaction: (partnerId, messageId, emoji) =>
         set((s) => {
@@ -125,49 +195,62 @@ export const useChat = create<ChatState>()(
             },
           }
         }),
-      markOutgoingRead: (partnerId) =>
+      setPresence: (partnerId, presence) =>
         set((s) => {
-          const previous = s.threads[partnerId]
-          if (!previous) return s
-          let changed = false
-          const next = previous.map((message) => {
-            if (message.from === 'me' && !message.read) {
-              changed = true
-              return { ...message, read: true }
-            }
-            return message
-          })
-          return changed ? { threads: { ...s.threads, [partnerId]: next } } : s
+          const current = { ...(s.presence ?? {}) }
+          if (presence) current[partnerId] = presence
+          else delete current[partnerId]
+          return { presence: current }
         }),
-      setLastSeen: (partnerId, at) =>
-        set((s) => ({ lastSeen: { ...(s.lastSeen ?? {}), [partnerId]: at } })),
     }),
     {
       name: STORAGE_KEY,
       storage: createScopedStorage(() => localStorage),
-      version: 2,
+      version: 3,
       migrate: (persisted) => {
-        const old = persisted as Partial<ChatState> | undefined
+        const old = persisted as Partial<ChatState> & { lastSeen?: unknown } | undefined
         const legacyIds = ['aria', 'nova', 'mira']
         const withoutLegacy = <T>(map: Record<string, T> | undefined): Record<string, T> => {
           const next = { ...(map ?? {}) }
           for (const id of legacyIds) delete next[id]
           return next
         }
-        // Drop saved threads, presence and read marks from the removed demo contacts.
+        const threads: Record<string, ChatMessage[]> = {}
+        for (const [partnerId, list] of Object.entries(withoutLegacy(old?.threads))) {
+          threads[partnerId] = sortMessages(
+            (list ?? []).map((message) => ({
+              ...message,
+              // A pending row from a previous session was never acknowledged: allow retry or reconcile.
+              ...(message.status === 'pending' ? { status: 'failed' as const } : {}),
+            })),
+          ).slice(-200)
+        }
+        // Drop the old simulated `lastSeen` and legacy presence map.
         return {
           ...old,
-          threads: withoutLegacy(old?.threads),
-          lastSeen: withoutLegacy(old?.lastSeen),
+          threads,
           readAt: withoutLegacy(old?.readAt),
+          presence: {},
         } as ChatState
       },
     },
   ),
 )
 
+/** A pending row loaded from a previous session was never acknowledged; mark it failed for retry. */
+function failStalePending(): void {
+  const state = useChat.getState()
+  for (const [partnerId, list] of Object.entries(state.threads)) {
+    for (const message of list) {
+      if (message.status === 'pending') state.setMessageStatus(partnerId, message.id, 'failed')
+    }
+  }
+}
+useChat.persist.onFinishHydration(failStalePending)
+failStalePending()
+
 onScopeChange(() => {
-  useChat.setState({ threads: {}, lastSeen: {}, readAt: {} })
+  useChat.setState({ threads: {}, readAt: {}, presence: {} })
   void useChat.persist.rehydrate()
 })
 

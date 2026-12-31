@@ -86,6 +86,10 @@ function createSupabaseClient(): SupabaseClient | null {
   }
 }
 
+/** Raw connection details for keepalive requests (used when a tab closes). */
+export const supabaseUrl: string = url && isUsableUrl(url) ? url : ''
+export const supabaseAnonKey: string = anonKey ?? ''
+
 /** The shared client, or `null` when cloud sync is unavailable so callers use the local stores. */
 export const supabase: SupabaseClient | null = createSupabaseClient()
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, NextIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
 import { BookIcon, CartoonIcon, PodcastIcon, PlusIcon } from '@/components/icons-extra'
-import { Artwork } from '@/components/player/Artwork'
+import { HubArtwork } from '@/components/hub/HubArtwork'
 import { EmptyState } from '@/components/tracklist/EmptyState'
 import type { Track } from '@/data/types'
 import { formatTime } from '@/lib/format'
@@ -94,7 +94,7 @@ function HubSingleCard({ item, queue, tab }: { item: HubItem; queue: Track[]; ta
         aria-label={`${playLabel} — ${track.title}`}
         className="relative h-20 w-20 shrink-0 overflow-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:h-24 sm:w-24"
       >
-        <Artwork track={track} className="h-full w-full" />
+        <HubArtwork track={track} kind={kind} className="h-full w-full" />
         <span
           aria-hidden="true"
           className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${
@@ -215,7 +215,7 @@ function HubSeriesCard({
       >
         <div className="flex min-w-0 gap-3 p-3 sm:gap-4 sm:p-4">
           <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl sm:h-28 sm:w-28">
-            <Artwork track={artworkTrack} className="h-full w-full" />
+            <HubArtwork track={artworkTrack} kind={series.kind} className="h-full w-full" />
             <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] font-medium text-white ring-1 ring-white/15">
               {series.parts.length}
             </span>
@@ -308,7 +308,7 @@ function HubSeriesCard({
                         {part.episodeNumber ?? index + 1}
                       </span>
                       <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
-                        <Artwork track={part.track} className="h-full w-full" />
+                        <HubArtwork track={part.track} kind={part.kind} className="h-full w-full" />
                         <span
                           aria-hidden="true"
                           className={`absolute inset-0 grid place-items-center bg-black/45 transition-opacity duration-150 motion-reduce:transition-none ${

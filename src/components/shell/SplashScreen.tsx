@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { useT } from '@/lib/i18n'
 import { useSettings } from '@/store/settings'
 
@@ -23,23 +23,46 @@ import { useSettings } from '@/store/settings'
 
 type Beat = 'walk' | 'check' | 'sad' | 'friend' | 'show' | 'focus' | 'zoom'
 type Phase = 'shown' | 'closing' | 'gone'
+type SplashMode = 'story' | 'mini'
 
 /** Every beat in order with its full duration (ms). Edit here to change the pacing. */
 const STORY: readonly (readonly [Beat, number])[] = [
-  ['walk', 1700],
+  ['walk', 2000],
   ['check', 700],
-  ['sad', 1500],
+  ['sad', 1800],
   ['friend', 1400],
   ['show', 2200],
   ['focus', 600],
   ['zoom', 1300], // 950ms camera push, then a short hold on the brand
 ]
 const REDUCED_HOLD_MS = 320
+/** Short reload splash hold before its snappy fade into the app. */
+const MINI_HOLD_MS = 420
+const MINI_REDUCED_HOLD_MS = 220
 /** Keep in step with the `duration-[350ms]` class on the overlay. */
 const FADE_MS = 350
-/** How long a finished story waits for `hold` to clear before closing anyway. */
+/** How long a finished splash waits for `hold` to clear before closing anyway. */
 const HOLD_LIMIT_MS = 8000
 const BRAND = 'NAKSOSNW'
+/** Remembers that the full first-entry story already played on this browser. */
+const STORY_SEEN_KEY = 'monolith:story-splash-seen'
+
+function readStorySeen(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(STORY_SEEN_KEY) === '1'
+  } catch {
+    // Private mode / blocked storage: treat it as a first visit, and never throw.
+    return false
+  }
+}
+
+function markStorySeen(): void {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(STORY_SEEN_KEY, '1')
+  } catch {
+    // Storage unavailable: the story may replay, but nothing breaks.
+  }
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -64,149 +87,267 @@ function BrandMark({ brandRef, className }: { brandRef: Ref<HTMLSpanElement>; cl
   )
 }
 
-/** First boy: headphones, his own phone, and four expressions. */
+const mix = (base: string, other: string, pct: number) => `color-mix(in srgb, ${base}, ${other} ${pct}%)`
+
+/** Soft key light top-left, core tone, cool shadow at the far edge. */
+function Grad({ id, base }: { id: string; base: string }) {
+  return (
+    <radialGradient id={`spg-${id}`} cx="0.34" cy="0.24" r="0.9">
+      <stop offset="0" style={{ stopColor: mix(base, '#fff', 30) }} />
+      <stop offset="0.55" style={{ stopColor: base }} />
+      <stop offset="1" style={{ stopColor: mix(base, '#24123a', 36) }} />
+    </radialGradient>
+  )
+}
+
+/** Relaxed hand pointing along `turn`; 90 is up, -90 is down. */
+function Hand({ x, y, turn }: { x: number; y: number; turn: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) rotate(${-turn})`}>
+      <path d="M-5-5C2-8 10-7 14-3C17 1 14 6 9 7C3 8-2 7-5 5Z" className="sp-skin" />
+      <path d="M0-5C3-10 10-10 10-6Q9-3 4-3Z" className="sp-skin" />
+      <path d="M9-1q3 1 5-1M8 3q3 1 4-1" className="sp-finger" />
+    </g>
+  )
+}
+
+/** Wraps a phone's right edge: palm outside, three fingers across the frame, thumb up the side. */
+function Grip({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <path d="M-4-9C3-13 10-8 10 0C10 8 5 13-2 11L-7 7Z" className="sp-skin" />
+      <path d="M-3-6C-9-9-8-18-3-19C2-19 4-12 3-7Z" className="sp-skin" />
+      {[-6, -0.5, 5].map((dy, i) => (
+        <rect key={dy} x={-12 + i} y={dy} width={15 - i} height="5.4" rx="2.7" className="sp-skin sp-digit" />
+      ))}
+    </g>
+  )
+}
+
+type Point = readonly [number, number]
+
+/** Curved upper arm, then an elbow group carrying a slimmer forearm, cuff and whatever it holds. */
+function Arm({ from, elbow, to, tone, children }: { from: Point; elbow: Point; to: Point; tone: 'sp-limb' | 'sp-limb2'; children?: ReactNode }) {
+  const at = (k: number) => `${elbow[0] + (to[0] - elbow[0]) * k} ${elbow[1] + (to[1] - elbow[1]) * k}`
+  const out = elbow[0] < from[0] ? -3 : 3
+  return (
+    <>
+      <path d={`M${from.join(' ')}Q${(from[0] + elbow[0]) / 2 + out} ${(from[1] + elbow[1]) / 2} ${elbow.join(' ')}`} className={tone} strokeLinecap="round" />
+      <g className="sp-elbow" style={{ transformOrigin: `${elbow[0]}px ${elbow[1]}px` }}>
+        <path d={`M${elbow.join(' ')}Q${(elbow[0] + to[0]) / 2} ${(elbow[1] + to[1]) / 2 + 2} ${at(0.9)}`} className={`${tone} sp-forearm`} strokeLinecap="round" />
+        <path d={`M${at(0.84)}L${at(0.98)}`} className="sp-cuff" />
+        {children}
+      </g>
+    </>
+  )
+}
+
+/** Thigh, then a knee group carrying the shin and sneaker. */
+function Leg({ x, out, flip = false, className }: { x: number; out: number; flip?: boolean; className: string }) {
+  const knee = x + out * 2
+  const foot = x + out * 4
+  return (
+    <g className={`sp-leg ${className}`}>
+      <path d={`M${x} 176L${knee} 196`} className="sp-pants-line" strokeLinecap="round" />
+      <g className="sp-knee" style={{ transformOrigin: `${knee}px 196px` }}>
+        <path d={`M${knee} 196L${foot} 215`} className="sp-pants-line sp-shin" strokeLinecap="round" />
+        <g transform={`translate(${foot} 220) scale(${flip ? -1 : 1} 1)`}>
+          <g className="sp-shoe">
+            <path d="M-10 4Q-11-6-6-8Q0-4 5-7Q8-1 14 0Q18 2 17 5H-10Z" />
+            <path d="M-11 4H17Q18 9 12 9H-7Q-12 9-11 4Z" className="sp-sole" />
+            <path d="M9 1q5 0 6 3M-1-3l5 3M2-5l5 3" className="sp-lace" />
+            <path d="M-8-5Q-4-1-5 3" className="sp-seam" />
+          </g>
+        </g>
+      </g>
+    </g>
+  )
+}
+
+function Eye({ x, y, dy = 0, r = 5 }: { x: number; y: number; dy?: number; r?: number }) {
+  return (
+    <>
+      <ellipse cx={x} cy={y} rx={r + 1.6} ry={r + 2.4} fill="#fff" />
+      <circle cx={x} cy={y + dy} r={r} fill="#6b4130" />
+      <circle cx={x} cy={y + dy} r={r * 0.55} className="sp-ink" />
+      <circle cx={x + r * 0.4} cy={y + dy - r * 0.45} r={r * 0.3} fill="#fff" />
+      <path d={`M${x - r - 2} ${y - r}Q${x} ${y - r - 5} ${x + r + 2} ${y - r}`} className="sp-line" strokeWidth="2.4" />
+    </>
+  )
+}
+
+const HEAD = 'M48 66c0-25 16-39 37-39s37 14 37 39c0 14-6 25-15 33q-10 10-22 10t-22-10C54 91 48 80 48 66Z'
+const NOSE = 'M84 80q-3 6 3 6'
+
+/** First boy: hoodie, padded headphones and five expressions. */
 function ListenerFigure() {
   return (
     <svg viewBox="0 0 170 230" className="h-full w-full overflow-visible" fill="none" aria-hidden="true">
-      <g className="sp-leg sp-leg-l sp-listener-leg-l">
-        <path d="M64 186l-5 32" className="sp-pants-line" strokeLinecap="round" />
-        <ellipse cx="56" cy="222" rx="12" ry="6" className="sp-shoe" />
-      </g>
-      <g className="sp-leg sp-leg-r sp-listener-leg-r">
-        <path d="M106 186l5 32" className="sp-pants-line" strokeLinecap="round" />
-        <ellipse cx="114" cy="222" rx="12" ry="6" className="sp-shoe" />
-      </g>
+      <defs>
+        <Grad id="skin" base="var(--sp-skin)" />
+        <Grad id="hair" base="var(--sp-hair)" />
+        <Grad id="shirt" base="var(--sp-shirt)" />
+        <Grad id="shirt2" base="var(--sp-shirt-2)" />
+        <Grad id="shoe" base="var(--sp-shoe)" />
+        <Grad id="bag" base="var(--sp-bag)" />
+      </defs>
+      <Leg x={66} out={-1} className="sp-leg-l sp-listener-leg-l" />
+      <Leg x={104} out={1} className="sp-leg-r sp-listener-leg-r" />
+      <path d="M59 164H111L110 184Q98 188 85 180Q72 188 60 184Z" className="sp-pelvis" />
 
-      <g className="sp-arm-l">
-        <path d="M44 148c-9 12-12 28-7 46" className="sp-limb" strokeLinecap="round" />
-        <circle cx="37" cy="194" r="8" className="sp-skin" />
-      </g>
-
-      <path d="M28 196v-50c0-26 24-44 57-44s57 18 57 44v50Z" className="sp-shirt" />
-      <path d="M48 136c10-13 25-20 41-21" className="sp-shirt-shine" strokeLinecap="round" />
-      <path d="M85 108v88" className="sp-seam" />
-
-      {/* right arm hanging while walking and cheering */}
-      <g className="sp-arm-r">
-        <path d="M126 148c9 12 12 28 7 46" className="sp-limb" strokeLinecap="round" />
-        <rect x="126" y="184" width="16" height="27" rx="4" className="sp-mini-phone" />
-        <rect x="128.5" y="187" width="11" height="20" rx="2" className="sp-mini-screen" />
-        <circle cx="133" cy="194" r="8" className="sp-skin" />
-      </g>
-
-      <rect x="75" y="98" width="20" height="24" rx="9" className="sp-skin-shade" />
-
-      <g className="sp-listener-head">
-        <circle cx="85" cy="70" r="37" className="sp-skin" />
-        <ellipse cx="62" cy="84" rx="6.5" ry="4" className="sp-blush" />
-        <ellipse cx="108" cy="84" rx="6.5" ry="4" className="sp-blush" />
-        <path
-          d="M48 66c1-23 17-39 37-39 21 0 37 16 38 39-8-12-19-18-32-19-6 5-14 8-24 9-8 1-14 4-19 10Z"
-          className="sp-hair"
-        />
-        <path d="M72 40c10-6 22-7 33-3" className="sp-hair-shine" strokeLinecap="round" />
-        <path d="M42 66c0-27 19-47 43-47s43 20 43 47" className="sp-line" strokeWidth="7" strokeLinecap="round" />
-        <rect x="31" y="55" width="19" height="33" rx="9.5" className="sp-shirt" />
-        <rect x="120" y="55" width="19" height="33" rx="9.5" className="sp-shirt" />
-        <rect x="37" y="62" width="7" height="18" rx="3.5" className="sp-shirt2" />
-        <rect x="126" y="62" width="7" height="18" rx="3.5" className="sp-shirt2" />
-
-        <g className="sp-face sp-face-neutral">
-          <path d="M66 72q6 5 12 0M92 72q6 5 12 0" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-          <path d="M77 88q8 5 16 0" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
+      <g className="sp-upper">
+        <g className="sp-arm-l">
+          <Arm from={[50, 132]} elbow={[39, 158]} to={[38, 183]} tone="sp-limb">
+            <Hand x={38} y={185} turn={-90} />
+          </Arm>
         </g>
-        <g className="sp-face sp-face-look">
-          <circle cx="74" cy="80" r="3.8" className="sp-ink" />
-          <circle cx="96" cy="80" r="3.8" className="sp-ink" />
-          <path d="M79 93h12" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
+        <path d="M70 108Q48 111 42 132L49 150L52 172Q85 180 118 172L121 150L128 132Q122 111 100 108Q85 120 70 108Z" className="sp-shirt" />
+        <path d="M66 110q19 27 38 0q-4 17-19 18t-19-18Z" className="sp-fold" />
+        <path d="M62 163l8-17h30l8 17M53 167q32 7 64 0M79 126l-3 22M91 126l3 22M53 147q7 5 6 14" className="sp-seam" />
+        <path d="M119 134q2 18-2 34" className="sp-rim" />
+        <g className="sp-arm-r">
+          <Arm from={[120, 132]} elbow={[131, 158]} to={[132, 183]} tone="sp-limb">
+            <rect x="125" y="183" width="14" height="24" rx="4" className="sp-mini-phone" />
+            <rect x="127" y="186" width="10" height="18" rx="2" className="sp-mini-screen" />
+            <Hand x={132} y={185} turn={-90} />
+          </Arm>
         </g>
-        <g className="sp-face sp-face-sad">
-          <path d="M64 68l13-6M106 68l-13-6" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-          <circle cx="74" cy="78" r="3.8" className="sp-ink" />
-          <circle cx="96" cy="78" r="3.8" className="sp-ink" />
-          <path d="M77 95q8-8 16 0" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-          <path d="M65 84c3.6 5.6 3.6 10 0 14.6-3.6-4.6-3.6-9 0-14.6Z" className="sp-tear" />
-        </g>
-        <g className="sp-face sp-face-curious">
-          <path d="M66 61q7-6 13-1M92 64q6-3 13 0" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-          <circle cx="76" cy="74" r="4.4" className="sp-ink" />
-          <circle cx="98" cy="74" r="4.4" className="sp-ink" />
-          <ellipse cx="86" cy="91" rx="4.5" ry="5.5" className="sp-ink" />
-        </g>
-        <g className="sp-face sp-face-happy">
-          <path d="M66 62q7-6 13-1M92 61q6-5 13 1" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-          <circle cx="74" cy="74" r="5" className="sp-ink" />
-          <circle cx="96" cy="74" r="5" className="sp-ink" />
-          <circle cx="75.8" cy="72" r="1.7" className="sp-spark" />
-          <circle cx="97.8" cy="72" r="1.7" className="sp-spark" />
-          <path d="M73 86q12 18 24 0Z" className="sp-ink" />
-        </g>
-      </g>
+        <path d="M76 98h18v18q-9 8-18 0Z" className="sp-skin-shade" />
 
-      {/* right arm holding the phone up while he looks down at it */}
-      <g className="sp-arm-hold">
-        <path d="M126 148c15 15 8 34-20 28" className="sp-limb" strokeLinecap="round" />
-        <rect x="88" y="149" width="20" height="33" rx="5" className="sp-mini-phone" />
-        <rect x="91" y="153" width="14" height="24" rx="2" className="sp-mini-screen" />
-        <circle cx="106" cy="176" r="8" className="sp-skin" />
-      </g>
+        <g className="sp-listener-head">
+          <path d={HEAD} className="sp-skin" />
+          <ellipse cx="62" cy="86" rx="7" ry="4" className="sp-blush" />
+          <ellipse cx="108" cy="86" rx="7" ry="4" className="sp-blush" />
+          <path d={NOSE} className="sp-seam" />
+          <path d="M46 72C38 38 58 18 88 20c28 0 46 22 35 54q-2-16-11-24q-12 6-26 3q10-5 12-11q-16 16-36 13q-10 5-16 17Z" className="sp-hair" />
+          <path d="M98 42Q86 57 62 55Q78 52 84 41ZM112 50q6 8 11 24q4-22-8-37q3 9-3 13ZM46 72q-2-20 11-35q-5 13 5 18q-10 5-16 17Z" className="sp-lock" />
+          <path d="M57 40Q68 25 88 26M62 49q20-3 32-19M100 29q15 8 19 26M75 51q15-5 22-17" className="sp-strand" />
+          <path d="M99 22q-4 10-1 20M68 34q9-8 22-7M106 40q8 7 10 17" className="sp-part" />
+          <path d="M66 37q2-15 22-15-12 5-9 13Z" className="sp-hair sp-tuft" />
+          <path d="M46 60C44 10 126 10 124 60" className="sp-line" strokeWidth="8" />
+          <path d="M51 44Q62 23 85 22T119 44" className="sp-hair-shine" />
+          {[38, 116].map((x) => (
+            <g key={x}>
+              <rect x={x} y="54" width="16" height="32" rx="8" className="sp-shirt" />
+              <rect x={x === 38 ? 50 : 114} y="58" width="6" height="24" rx="3" className="sp-mini-phone" />
+              <circle cx={x === 38 ? 45 : 125} cy="70" r="4.5" className="sp-ring" />
+            </g>
+          ))}
 
-      <g className="sp-sigh">
-        <circle cx="44" cy="100" r="7" className="sp-sigh-dot" />
-        <circle cx="31" cy="92" r="4.8" className="sp-sigh-dot" />
-        <circle cx="21" cy="84" r="3" className="sp-sigh-dot" />
+          <g className="sp-face sp-face-neutral">
+            <path d="M65 73q8 6 15 0M91 73q7 6 15 0M66 63q6-3 12-1M93 62q6-2 12 1M77 93q8 5 16 0" className="sp-line" strokeWidth="2.8" />
+          </g>
+          <g className="sp-face sp-face-look">
+            <Eye x={73} y={75} dy={3} />
+            <Eye x={98} y={75} dy={3} />
+            <path d="M79 94q6 2 12 0" className="sp-line" strokeWidth="2.8" />
+          </g>
+          <g className="sp-face sp-face-sad">
+            <Eye x={73} y={77} dy={2} />
+            <Eye x={98} y={77} dy={2} />
+            <path d="M64 68q9-1 15-8M107 68q-9-1-15-8M77 97q8-8 16 0" className="sp-line" strokeWidth="3" />
+            <path d="M66 86c4 6 4 10 0 13-4-3-4-7 0-13Z" className="sp-tear" />
+          </g>
+          <g className="sp-face sp-face-curious">
+            <Eye x={75} y={74} r={5.5} />
+            <Eye x={100} y={74} r={5.5} />
+            <path d="M66 59q8-7 16-2M93 63q7-4 14 0" className="sp-line" strokeWidth="3" />
+            <ellipse cx="87" cy="95" rx="4" ry="5" className="sp-ink" />
+          </g>
+          <g className="sp-face sp-face-happy">
+            <Eye x={73} y={73} r={5.5} />
+            <Eye x={98} y={73} r={5.5} />
+            <path d="M65 59q8-7 15-2M91 57q8-5 15 2" className="sp-line" strokeWidth="3" />
+            <path d="M72 89q13 5 27 0q-3 16-13 16t-14-16Z" fill="#5a2338" />
+            <path d="M75 91q11 3 21 0l-2 4H77Z" fill="#fff" />
+            <path d="M79 101q7-6 14 0q-7 6-14 0Z" fill="#f07f8c" />
+          </g>
+        </g>
+
+        <g className="sp-arm-hold">
+          <circle cx="98" cy="159" r="27" className="sp-alert" />
+          <Arm from={[120, 132]} elbow={[134, 164]} to={[111, 168]} tone="sp-limb">
+            <rect x="88" y="143" width="20" height="33" rx="5" className="sp-mini-phone" />
+            <rect x="91" y="147" width="14" height="24" rx="2" className="sp-mini-screen" />
+            <Grip x={108} y={166} />
+          </Arm>
+        </g>
+        <g className="sp-sigh">
+          <circle cx="44" cy="100" r="7" className="sp-sigh-dot" />
+          <circle cx="31" cy="92" r="4.8" className="sp-sigh-dot" />
+          <circle cx="21" cy="84" r="3" className="sp-sigh-dot" />
+        </g>
       </g>
     </svg>
   )
 }
 
-/** Second boy: bun hair, glasses, bag, an arm reaching to the phone. */
+/** Second boy: jacket, tied bun, glasses, crossbody bag and a hand around the phone. */
 function FriendFigure() {
   return (
     <svg viewBox="0 0 194 230" className="h-full w-full overflow-visible" fill="none" aria-hidden="true">
       <g transform="translate(-30 0)">
-      <g className="sp-leg sp-friend-leg-l">
-        <path d="M126 188l-5 30" className="sp-pants-line" strokeLinecap="round" />
-        <ellipse cx="118" cy="222" rx="12" ry="6" className="sp-shoe" />
-      </g>
-      <g className="sp-leg sp-friend-leg-r">
-        <path d="M168 188l5 30" className="sp-pants-line" strokeLinecap="round" />
-        <ellipse cx="176" cy="222" rx="12" ry="6" className="sp-shoe" />
-      </g>
+        <Leg x={134} out={-1} flip className="sp-friend-leg-l" />
+        <Leg x={170} out={1} flip className="sp-friend-leg-r" />
+        <path d="M126 164H178L177 184Q165 188 152 180Q139 188 127 184Z" className="sp-pelvis" />
+        <g className="sp-upper">
+          <g className="sp-friend-wave">
+            <Arm from={[182, 132]} elbow={[204, 140]} to={[209, 113]} tone="sp-limb2">
+              <Hand x={209} y={111} turn={90} />
+            </Arm>
+          </g>
+          <path d="M137 108Q114 111 108 133L116 150L119 172Q152 180 185 172L188 150L196 133Q190 111 167 108Q152 120 137 108Z" className="sp-shirt2" />
+          <path d="M137 108l15 24l15-24l8 6l-12 27l-11-9l-11 9l-12-27Z" className="sp-fold" />
+          <path d="M152 134v40M125 156h17M162 156h17M120 167q32 8 64 0" className="sp-seam" />
+          <path d="M186 134q2 18-2 34" className="sp-rim" />
+          <path d="M129 112Q146 139 168 153M187 152Q188 130 177 111" className="sp-bag-strap" />
+          <rect x="160" y="149" width="32" height="28" rx="9" className="sp-bag" />
+          <path d="M161 159q15 8 30 0M176 163v6" className="sp-seam" />
 
-      <g className="sp-friend-wave">
-        <path d="M180 148c15-14 26-31 30-48" className="sp-limb2" strokeLinecap="round" />
-        <circle cx="212" cy="93" r="10" className="sp-skin" />
-      </g>
-
-      <path d="M96 196v-50c0-26 23-44 55-44 31 0 54 18 54 44v50Z" className="sp-shirt2" />
-      <path d="M114 136c10-12 24-18 39-19" className="sp-shirt2-shine" strokeLinecap="round" />
-      <path d="M146 108l26 64" className="sp-bag-strap" strokeLinecap="round" />
-      <rect x="160" y="160" width="34" height="26" rx="8" className="sp-bag" />
-      <rect x="170" y="168" width="14" height="4" rx="2" className="sp-shirt2" />
-
-      <rect x="142" y="98" width="20" height="24" rx="9" className="sp-skin-shade" />
-      <circle cx="152" cy="70" r="37" className="sp-skin" />
-      <ellipse cx="129" cy="84" rx="6.5" ry="4" className="sp-blush" />
-      <ellipse cx="175" cy="84" rx="6.5" ry="4" className="sp-blush" />
-      <path
-        d="M115 66c1-23 17-39 37-39 21 0 37 16 38 39-8-13-21-19-36-19-14 0-28 5-39 19Z"
-        className="sp-hair"
-      />
-      <circle cx="182" cy="28" r="13" className="sp-hair" />
-      <path d="M176 24c4-3 9-3 12 0" className="sp-hair-shine" strokeLinecap="round" />
-      <circle cx="139" cy="74" r="12" className="sp-glass" />
-      <circle cx="165" cy="74" r="12" className="sp-glass" />
-      <path d="M151 73h3M127 71l-8-4M177 71l7-4" className="sp-glass-line" strokeLinecap="round" />
-      <circle cx="139" cy="75" r="4.2" className="sp-ink" />
-      <circle cx="165" cy="75" r="4.2" className="sp-ink" />
-      <path d="M140 90q12 11 24 0" className="sp-line" strokeWidth="3.2" strokeLinecap="round" />
-
-      <g className="sp-friend-arm">
-        <path d="M116 148 56 118" className="sp-limb2" strokeLinecap="round" />
-        <circle cx="46" cy="113" r="11" className="sp-skin" />
-      </g>
-      <path d="M208 52l4 9.5 9.5 4-9.5 4-4 9.5-4-9.5-9.5-4 9.5-4Z" className="sp-spark sp-friend-spark" />
+          <path d="M143 98h18v18q-9 8-18 0Z" className="sp-skin-shade" />
+          <g className="sp-bun">
+            <circle cx="182" cy="28" r="14" className="sp-hair" />
+            <path d="M174 24q8-8 17 0M177 33q7 4 12-3" className="sp-hair-shine" />
+            <path d="M175 24q10-10 15 1q1 10-11 9q-6-4 0-9" className="sp-strand" />
+            <path d="M171 34l10 8" className="sp-tie" />
+          </g>
+          <g transform="translate(67 0)">
+            <path d={HEAD} className="sp-skin" />
+            <ellipse cx="121" cy="76" rx="6" ry="9" className="sp-skin-shade" />
+            <ellipse cx="62" cy="87" rx="7" ry="4" className="sp-blush" />
+            <ellipse cx="108" cy="87" rx="7" ry="4" className="sp-blush" />
+            <path d={NOSE} className="sp-seam" />
+            <path d="M47 72C40 38 60 20 87 21c29 0 46 21 36 53q-4-19-13-28q-18 9-36 1q-16 6-27 25Z" className="sp-hair" />
+            <path d="M74 47q18 5 36-1q-16-6-20-19q-4 13-16 20ZM48 66q-3 15 5 26q-1-15 6-31Z" className="sp-lock" />
+            <path d="M55 53Q68 28 110 28M67 44q18-16 46-13M92 46q16-6 24-14M121 62q2-15-6-27" className="sp-strand" />
+            <path d="M75 46q12-8 15-19M60 40q10-12 24-13" className="sp-part" />
+            <g className="sp-blink">
+              <Eye x={72} y={75} r={4.2} />
+              <Eye x={98} y={75} r={4.2} />
+            </g>
+            <circle cx="72" cy="75" r="12" className="sp-glass" />
+            <circle cx="98" cy="75" r="12" className="sp-glass" />
+            <path d="M84 73h2M60 72l-10-3M110 72l11-3" className="sp-glass-line" />
+            <path d="M64 70l7-5M90 70l7-5" className="sp-glint" />
+            <g className="sp-mood-calm">
+              <path d="M65 60q7-5 14-1M91 59q7-4 14 1" className="sp-line" strokeWidth="2.8" />
+              <path d="M74 92q11 14 23 0q-11 5-23 0Z" className="sp-ink" />
+            </g>
+            <g className="sp-mood-joy">
+              <path d="M64 58q8-8 16-2M90 56q8-6 16 2" className="sp-line" strokeWidth="3" />
+              <path d="M72 89q13 5 27 0q-2 17-13 17t-14-17Z" fill="#5a2338" />
+              <path d="M75 91q11 3 21 0l-2 4H77Z" fill="#fff" />
+              <path d="M79 102q7-6 14 0q-7 5-14 0Z" fill="#f07f8c" />
+              <path d="M52 56l2 5 5 2-5 2-2 5-2-5-5-2 5-2ZM121 88l2 4 4 2-4 2-2 4-2-4-4-2 4-2Z" className="sp-spark" />
+            </g>
+          </g>
+          <g className="sp-friend-arm">
+            <Arm from={[122, 133]} elbow={[96, 167]} to={[67, 152]} tone="sp-limb2">
+              <Grip x={58} y={146} />
+            </Arm>
+          </g>
+          <path d="M208 52l4 9.5 9.5 4-9.5 4-4 9.5-4-9.5-9.5-4 9.5-4Z" className="sp-spark sp-friend-spark" />
+        </g>
       </g>
     </svg>
   )
@@ -219,6 +360,8 @@ function FriendFigure() {
 export function SplashScreen({ hold = false }: { hold?: boolean }) {
   const t = useT()
   const accent = useSettings((s) => s.accent)
+  // Decide first-entry vs. reload once, before any story clock starts, so the first paint is final.
+  const [mode] = useState<SplashMode>(() => (readStorySeen() ? 'mini' : 'story'))
   const [reduced, setReduced] = useState(prefersReducedMotion)
   const [step, setStep] = useState(0)
   const [phase, setPhase] = useState<Phase>('shown')
@@ -227,6 +370,8 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
   const [zoomVars, setZoomVars] = useState<CSSProperties>()
   /** Time left in the current beat, kept only while it is paused. */
   const leftRef = useRef<number | null>(null)
+  /** Time left on the compact reload splash, kept while hold / hidden pauses it. */
+  const miniLeftRef = useRef<number | null>(null)
   const beat = STORY[step][0]
   const rootRef = useRef<HTMLDivElement>(null)
   const screenRef = useRef<HTMLDivElement>(null)
@@ -290,9 +435,9 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
     return () => document.removeEventListener('visibilitychange', onChange)
   }, [])
 
-  // The only story clock: one timeout for the beat on screen.
+  // The only full-story clock: one timeout for the beat on screen.
   useEffect(() => {
-    if (reduced || settled || hidden) return
+    if (mode !== 'story' || reduced || settled || hidden) return
     const duration = leftRef.current ?? STORY[step][1]
     const from = performance.now()
     let fired = false
@@ -303,28 +448,63 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
         setSettled(true)
         return
       }
-      if (next[0] === 'zoom') setZoomVars(measureZoom())
+      if (next[0] === 'focus') setZoomVars(measureZoom())
       setStep(step + 1)
     }, duration)
     return () => {
       window.clearTimeout(timer)
       leftRef.current = fired ? null : Math.max(0, duration - (performance.now() - from))
     }
-  }, [step, reduced, settled, hidden, measureZoom])
+  }, [mode, step, reduced, settled, hidden, measureZoom])
 
   // Reduced motion: a short static brand instead of the story.
   useEffect(() => {
-    if (!reduced) return
+    if (mode !== 'story' || !reduced) return
     const timer = window.setTimeout(() => setSettled(true), REDUCED_HOLD_MS)
     return () => window.clearTimeout(timer)
-  }, [reduced])
+  }, [mode, reduced])
+
+  // Compact reload splash clock: pauses while hidden or held, then resumes the time left.
+  useEffect(() => {
+    if (mode !== 'mini' || phase !== 'shown' || hold) return
+    const duration = reduced ? MINI_REDUCED_HOLD_MS : MINI_HOLD_MS
+    if (miniLeftRef.current === null) miniLeftRef.current = duration
+    if (hidden) return
+    const remaining = miniLeftRef.current
+    const from = performance.now()
+    let fired = false
+    const timer = window.setTimeout(() => {
+      fired = true
+      miniLeftRef.current = null
+      setPhase('closing')
+    }, remaining)
+    return () => {
+      window.clearTimeout(timer)
+      if (!fired) miniLeftRef.current = Math.max(0, remaining - (performance.now() - from))
+    }
+  }, [mode, phase, hold, reduced, hidden])
 
   // Close only after the story: at once if the app is ready, otherwise after a bounded wait.
   useEffect(() => {
-    if (phase !== 'shown' || !settled) return
+    if (phase !== 'shown' || mode !== 'story' || !settled) return
     const timer = window.setTimeout(() => setPhase('closing'), hold ? HOLD_LIMIT_MS : 0)
     return () => window.clearTimeout(timer)
-  }, [phase, settled, hold])
+  }, [mode, phase, settled, hold])
+
+  // The compact splash also waits for auth, but never longer than the same bounded limit.
+  useEffect(() => {
+    if (mode !== 'mini' || phase !== 'shown' || !hold) return
+    const timer = window.setTimeout(() => {
+      miniLeftRef.current = null
+      setPhase('closing')
+    }, HOLD_LIMIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [mode, phase, hold])
+
+  // Mark the full story as seen only after it finished and starts closing.
+  useEffect(() => {
+    if (mode === 'story' && phase === 'closing') markStorySeen()
+  }, [mode, phase])
 
   useEffect(() => {
     if (phase !== 'closing') return
@@ -339,13 +519,35 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
       ref={rootRef}
       aria-hidden="true"
       data-beat={beat}
+      data-mode={mode}
       data-paused={hidden}
       style={{ ...zoomVars, '--color-accent': accent, backgroundColor: 'var(--color-canvas, #0E0E10)' } as CSSProperties}
       className={`splash-root pointer-events-none fixed inset-0 z-[100] overflow-hidden transition-opacity duration-[350ms] ease-out motion-reduce:transition-none ${
         phase === 'closing' ? 'opacity-0' : 'opacity-100'
       }`}
     >
-      {reduced ? (
+      {mode === 'mini' ? (
+        <div className="splash-mini relative flex h-full w-full flex-col items-center justify-center overflow-hidden px-6">
+          <div aria-hidden="true" className="splash-ambient">
+            <span className="splash-glow splash-glow-mini" />
+          </div>
+          <div className="splash-mini-card relative z-10 flex min-w-0 flex-col items-center">
+            <span aria-hidden="true" className="splash-mini-mark">
+              <span className="splash-mini-bars">
+                {[0, 1, 2, 3].map((bar) => (
+                  <span
+                    key={bar}
+                    className="splash-mini-bar"
+                    style={{ animationDelay: `${-bar * 130}ms` }}
+                  />
+                ))}
+              </span>
+            </span>
+            <span className="splash-mini-word">{BRAND}</span>
+            <span aria-hidden="true" className="splash-mini-line" />
+          </div>
+        </div>
+      ) : reduced ? (
         <div className="relative flex h-full flex-col items-center justify-center px-6">
           <p className="font-mono text-sm font-semibold uppercase tracking-[0.42em] text-fg">{BRAND}</p>
           <span className="mt-4 block h-[2px] w-16 rounded-full bg-accent/80" />
@@ -353,6 +555,11 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
       ) : (
         <>
           <div className="splash-world absolute inset-0 grid place-items-center">
+            <span className="splash-sky">
+              {[1, 2, 3, 4, 5].map((dot) => (
+                <span key={dot} className="splash-mote" />
+              ))}
+            </span>
             <div className="splash-stage">
             {/* Subscription-ended bubble. */}
             <div className="splash-cue splash-cue-end absolute inset-x-0 z-20 flex justify-center">
@@ -384,6 +591,7 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
                 </div>
 
               <div className="splash-friend">
+                <span className="splash-beam" />
                 <div className="splash-phone">
                   <div ref={screenRef} className="splash-screen">
                     <div className="splash-app">
