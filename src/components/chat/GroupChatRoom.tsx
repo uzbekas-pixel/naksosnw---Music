@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,17 +9,20 @@ import {
   type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type TouchEvent as ReactTouchEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import {
   BackIcon,
   CheckIcon,
   EmojiIcon,
   ImageIcon,
-  MoreVerticalIcon,
   SendIcon,
 } from '@/components/icons-extra'
 import {
   ChevronDownIcon,
+  ChevronUpIcon,
   CloseIcon,
   MicIcon,
   NextIcon,
@@ -28,12 +32,17 @@ import {
   PrevIcon,
   SearchIcon,
   TrashIcon,
+  UsersIcon,
 } from '@/components/icons'
+import { AppleEmoji } from '@/components/chat/AppleEmoji'
 import { ChatWallpaperModal } from '@/components/chat/ChatWallpaperModal'
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog'
 import { EmojiPicker } from '@/components/chat/EmojiPicker'
 import { QUICK_REACTIONS } from '@/components/chat/emojiData'
+import { GroupCallModal } from '@/components/chat/GroupCallModal'
+import { GroupHeaderMenu } from '@/components/chat/GroupHeaderMenu'
 import { GroupInfoPanel } from '@/components/chat/GroupInfoPanel'
+import { GroupQueueDialog } from '@/components/chat/GroupQueueDialog'
 import { ImageLightbox } from '@/components/chat/ImageLightbox'
 import { MessageText, PreviewText } from '@/components/chat/MessageText'
 import { VoiceWaveform } from '@/components/chat/VoiceWaveform'
@@ -53,10 +62,12 @@ import {
   type ChatWallpaper,
 } from '@/services/chatWallpaper'
 import {
+  deleteGroup,
   deleteGroupMessages,
   editGroupMessage,
   fetchGroupById,
   fetchGroupMessages,
+  leaveGroup,
   restoreGroupMessages,
   rowToGroupMessage,
   sendGroupMessage,
@@ -87,6 +98,14 @@ interface RoomToast {
 
 const MAX_GROUP_IMAGE_BYTES = 20 * 1024 * 1024
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const GROUP_TYPING_TTL_MS = 4500
+const GROUP_TYPING_SEND_MS = 1000
+const GROUP_TYPING_IDLE_MS = 2600
+const GROUP_VOICE_SPEEDS: readonly number[] = [1, 1.5, 2]
+
+function voiceSpeedLabel(rate: number): string {
+  return `${rate}x`
+}
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -121,6 +140,7 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const previewAudioRef = useRef<HTMLAudioElement>(null)
   const voiceAudioRef = useRef<HTMLAudioElement>(null)
+  const voiceRateRef = useRef(1)
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(true)
@@ -129,7 +149,6 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
   const [replyTo, setReplyTo] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [emojiOpen, setEmojiOpen] = useState(false)
-  const [reactionFor, setReactionFor] = useState<string | null>(null)
   const [pendingImage, setPendingImage] = useState<string | null>(null)
   const [pendingVoice, setPendingVoice] = useState<ChatMessage['voice'] | null>(null)
   const [recording, setRecording] = useState(false)
@@ -138,19 +157,38 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
   const [previewTime, setPreviewTime] = useState(0)
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null)
   const [voiceTime, setVoiceTime] = useState(0)
+  const [voiceRate, setVoiceRate] = useState(1)
   const [error, setError] = useState<TKey | null>(null)
   const [toast, setToast] = useState<RoomToast | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [infoOpen, setInfoOpen] = useState(false)
   const [wallpaperOpen, setWallpaperOpen] = useState(false)
+  const [queueOpen, setQueueOpen] = useState(false)
+  const [groupConfirm, setGroupConfirm] = useState<'leave' | 'delete' | 'clear' | null>(null)
+  const [callOpen, setCallOpen] = useState(false)
+  const [groupBusy, setGroupBusy] = useState(false)
+  const [groupError, setGroupError] = useState<TKey | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [ctxExpanded, setCtxExpanded] = useState(false)
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [selectBusy, setSelectBusy] = useState(false)
   const [wallpaper, setWallpaper] = useState<ChatWallpaper>(() => readChatWallpaper(`group:${group.id}`))
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<ChatMessage | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<TKey | null>(null)
-  const [duckMusic, setDuckMusic] = useState(true)
+  const [duckMusic] = useState(true)
+  const [typers, setTypers] = useState<Record<string, number>>({})
 
+  const typingChannelRef = useRef<RealtimeChannel | null>(null)
+  const typingSentRef = useRef(false)
+  const typingLastSentRef = useRef(0)
+  const typingIdleRef = useRef<number | null>(null)
+  const longPressRef = useRef<number | null>(null)
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null)
+  const ctxMenuRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -159,7 +197,8 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
   const recIntervalRef = useRef<number | null>(null)
 
   const me = group.members.find((member) => member.userId === selfId)
-  const isAdmin = me?.role === 'owner' || me?.role === 'admin' || group.ownerId === selfId
+  const isOwner = me?.role === 'owner' || group.ownerId === selfId
+  const isAdmin = isOwner || me?.role === 'admin'
   const adminIds = useMemo(
     () => group.members.filter((member) => member.role === 'owner' || member.role === 'admin').map((member) => member.userId),
     [group.members],
@@ -168,13 +207,13 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
 
   const showToast = useCallback((next: RoomToast) => {
     setToast(next)
-  }, [])
+  }, [setToast])
 
   const handleCallNotice = useCallback(
     (key: TKey) => {
       setToast({ tone: 'info', key })
     },
-    [],
+    [setToast],
   )
 
   const session = useGroupSession(group.id, selfId, selfName, canControl, adminIds, group.playbackMode)
@@ -277,6 +316,104 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     }
   }, [group.id, selfId, onGroupChange, onRemoved])
 
+  // Group typing signal over Supabase realtime broadcast (best-effort, TTL-expired).
+  useEffect(() => {
+    const client = supabase
+    if (!client || !selfId || !group.id) return
+    let disposed = false
+    const channel = client.channel(`group-typing:${group.id}`, {
+      config: { broadcast: { self: false } },
+    })
+    typingChannelRef.current = channel
+    channel
+      .on('broadcast', { event: 'typing' }, (message: { payload?: unknown }) => {
+        if (disposed) return
+        const payload = message?.payload as { userId?: unknown; typing?: unknown } | undefined
+        if (!payload || typeof payload.userId !== 'string' || typeof payload.typing !== 'boolean') return
+        const userId = payload.userId
+        if (userId === selfId) return
+        setTypers((prev) => {
+          if (payload.typing) return { ...prev, [userId]: Date.now() }
+          if (!(userId in prev)) return prev
+          const next = { ...prev }
+          delete next[userId]
+          return next
+        })
+      })
+      .subscribe(() => undefined)
+    const prune = window.setInterval(() => {
+      const now = Date.now()
+      setTypers((prev) => {
+        const entries = Object.entries(prev).filter(([, at]) => now - at < GROUP_TYPING_TTL_MS)
+        return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries)
+      })
+    }, 1500)
+    return () => {
+      disposed = true
+      window.clearInterval(prune)
+      if (typingIdleRef.current !== null) {
+        window.clearTimeout(typingIdleRef.current)
+        typingIdleRef.current = null
+      }
+      if (typingSentRef.current) {
+        typingSentRef.current = false
+        try {
+          void channel
+            .send({ type: 'broadcast', event: 'typing', payload: { userId: selfId, typing: false, sentAt: Date.now() } })
+            .catch(() => undefined)
+        } catch {
+          // Best-effort stop signal during channel teardown.
+        }
+      }
+      typingChannelRef.current = null
+      setTypers({})
+      void client.removeChannel(channel).catch(() => undefined)
+    }
+  }, [group.id, selfId])
+
+  const broadcastTyping = useCallback(
+    (typing: boolean) => {
+      const channel = typingChannelRef.current
+      if (!channel || !selfId) return
+      try {
+        void channel
+          .send({ type: 'broadcast', event: 'typing', payload: { userId: selfId, typing, sentAt: Date.now() } })
+          .catch(() => undefined)
+      } catch {
+        // Best-effort signal.
+      }
+    },
+    [selfId],
+  )
+
+  const stopGroupTyping = useCallback(() => {
+    if (typingIdleRef.current !== null) {
+      window.clearTimeout(typingIdleRef.current)
+      typingIdleRef.current = null
+    }
+    if (typingSentRef.current) {
+      typingSentRef.current = false
+      typingLastSentRef.current = 0
+      broadcastTyping(false)
+    }
+  }, [broadcastTyping])
+
+  const notifyGroupTyping = useCallback(() => {
+    if (!selfId) return
+    const now = Date.now()
+    if (!typingSentRef.current || now - typingLastSentRef.current >= GROUP_TYPING_SEND_MS) {
+      typingLastSentRef.current = now
+      typingSentRef.current = true
+      broadcastTyping(true)
+    }
+    if (typingIdleRef.current !== null) window.clearTimeout(typingIdleRef.current)
+    typingIdleRef.current = window.setTimeout(() => {
+      typingIdleRef.current = null
+      typingSentRef.current = false
+      broadcastTyping(false)
+    }, GROUP_TYPING_IDLE_MS)
+  }, [broadcastTyping, selfId])
+
   // Keep the newest message in view on load/send.
   useEffect(() => {
     if (loading) return
@@ -324,6 +461,48 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     }
   }, [cleanupRecorder])
 
+  // Close the message context menu on outside press, Escape, scroll or resize.
+  useEffect(() => {
+    if (!ctxMenu) return
+    const close = () => setCtxMenu(null)
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (ctxMenuRef.current?.contains(event.target as Node)) return
+      close()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [ctxMenu])
+
+  // Keep the context menu inside the viewport, including when the emoji picker expands.
+  useLayoutEffect(() => {
+    if (!ctxMenu || !ctxMenuRef.current) return
+    const el = ctxMenuRef.current
+    const rect = el.getBoundingClientRect()
+    const margin = 8
+    const left = Math.max(margin, Math.min(ctxMenu.x, window.innerWidth - rect.width - margin))
+    const top = Math.max(margin, Math.min(ctxMenu.y, window.innerHeight - rect.height - margin))
+    el.style.left = `${left}px`
+    el.style.top = `${top}px`
+  }, [ctxMenu, ctxExpanded])
+
+  // Clear a pending long-press timer on unmount.
+  useEffect(() => {
+    return () => {
+      if (longPressRef.current !== null) window.clearTimeout(longPressRef.current)
+    }
+  }, [])
+
   // Pause voice-note playback when the main music player starts, like Direct chat.
   useEffect(() => {
     if (playerStatus !== 'playing') return
@@ -370,12 +549,31 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     }
   }
 
+  const shareCurrentTrack = () => {
+    if (!nowTrack) return
+    const message: ChatMessage = {
+      id: newId(),
+      from: 'me',
+      senderId: selfId,
+      createdAt: Date.now(),
+      status: 'pending',
+      kind: 'track',
+      track: { ...nowTrack },
+    }
+    void deliverMessage(message)
+  }
+
+  const jumpToFirstMessage = () => {
+    const el = listRef.current
+    if (el) el.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   const resetComposer = () => {
+    stopGroupTyping()
     setText('')
     setReplyTo(null)
     setEditingId(null)
     setEmojiOpen(false)
-    setReactionFor(null)
     setPendingImage(null)
     setPendingVoice(null)
     setError(null)
@@ -473,7 +671,7 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     const withoutOwn = previous.filter((item) => item !== own)
     const next: ChatReaction[] = same ? withoutOwn : [...withoutOwn, { emoji, from: 'me', userId: selfId }]
     patchMessage(message.id, { reactions: next })
-    setReactionFor(null)
+    setCtxMenu(null)
     try {
       await updateGroupMessageRemote(group.id, selfId, message.id, { reactions: next })
     } catch {
@@ -690,12 +888,144 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     stopPreview()
     audio.src = message.voice.dataUrl
     audio.currentTime = 0
+    audio.playbackRate = voiceRateRef.current
     setVoiceTime(0)
     try {
       await audio.play()
       setPlayingVoiceId(message.id)
     } catch {
       if (aliveRef.current) setError('chat.recordFailed')
+    }
+  }
+
+  const cycleVoiceRate = () => {
+    const currentIndex = GROUP_VOICE_SPEEDS.findIndex((speed) => speed === voiceRateRef.current)
+    const next = GROUP_VOICE_SPEEDS[(currentIndex + 1) % GROUP_VOICE_SPEEDS.length]
+    voiceRateRef.current = next
+    setVoiceRate(next)
+    if (voiceAudioRef.current) voiceAudioRef.current.playbackRate = next
+  }
+
+  // --- Message context menu, long-press and selection ----------------------
+  const openMessageMenu = useCallback((id: string, x: number, y: number) => {
+    const menuWidth = 240
+    const menuHeight = 350
+    const vw = typeof window !== 'undefined' ? window.innerWidth : x
+    const vh = typeof window !== 'undefined' ? window.innerHeight : y
+    setCtxExpanded(false)
+    setCtxMenu({
+      id,
+      x: Math.max(8, Math.min(x, vw - menuWidth - 8)),
+      y: Math.max(8, Math.min(y, vh - menuHeight - 8)),
+    })
+  }, [])
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current)
+      longPressRef.current = null
+    }
+    longPressStartRef.current = null
+  }, [])
+
+  const onBubbleTouchStart = (event: ReactTouchEvent, id: string) => {
+    if (selectMode) return
+    const touch = event.touches[0]
+    if (!touch) return
+    cancelLongPress()
+    longPressStartRef.current = { x: touch.clientX, y: touch.clientY }
+    const point = { x: touch.clientX, y: touch.clientY }
+    longPressRef.current = window.setTimeout(() => {
+      longPressRef.current = null
+      longPressStartRef.current = null
+      openMessageMenu(id, point.x, point.y)
+    }, 500)
+  }
+
+  const onBubbleTouchMove = (event: ReactTouchEvent) => {
+    const start = longPressStartRef.current
+    const touch = event.touches[0]
+    if (!start || !touch) return
+    if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) cancelLongPress()
+  }
+
+  const copyMessage = async (message: ChatMessage) => {
+    setCtxMenu(null)
+    const value = message.text ?? ''
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      showToast({ tone: 'success', key: 'chat.copied' })
+    } catch {
+      showToast({ tone: 'error', key: 'chat.groups.actionFailed' })
+    }
+  }
+
+  const enterSelectMode = (id: string) => {
+    setCtxMenu(null)
+    setSelectMode(true)
+    setSelectedIds(new Set([id]))
+  }
+
+  const toggleSelected = (id: string) => {
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelectedIds(next)
+    if (next.size === 0) setSelectMode(false)
+  }
+
+  const cancelSelectMode = () => {
+    setSelectMode(false)
+    setSelectedIds(new Set())
+  }
+
+  const deleteSelectedMessages = async () => {
+    if (selectBusy || selectedIds.size === 0) return
+    const ids = [...selectedIds]
+    setSelectBusy(true)
+    try {
+      await deleteGroupMessages(group.id, ids)
+      if (!aliveRef.current) return
+      setMessages((prev) => prev.filter((item) => !ids.includes(item.id)))
+      cancelSelectMode()
+      showToast({ tone: 'success', key: 'chat.groups.msgDeleted' })
+    } catch {
+      if (aliveRef.current) showToast({ tone: 'error', key: 'chat.groups.actionFailed' })
+    } finally {
+      if (aliveRef.current) setSelectBusy(false)
+    }
+  }
+
+  const confirmGroupLifecycle = async () => {
+    if (!groupConfirm || groupBusy) return
+    setGroupBusy(true)
+    setGroupError(null)
+    try {
+      if (groupConfirm === 'clear') {
+        const targets = isAdmin
+          ? messages
+          : messages.filter((item) => item.from === 'me' || item.senderId === selfId)
+        const ids = targets.map((item) => item.id)
+        if (ids.length > 0) await deleteGroupMessages(group.id, ids)
+        if (!aliveRef.current) return
+        const removed = new Set(ids)
+        setMessages((prev) => prev.filter((item) => !removed.has(item.id)))
+        setGroupConfirm(null)
+        showToast({ tone: 'success', key: 'chat.groups.historyCleared' })
+        return
+      }
+      if (groupConfirm === 'delete') await deleteGroup(group.id)
+      else await leaveGroup(group.id, selfId)
+      if (!aliveRef.current) return
+      setGroupConfirm(null)
+      onRemoved(group.id, groupConfirm === 'delete' ? 'deleted' : 'left')
+    } catch {
+      if (aliveRef.current) {
+        setGroupError(groupConfirm === 'delete' ? 'chat.groups.deleteFailed' : 'chat.groups.leaveFailed')
+      }
+    } finally {
+      if (aliveRef.current) setGroupBusy(false)
     }
   }
 
@@ -720,6 +1050,16 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
   const replyTarget = replyTo ? messages.find((item) => item.id === replyTo) : undefined
   const editingTarget = editingId ? messages.find((item) => item.id === editingId) : undefined
 
+  const typingLabel = useMemo(() => {
+    const names = Object.keys(typers)
+      .filter((id) => id !== selfId)
+      .map((id) => group.members.find((member) => member.userId === id)?.name?.trim())
+      .filter((name): name is string => Boolean(name))
+    if (names.length === 0) return null
+    if (names.length === 1) return t('chat.groups.typing', { name: names[0] })
+    return t('chat.groups.typingMany', { n: String(names.length) })
+  }, [group.members, selfId, t, typers])
+
   const senderName = (message: ChatMessage): string => {
     if (message.senderId === selfId || message.from === 'me') return t('chat.groups.you')
     return group.members.find((member) => member.userId === message.senderId)?.name ?? 'Listener'
@@ -730,12 +1070,14 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
     return writeChatWallpaper(`group:${group.id}`, next)
   }
 
-  const activeSpeaker = call.activeSpeakerId
-    ? call.participants.find((participant) => participant.userId === call.activeSpeakerId)
-    : null
-
   const roomStyle = wallpaper.id === 'custom' ? chatWallpaperStyle(wallpaper) : undefined
   const canSend = text.trim().length > 0 || Boolean(pendingImage) || Boolean(pendingVoice)
+  const hasComposerContent = text.length > 0 || Boolean(pendingImage) || Boolean(pendingVoice) || Boolean(editingId)
+  const ctxMessage = ctxMenu ? messages.find((item) => item.id === ctxMenu.id) ?? null : null
+  const ctxMine = Boolean(ctxMessage && (ctxMessage.from === 'me' || ctxMessage.senderId === selfId))
+  const ctxCanEdit = Boolean(ctxMessage && ctxMine && ctxMessage.kind === 'text' && ctxMessage.status !== 'failed')
+  const ctxCanPin = Boolean(ctxMessage && isAdmin)
+  const ctxCanDelete = Boolean(ctxMessage && (ctxMine || isAdmin))
 
   return (
     <div
@@ -753,87 +1095,179 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
         >
           <BackIcon size={18} />
         </button>
-        <button
-          type="button"
-          onClick={() => setInfoOpen(true)}
-          aria-label={t('chat.groups.info')}
-          title={t('chat.groups.info')}
-          className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-        >
-          <ProfileAvatar
-            name={group.name}
-            avatarUrl={group.avatar}
-            className="h-9 w-9 shrink-0 rounded-2xl text-sm ring-1 ring-line"
-            iconSize={15}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-semibold text-fg">{group.name}</span>
-            <span className="mt-0.5 block truncate text-[11px] text-dim">
-              {t('chat.groups.members', { n: group.members.length })}
+        {searchOpen ? (
+          <div className="relative min-w-0 flex-1">
+            <SearchIcon
+              size={14}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dim"
+            />
+            <input
+              autoFocus
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  setSearchOpen(false)
+                  setSearchQuery('')
+                }
+              }}
+              placeholder={t('chat.groups.searchPlaceholder')}
+              aria-label={t('chat.groups.searchPlaceholder')}
+              maxLength={80}
+              className="h-9 w-full min-w-0 rounded-full border border-line bg-base/50 pl-9 pr-3 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setInfoOpen(true)}
+            aria-label={t('chat.groups.info')}
+            title={t('chat.groups.info')}
+            className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            <ProfileAvatar
+              name={group.name}
+              avatarUrl={group.avatar}
+              className="h-9 w-9 shrink-0 rounded-2xl text-sm ring-1 ring-line"
+              iconSize={15}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-fg">{group.name}</span>
+              <span className="mt-0.5 block h-4 truncate text-[11px] leading-4 text-dim">
+                {typingLabel ? (
+                  <span className="text-[10px] font-medium text-accent">{typingLabel}</span>
+                ) : (
+                  t('chat.groups.members', { n: group.members.length })
+                )}
+              </span>
             </span>
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setSearchOpen((open) => !open)
-            if (searchOpen) setSearchQuery('')
-          }}
-          aria-label={t('chat.searchInChat')}
-          aria-pressed={searchOpen}
-          title={t('chat.searchInChat')}
-          className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9 ${
-            searchOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
-          }`}
-        >
-          <SearchIcon size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setWallpaperOpen(true)}
-          aria-label={t('chat.groups.wallpaper')}
-          title={t('chat.groups.wallpaper')}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9"
-        >
-          <NoteIcon size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setInfoOpen(true)}
-          aria-label={t('chat.groups.panel')}
-          title={t('chat.groups.panel')}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9"
-        >
-          <MoreVerticalIcon size={16} />
-        </button>
-      </div>
-
-      {searchOpen && (
-        <div className="mx-2 mt-2 flex min-w-0 shrink-0 items-center gap-2 rounded-2xl border border-line/70 bg-raised/90 px-3 py-1.5 sm:mx-3">
-          <SearchIcon size={14} className="shrink-0 text-dim" />
-          <input
-            autoFocus
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder={t('chat.groups.searchPlaceholder')}
-            aria-label={t('chat.groups.searchPlaceholder')}
-            maxLength={80}
-            className="h-9 min-w-0 flex-1 bg-transparent text-base text-fg placeholder:text-dim focus:outline-none sm:text-xs"
-          />
+          </button>
+        )}
+        {searchOpen ? (
           <button
             type="button"
             onClick={() => {
-              setSearchOpen(false)
-              setSearchQuery('')
+              if (searchQuery.trim()) setSearchQuery('')
+              else {
+                setSearchOpen(false)
+                setSearchQuery('')
+              }
             }}
             aria-label={t('chat.closeSearch')}
             title={t('chat.closeSearch')}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9"
           >
             <CloseIcon size={14} />
           </button>
-        </div>
-      )}
+        ) : selectMode ? (
+          <button
+            type="button"
+            disabled={selectBusy || selectedIds.size === 0}
+            onClick={() => void deleteSelectedMessages()}
+            aria-label={t('chat.deleteSelected')}
+            title={t('chat.deleteSelected')}
+            className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full border border-red-400/30 bg-red-500/10 px-2.5 text-[11px] font-semibold text-red-300 transition-colors hover:bg-red-500/20 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9"
+          >
+            <TrashIcon size={14} />
+            <span className="tnum">{selectedIds.size}</span>
+            <span className="whitespace-nowrap">{t('chat.delete')}</span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((open) => !open)
+                if (searchOpen) setSearchQuery('')
+              }}
+              aria-label={t('chat.searchInChat')}
+              aria-pressed={searchOpen}
+              title={t('chat.searchInChat')}
+              className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9 ${
+                searchOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
+              }`}
+            >
+              <SearchIcon size={16} />
+            </button>
+            {(call.joined || call.status === 'connecting' || call.participants.length > 0 || Boolean(call.error)) ? (
+              <button
+                type="button"
+                onClick={() => setCallOpen(true)}
+                aria-label={t('chat.groups.callIndicator')}
+                title={t('chat.groups.callIndicator')}
+                className="inline-flex h-11 shrink-0 items-center gap-1 rounded-full border border-line/70 bg-fg/[0.04] px-1 transition-colors hover:bg-fg/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9"
+              >
+                {call.participants.length > 0 ? (
+                  <>
+                    <span className="flex items-center -space-x-2">
+                      {call.participants.slice(0, 2).map((participant) => {
+                        const member = group.members.find((item) => item.userId === participant.userId)
+                        const speaking = call.activeSpeakerId === participant.userId
+                        return (
+                          <span
+                            key={participant.userId}
+                            className={`relative rounded-full ring-2 ${speaking ? 'ring-accent' : 'ring-raised'}`}
+                          >
+                            <ProfileAvatar
+                              name={participant.name}
+                              avatarUrl={member?.avatarUrl ?? null}
+                              className="h-7 w-7 rounded-full text-[10px]"
+                              iconSize={12}
+                            />
+                            {participant.muted && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-raised bg-red-400"
+                              />
+                            )}
+                          </span>
+                        )
+                      })}
+                    </span>
+                    {call.participants.length > 2 && (
+                      <span className="tnum px-0.5 text-[10px] font-semibold text-dim">
+                        +{call.participants.length - 2}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={`grid h-7 w-7 place-items-center rounded-full ${
+                      call.joined ? 'bg-emerald-500/15 text-emerald-400' : 'bg-accent/15 text-accent'
+                    }`}
+                  >
+                    <MicIcon size={13} />
+                  </span>
+                )}
+              </button>
+            ) : (
+              <GroupHeaderMenu
+                callJoined={call.joined}
+                callConnecting={false}
+                isOwner={isOwner}
+                shareTrackDisabled={!nowTrack}
+                scrollFirstDisabled={messages.length === 0}
+                clearDisabled={messages.length === 0}
+                onOpenCall={() => {
+                  setCallOpen(true)
+                  if (!call.joined && call.status !== 'connecting') void call.join(me?.muted)
+                }}
+                onShareTrack={shareCurrentTrack}
+                onScrollToFirst={jumpToFirstMessage}
+                onClearHistory={() => {
+                  setGroupError(null)
+                  setGroupConfirm('clear')
+                }}
+                onRequestLifecycle={() => {
+                  setGroupError(null)
+                  setGroupConfirm(isOwner ? 'delete' : 'leave')
+                }}
+              />
+            )}
+          </>
+        )}
+      </div>
 
       {/* Group listening + voice call bars (in flow, never overlap composer or PlayerBar) */}
       <div className="mx-2 mt-2 flex min-w-0 shrink-0 flex-col gap-1.5 sm:mx-3">
@@ -841,7 +1275,13 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
           <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
             <NoteIcon size={14} />
           </span>
-          <span className="min-w-0 flex-1 basis-32">
+          <button
+            type="button"
+            onClick={() => setQueueOpen(true)}
+            aria-label={t('chat.groups.openQueue')}
+            title={t('chat.groups.openQueue')}
+            className="-m-1 min-w-0 flex-1 basis-32 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
             {stageTrack ? (
               <>
                 <span className="block truncate text-[10px] font-medium uppercase tracking-[0.1em] text-accent">
@@ -855,7 +1295,7 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                 </span>
                 {stageQueueLength > 1 && (
                   <span className="block truncate text-[10px] text-dim">
-                    {t('chat.groups.queueCount', { n: stageQueueLength })}
+                    {t('chat.groups.queueCount', { n: stageQueueLength })} · {t('chat.groups.openQueue')}
                   </span>
                 )}
               </>
@@ -867,7 +1307,7 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                 <span className="block truncate text-[11px] text-dim">{t('chat.groups.listenEmpty')}</span>
               </>
             )}
-          </span>
+          </button>
           {stageTrack && (
             <span aria-hidden="true" className="hidden h-9 w-9 shrink-0 overflow-hidden rounded-lg sm:block">
               <Artwork track={stageTrack} className="h-full w-full" />
@@ -905,14 +1345,6 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
               <NextIcon size={14} />
             </button>
           </span>
-          <button
-            type="button"
-            onClick={() => session.syncNow()}
-            title={!canControl ? t('chat.groups.listenViewOnly') : t('chat.groups.listenSync')}
-            className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-line/70 bg-fg/[0.03] px-3 text-[11px] font-semibold text-fg transition-colors hover:bg-fg/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:min-h-9"
-          >
-            {t('chat.groups.listenSync')}
-          </button>
           {!session.connected && (
             <span className="w-full min-w-0 truncate text-[10px] text-dim">{t('chat.groups.listenDisconnected')}</span>
           )}
@@ -921,119 +1353,6 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
           )}
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-line/70 bg-raised/95 px-2.5 py-2 shadow-[0_10px_26px_-22px_rgba(0,0,0,0.7)]">
-          <span
-            aria-hidden="true"
-            className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl border ${
-              call.joined ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-400' : 'border-line/70 bg-fg/[0.03] text-dim'
-            }`}
-          >
-            <MicIcon size={14} />
-          </span>
-          <span className="min-w-0 flex-1 basis-28">
-            <span className="block truncate text-[10px] font-medium uppercase tracking-[0.1em] text-dim">
-              {t('chat.groups.callTitle')}
-            </span>
-            <span className="block truncate text-[11px] text-fg" role="status" aria-live="polite">
-              {call.joined
-                ? activeSpeaker
-                  ? `${t('chat.groups.callSpeaking')}: ${activeSpeaker.userId === selfId ? t('chat.groups.you') : activeSpeaker.name}`
-                  : t('chat.groups.callJoined', { n: call.participants.length })
-                : call.status === 'connecting'
-                  ? t('chat.groups.callConnecting')
-                  : call.participants.length > 0
-                    ? t('chat.groups.callJoined', { n: call.participants.length })
-                    : t('chat.groups.callMute')}
-            </span>
-          </span>
-          {call.participants.length > 0 && (
-            <span className="flex max-w-full shrink-0 items-center -space-x-1.5">
-              {call.participants.slice(0, 5).map((participant) => {
-                const member = group.members.find((item) => item.userId === participant.userId)
-                const speaking = call.activeSpeakerId === participant.userId
-                return (
-                  <span
-                    key={participant.userId}
-                    title={`${participant.name}${participant.muted ? ` · ${t('chat.groups.muteInCall')}` : speaking ? ` · ${t('chat.groups.callSpeaking')}` : ''}`}
-                    className={`relative rounded-full ring-2 transition-shadow motion-reduce:transition-none ${speaking ? 'ring-accent' : 'ring-raised'}`}
-                  >
-                    <ProfileAvatar
-                      name={participant.name}
-                      avatarUrl={member?.avatarUrl ?? null}
-                      className="h-7 w-7 rounded-full text-[10px]"
-                      iconSize={12}
-                    />
-                    {participant.muted ? (
-                      <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-raised bg-red-400" />
-                    ) : speaking ? (
-                      <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-raised bg-accent motion-safe:animate-pulse" />
-                    ) : null}
-                  </span>
-                )
-              })}
-            </span>
-          )}
-          {call.joined ? (
-            <>
-              <button
-                type="button"
-                onClick={call.toggleMute}
-                aria-pressed={call.localMuted}
-                title={call.localMuted ? t('chat.groups.callUnmute') : t('chat.groups.callMute')}
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9 ${
-                  call.localMuted
-                    ? 'border-red-400/40 bg-red-500/[0.1] text-red-400'
-                    : 'border-line/70 bg-fg/[0.03] text-fg hover:bg-fg/[0.07]'
-                }`}
-              >
-                {call.localMuted ? <MicIcon size={15} /> : <MicIcon size={15} />}
-              </button>
-              <button
-                type="button"
-                onClick={call.leave}
-                className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-red-400/40 bg-red-500/[0.08] px-3 text-[11px] font-semibold text-red-400 transition-colors hover:bg-red-500/[0.15] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:min-h-9"
-              >
-                {t('chat.groups.callLeave')}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={call.status === 'connecting'}
-              onClick={() => void call.join(me?.muted)}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 text-[11px] font-semibold text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:min-h-9"
-            >
-              <MicIcon size={14} />
-              {call.status === 'connecting' ? t('chat.groups.callConnecting') : t('chat.groups.callJoin')}
-            </button>
-          )}
-          {call.joined && (
-            <button
-              type="button"
-              onClick={() => setDuckMusic((value) => !value)}
-              aria-pressed={duckMusic}
-              title={t('chat.groups.callDuck')}
-              className={`grid h-11 w-11 shrink-0 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-9 md:w-9 ${
-                duckMusic ? 'border-accent/40 bg-accent/10 text-accent' : 'border-line/70 text-dim hover:bg-fg/[0.07]'
-              }`}
-            >
-              <ChevronDownIcon size={15} />
-            </button>
-          )}
-          {call.error && (
-            <span role="alert" className="flex w-full min-w-0 items-start gap-2 rounded-xl border border-red-400/35 bg-red-500/[0.08] px-2.5 py-1.5 text-[10px] leading-relaxed text-red-400">
-              <span className="min-w-0 flex-1 break-words">{t(call.error)}</span>
-              <button
-                type="button"
-                onClick={call.clearError}
-                aria-label={t('action.close')}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-full hover:bg-fg/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-              >
-                <CloseIcon size={12} />
-              </button>
-            </span>
-          )}
-        </div>
       </div>
 
       {/* Remote call audio elements */}
@@ -1054,9 +1373,9 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
 
       {/* Pinned banner */}
       {pinnedMessage && (
-        <div className="mx-2 mt-2 flex min-w-0 shrink-0 items-center gap-2 rounded-2xl border border-accent/25 bg-raised/90 px-3 py-2 sm:mx-3">
-          <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/12 text-accent">
-            <CheckIcon size={13} />
+        <div className="mx-2 mt-1.5 flex min-w-0 shrink-0 items-center gap-1.5 rounded-xl border border-accent/25 bg-raised/90 px-2.5 py-1.5 sm:mx-3">
+          <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/12 text-accent">
+            <CheckIcon size={12} />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-[10px] font-semibold uppercase tracking-[0.1em] text-accent">{t('chat.groups.pinned')}</span>
@@ -1070,9 +1389,9 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
               onClick={() => void togglePin(pinnedMessage)}
               aria-label={t('chat.groups.unpinMessage')}
               title={t('chat.groups.unpinMessage')}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
             >
-              <CloseIcon size={14} />
+              <CloseIcon size={13} />
             </button>
           )}
         </div>
@@ -1113,8 +1432,8 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
           </div>
         ) : visibleMessages.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-5 py-10 text-center">
-            <span aria-hidden="true" className="grid h-11 w-11 place-items-center rounded-2xl border border-line/70 bg-raised/70 text-dim">
-              {trimmedSearch ? <SearchIcon size={18} /> : <NoteIcon size={18} />}
+            <span aria-hidden="true" className="grid h-11 w-11 place-items-center rounded-2xl border border-line/70 bg-raised/70 text-dim"            >
+              {trimmedSearch ? <SearchIcon size={18} /> : <UsersIcon size={18} />}
             </span>
             <p className="max-w-[16rem] break-words text-balance text-xs leading-relaxed text-dim">
               {trimmedSearch ? t('chat.groups.searchEmpty') : t('chat.pickPartner')}
@@ -1126,9 +1445,6 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
               const mine = message.from === 'me' || message.senderId === selfId
               const sender = group.members.find((member) => member.userId === message.senderId)
               const name = senderName(message)
-              const canDelete = mine || isAdmin
-              const canPin = isAdmin
-              const canEdit = mine && message.kind === 'text' && message.status !== 'failed'
               const target = message.replyTo ? messages.find((item) => item.id === message.replyTo) : undefined
               const reactions = message.reactions ?? []
               const grouped = new Map<string, { count: number; mine: boolean }>()
@@ -1138,28 +1454,61 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                 if (reaction.userId === selfId || (reaction.from === 'me' && !reaction.userId)) entry.mine = true
                 grouped.set(reaction.emoji, entry)
               }
-              const reactionOpen = reactionFor === message.id
               return (
-                <li key={message.id} className={`group flex min-w-0 items-end gap-2 ${mine ? 'justify-end' : 'justify-start'}`}>
+                <li key={message.id} className={`group flex min-w-0 items-end gap-1.5 sm:gap-2 ${mine ? 'justify-end' : 'justify-start'}`}>
+                  {selectMode && !mine && (
+                    <span
+                      aria-hidden="true"
+                      className={`mb-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none ${
+                        selectedIds.has(message.id) ? 'border-accent bg-accent text-on-accent' : 'border-line-strong text-transparent'
+                      }`}
+                    >
+                      <CheckIcon size={11} />
+                    </span>
+                  )}
                   {!mine && (
                     <ProfileAvatar
                       name={name}
                       avatarUrl={sender?.avatarUrl ?? null}
-                      className="mb-1 hidden h-8 w-8 shrink-0 rounded-full text-[11px] ring-1 ring-line sm:block"
-                      iconSize={13}
+                      className="mb-1 block h-7 w-7 shrink-0 self-end rounded-full text-[10px] ring-1 ring-line sm:h-8 sm:w-8 sm:text-[11px]"
+                      iconSize={12}
                     />
                   )}
-                  <div className={`flex min-w-0 max-w-[calc(100%-0.5rem)] flex-col sm:max-w-[min(78%,34rem)] ${mine ? 'items-end' : 'items-start'}`}>
-                    {!mine && (
-                      <span className="mb-1 max-w-full truncate px-1 text-[10px] font-medium text-dim">{name}</span>
-                    )}
+                  <div className={`flex min-w-0 max-w-[50%] flex-col md:max-w-[40%] ${mine ? 'items-end' : 'items-start'}`}>
                     <div
-                      className={`relative min-w-0 max-w-full rounded-2xl px-3 py-2 text-[13px] leading-relaxed shadow-[0_8px_22px_-20px_rgba(0,0,0,0.7)] ${
-                        mine
-                          ? 'rounded-br-md bg-accent text-on-accent'
-                          : 'rounded-bl-md border border-line/70 bg-raised/95 text-fg'
-                      } ${message.status === 'failed' ? 'opacity-70 ring-1 ring-red-400/50' : ''}`}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        cancelLongPress()
+                        openMessageMenu(message.id, event.clientX, event.clientY)
+                      }}
+                      onTouchStart={(event) => onBubbleTouchStart(event, message.id)}
+                      onTouchMove={onBubbleTouchMove}
+                      onTouchEnd={cancelLongPress}
+                      onTouchCancel={cancelLongPress}
+                      onClick={() => {
+                        if (selectMode) toggleSelected(message.id)
+                      }}
+                      className={`relative w-fit min-w-0 max-w-full text-sm leading-snug shadow-[0_8px_22px_-20px_rgba(0,0,0,0.7)] ${
+                        message.voice
+                          ? `rounded-2xl border px-2.5 py-2.5 ${
+                              mine
+                                ? 'rounded-br-md border-accent/30 bg-accent/[0.14] text-fg'
+                                : 'rounded-bl-md border-line/80 bg-raised/95 text-fg'
+                            }`
+                          : `rounded-2xl px-3 py-2 ${
+                              mine
+                                ? 'rounded-br-md bg-accent text-on-accent'
+                                : 'rounded-bl-md border border-line/70 bg-raised/95 text-fg'
+                            }`
+                      } ${message.status === 'failed' ? 'opacity-70 ring-1 ring-red-400/50' : ''} ${
+                        selectMode ? 'cursor-pointer' : ''
+                      }`}
                     >
+                      {!mine && (
+                        <span className="mb-0.5 block max-w-full truncate text-[11px] font-semibold leading-tight text-accent">
+                          {name}
+                        </span>
+                      )}
                       {target && (
                         <span
                           className={`mb-1.5 block min-w-0 rounded-xl border-l-2 px-2 py-1 text-[11px] ${
@@ -1188,72 +1537,101 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                           />
                         </button>
                       )}
-                      {message.voice && (
-                        <div className="mb-1 flex min-w-0 items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void toggleVoice(message)}
-                            aria-label={playingVoiceId === message.id ? t('chat.pauseVoice') : t('chat.playVoice')}
-                            title={playingVoiceId === message.id ? t('chat.pauseVoice') : t('chat.playVoice')}
-                            className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-transform active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                              mine ? 'bg-on-accent text-accent' : 'bg-accent text-on-accent'
-                            }`}
-                          >
-                            {playingVoiceId === message.id ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-                          </button>
+                      {message.voice && (() => {
+                        const activeVoice = playingVoiceId === message.id
+                        const elapsedVoice = activeVoice ? voiceTime : 0
+                        const totalVoice = message.voice.duration
+                        const voicePct = totalVoice > 0 ? Math.min(100, Math.max(0, (elapsedVoice / totalVoice) * 100)) : 0
+                        return (
+                          <div className="mb-1 min-w-0">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => void toggleVoice(message)}
+                                aria-label={activeVoice ? t('chat.pauseVoice') : t('chat.playVoice')}
+                                title={activeVoice ? t('chat.pauseVoice') : t('chat.playVoice')}
+                                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-transform duration-150 hover:scale-105 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                              >
+                                {activeVoice ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+                              </button>
+                              <span className="min-w-0 flex-1">
+                                <span className="block w-36 max-w-full min-w-0 sm:w-40">
+                                  <VoiceWaveform
+                                    pct={voicePct}
+                                    peaks={message.voice.peaks}
+                                    seed={message.id}
+                                    onScrub={(ratio) => {
+                                      const audio = voiceAudioRef.current
+                                      if (activeVoice && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+                                        audio.currentTime = Math.min(audio.duration, Math.max(0, ratio * audio.duration))
+                                        setVoiceTime(audio.currentTime)
+                                      }
+                                    }}
+                                    label={t('chat.voiceMessage')}
+                                    className="h-7"
+                                  />
+                                </span>
+                                <span className="mt-1 flex min-w-0 items-center justify-between gap-2 text-[10px] text-dim">
+                                  <span className="min-w-0 truncate">{t('chat.voiceMessage')}</span>
+                                  <span className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={cycleVoiceRate}
+                                      aria-label={`${t('chat.voiceSpeed')}: ${voiceSpeedLabel(voiceRate)}`}
+                                      title={t('chat.voiceSpeed')}
+                                      className="tnum inline-flex h-5 items-center rounded-full border border-accent/45 bg-accent/15 px-1.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                                    >
+                                      {voiceSpeedLabel(voiceRate)}
+                                    </button>
+                                    <span className="tnum">
+                                      {elapsedVoice > 0.05
+                                        ? `${formatTime(elapsedVoice)} / ${formatTime(totalVoice)}`
+                                        : formatTime(message.voice.duration)}
+                                    </span>
+                                  </span>
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })()}
+                      {message.track && (
+                        <button
+                          type="button"
+                          disabled={selectMode}
+                          onClick={() => {
+                            const track = message.track
+                            if (track) usePlayer.getState().playQueue([track], 0, { type: 'library' })
+                          }}
+                          className={`mb-1.5 flex min-w-0 max-w-full items-center gap-2 rounded-xl border p-2 text-left transition-colors disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+                            mine
+                              ? 'border-on-accent/25 bg-on-accent/10 hover:bg-on-accent/15'
+                              : 'border-line/70 bg-fg/[0.03] hover:bg-fg/[0.06]'
+                          }`}
+                        >
+                          <span className="h-9 w-9 shrink-0 overflow-hidden rounded-lg">
+                            <Artwork track={message.track} className="h-full w-full" />
+                          </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block w-40 max-w-full min-w-0">
-                              <VoiceWaveform
-                                pct={
-                                  playingVoiceId === message.id && message.voice.duration > 0
-                                    ? Math.min(100, Math.max(0, (voiceTime / message.voice.duration) * 100))
-                                    : 0
-                                }
-                                peaks={message.voice.peaks}
-                                seed={message.id}
-                                onScrub={(ratio) => {
-                                  const audio = voiceAudioRef.current
-                                  if (playingVoiceId === message.id && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
-                                    audio.currentTime = Math.min(audio.duration, Math.max(0, ratio * audio.duration))
-                                    setVoiceTime(audio.currentTime)
-                                  }
-                                }}
-                                label={t('chat.voiceMessage')}
-                                className="h-6"
-                              />
-                            </span>
-                            <span className="tnum mt-0.5 block text-[10px] opacity-80">
-                              {playingVoiceId === message.id ? `${formatTime(voiceTime)} / ` : ''}
-                              {formatTime(message.voice.duration)}
+                            <span className="block truncate text-xs font-semibold">{message.track.title}</span>
+                            <span className={`block truncate text-[10px] ${mine ? 'text-on-accent/75' : 'text-dim'}`}>
+                              {message.track.artist}
                             </span>
                           </span>
-                        </div>
+                          <PlayIcon size={14} className="shrink-0" />
+                        </button>
                       )}
                       {message.text && (
                         <MessageText text={message.text} {...(trimmedSearch ? { highlight: trimmedSearch } : {})} />
                       )}
-                      <span className={`mt-1 flex min-w-0 items-center justify-end gap-1.5 text-[10px] ${mine ? 'text-on-accent/75' : 'text-dim'}`}>
-                        {message.editedAt && <span>{t('chat.edited')}</span>}
-                        {message.pinned && <span>{t('chat.groups.pinned')}</span>}
-                        <span className="tnum shrink-0">{messageClock(message.createdAt)}</span>
-                        {mine && message.status === 'failed' && <span className="font-semibold text-red-300">{t('chat.sendFailed')}</span>}
-                      </span>
-                      {!reactionOpen && (
-                        <span className="absolute -top-9 right-0 z-10 hidden items-center gap-0.5 rounded-full border border-line/70 bg-raised/95 px-1 py-0.5 opacity-0 shadow-lg backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none sm:flex">
-                          {QUICK_REACTIONS.slice(0, 5).map((emoji) => (
-                            <button
-                              key={emoji}
-                              type="button"
-                              onClick={() => void toggleReaction(message, emoji)}
-                              aria-label={emoji}
-                              className="grid h-7 w-7 place-items-center rounded-full text-sm transition-transform hover:scale-110 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
-                        </span>
-                      )}
                     </div>
+
+                    <span className="tnum mt-0.5 flex items-center gap-1 px-1 text-[10px] text-dim/80">
+                      {message.editedAt && <span>{t('chat.edited')}</span>}
+                      {message.pinned && <span>{t('chat.groups.pinned')}</span>}
+                      <span className="shrink-0">{messageClock(message.createdAt)}</span>
+                      {mine && message.status === 'failed' && <span className="font-semibold text-red-300">{t('chat.sendFailed')}</span>}
+                    </span>
 
                     {grouped.size > 0 && (
                       <div className="mt-1 flex min-w-0 flex-wrap gap-1">
@@ -1268,108 +1646,26 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                               info.mine ? 'border-accent/50 bg-accent/12 text-fg' : 'border-line/70 bg-raised/80 text-dim hover:text-fg'
                             }`}
                           >
-                            <span>{emoji}</span>
+                            <span className="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center overflow-hidden [&>img]:h-full [&>img]:w-full [&>span]:text-[13px] [&>span]:leading-none">
+                              <AppleEmoji emoji={emoji} />
+                            </span>
                             <span className="tnum">{info.count}</span>
                           </button>
                         ))}
                       </div>
                     )}
 
-                    {reactionOpen && (
-                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 rounded-full border border-line/70 bg-raised px-2 py-1 shadow-lg">
-                        {QUICK_REACTIONS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => void toggleReaction(message, emoji)}
-                            aria-label={emoji}
-                            className="grid h-10 w-10 place-items-center rounded-full text-lg transition-transform hover:scale-110 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className={`mt-1 flex min-w-0 flex-wrap items-center gap-0.5 transition-opacity duration-150 motion-reduce:transition-none sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 ${mine ? 'justify-end' : 'justify-start'}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(message.id)
-                          setEditingId(null)
-                          setEmojiOpen(false)
-                          textareaRef.current?.focus()
-                        }}
-                        aria-label={t('chat.reply')}
-                        title={t('chat.reply')}
-                        className="grid h-11 w-11 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
-                      >
-                        <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M9 17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v3" />
-                          <path d="m13 14 4-4 4 4" />
-                          <path d="M17 10v10" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReactionFor(reactionOpen ? null : message.id)}
-                        aria-label={t('chat.emoji')}
-                        aria-expanded={reactionOpen}
-                        title={t('chat.emoji')}
-                        className="grid h-11 w-11 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
-                      >
-                        <EmojiIcon size={14} />
-                      </button>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(message.id)
-                            setReplyTo(null)
-                            setText(message.text ?? '')
-                            setEmojiOpen(false)
-                            textareaRef.current?.focus()
-                          }}
-                          aria-label={t('chat.edit')}
-                          title={t('chat.edit')}
-                          className="grid h-11 w-11 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
-                        >
-                          <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                          </svg>
-                        </button>
-                      )}
-                      {canPin && (
-                        <button
-                          type="button"
-                          onClick={() => void togglePin(message)}
-                          aria-label={message.pinned ? t('chat.groups.unpinMessage') : t('chat.groups.pinMessage')}
-                          title={message.pinned ? t('chat.groups.unpinMessage') : t('chat.groups.pinMessage')}
-                          className="grid h-11 w-11 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
-                        >
-                          <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M12 17v5" />
-                            <path d="M9 10.8V4h6v6.8l2 2.2H7l2-2.2Z" />
-                          </svg>
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeleteError(null)
-                            setConfirmDelete(message)
-                          }}
-                          aria-label={t('chat.groups.deleteForEveryone')}
-                          title={t('chat.groups.deleteForEveryone')}
-                          className="grid h-11 w-11 place-items-center rounded-full text-dim transition-colors hover:bg-red-500/10 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
-                        >
-                          <TrashIcon size={14} />
-                        </button>
-                      )}
-                    </div>
                   </div>
+                  {selectMode && mine && (
+                    <span
+                      aria-hidden="true"
+                      className={`mb-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none ${
+                        selectedIds.has(message.id) ? 'border-accent bg-accent text-on-accent' : 'border-line-strong text-transparent'
+                      }`}
+                    >
+                      <CheckIcon size={11} />
+                    </span>
+                  )}
                 </li>
               )
             })}
@@ -1401,7 +1697,7 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
       <div className="shrink-0 px-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1.5 sm:px-3 sm:pb-3">
         <form
           onSubmit={submit}
-          className="relative min-w-0 rounded-[22px] border border-line/70 bg-raised px-2 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_14px_34px_-24px_rgba(0,0,0,0.75)]"
+          className="relative min-w-0 rounded-[22px] border border-line/70 bg-raised px-2 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_14px_34px_-24px_rgba(0,0,0,0.75)]"
         >
           {error && (
             <p role="alert" className="mb-2 break-words rounded-xl border border-red-400/35 bg-red-500/[0.08] px-2.5 py-1.5 text-[11px] leading-relaxed text-red-400">
@@ -1410,26 +1706,26 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
           )}
 
           {editingId && (
-            <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-accent/25 bg-accent/[0.06] px-2.5 py-2">
+            <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/[0.06] px-2 py-1.5">
               <span className="min-w-0 flex-1">
                 <span className="block text-[10px] font-medium uppercase tracking-[0.12em] text-accent">{t('chat.editing')}</span>
-                <span className="mt-0.5 block truncate text-xs text-dim"><PreviewText text={editingTarget?.text ?? ''} /></span>
+                <span className="mt-0 block truncate text-xs text-dim"><PreviewText text={editingTarget?.text ?? ''} /></span>
               </span>
               <button
                 type="button"
                 onClick={resetComposer}
                 aria-label={t('chat.cancel')}
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
               >
-                <CloseIcon size={13} />
+                <CloseIcon size={12} />
               </button>
             </div>
           )}
           {replyTo && !editingId && (
-            <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-accent/25 bg-accent/[0.06] px-2.5 py-2">
+            <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/[0.06] px-2 py-1.5">
               <span className="min-w-0 flex-1">
                 <span className="block text-[10px] font-medium uppercase tracking-[0.12em] text-accent">{t('chat.replyTo')}</span>
-                <span className="mt-0.5 block truncate text-xs text-dim">
+                <span className="mt-0 block truncate text-xs text-dim">
                   <PreviewText text={replyTarget?.text || (replyTarget ? t(replyTarget.kind === 'image' ? 'chat.imageMessage' : replyTarget.kind === 'voice' ? 'chat.voiceMessage' : 'chat.deleted') : '')} />
                 </span>
               </span>
@@ -1437,9 +1733,9 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                 type="button"
                 onClick={() => setReplyTo(null)}
                 aria-label={t('chat.cancel')}
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 md:h-8 md:w-8"
               >
-                <CloseIcon size={13} />
+                <CloseIcon size={12} />
               </button>
             </div>
           )}
@@ -1543,49 +1839,56 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
                 <ImageIcon size={17} />
               </button>
               <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" className="hidden" onChange={(event) => void onPickImage(event)} />
+              <textarea
+                ref={textareaRef}
+                value={text}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setText(value)
+                  if (value.trim().length > 0) notifyGroupTyping()
+                  else stopGroupTyping()
+                }}
+                onBlur={stopGroupTyping}
+                onKeyDown={onComposerKeyDown}
+                rows={1}
+                maxLength={4000}
+                placeholder={t('chat.groups.messagePlaceholder')}
+                aria-label={t('chat.groups.messagePlaceholder')}
+                className="max-h-28 min-h-9 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-base leading-5 text-fg placeholder:text-dim focus:outline-none sm:text-[13px]"
+              />
               <button
                 type="button"
                 onClick={() => setEmojiOpen((open) => !open)}
                 aria-label={t('chat.emoji')}
                 aria-expanded={emojiOpen}
                 title={t('chat.emoji')}
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
+                className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
                   emojiOpen ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
                 }`}
               >
                 <EmojiIcon size={17} />
               </button>
-              <textarea
-                ref={textareaRef}
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                onKeyDown={onComposerKeyDown}
-                rows={1}
-                maxLength={4000}
-                placeholder={t('chat.groups.messagePlaceholder')}
-                aria-label={t('chat.groups.messagePlaceholder')}
-                className="max-h-28 min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-base leading-relaxed text-fg placeholder:text-dim focus:outline-none sm:text-[13px]"
-              />
-              <button
-                type="button"
-                onClick={toggleRecording}
-                aria-label={t('chat.recordVoice')}
-                title={t('chat.recordVoice')}
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                  pendingVoice ? 'bg-red-500/15 text-red-400' : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
-                }`}
-              >
-                <MicIcon size={17} />
-              </button>
-              <button
-                type="submit"
-                disabled={!canSend && !editingId}
-                aria-label={t('chat.send')}
-                title={t('chat.send')}
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:opacity-35 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-              >
-                <SendIcon size={17} />
-              </button>
+              {hasComposerContent ? (
+                <button
+                  type="submit"
+                  disabled={!canSend && !editingId}
+                  aria-label={t('chat.send')}
+                  title={t('chat.send')}
+                  className="grid h-11 w-11 shrink-0 animate-fade place-items-center rounded-full bg-accent text-on-accent transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-95 disabled:opacity-35 motion-reduce:animate-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                >
+                  <SendIcon size={17} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={toggleRecording}
+                  aria-label={t('chat.recordVoice')}
+                  title={t('chat.recordVoice')}
+                  className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                >
+                  <MicIcon size={17} />
+                </button>
+              )}
             </div>
           )}
         </form>
@@ -1596,11 +1899,16 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
         <GroupInfoPanel
           selfId={selfId}
           group={group}
+          messages={messages}
           callJoined={call.joined}
           onMuteMember={call.muteMember}
           onEndCall={call.endCall}
           onGroupChange={onGroupChange}
           onClose={() => setInfoOpen(false)}
+          onOpenWallpaper={() => {
+            setInfoOpen(false)
+            setWallpaperOpen(true)
+          }}
           onExit={(reason) => {
             setInfoOpen(false)
             onRemoved(group.id, reason)
@@ -1614,6 +1922,208 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
           onSelect={onPickWallpaper}
           onClose={() => setWallpaperOpen(false)}
         />
+      )}
+      {queueOpen && (
+        <GroupQueueDialog canControl={canControl} onClose={() => setQueueOpen(false)} />
+      )}
+      {callOpen && (
+        <GroupCallModal
+          selfId={selfId}
+          members={group.members}
+          participants={call.participants}
+          activeSpeakerId={call.activeSpeakerId}
+          joined={call.joined}
+          status={call.status}
+          localMuted={call.localMuted}
+          error={call.error}
+          onToggleMute={call.toggleMute}
+          onLeave={call.leave}
+          onJoin={() => void call.join(me?.muted)}
+          onClearError={call.clearError}
+          onMinimize={() => setCallOpen(false)}
+        />
+      )}
+      {groupConfirm && (
+        <ConfirmDialog
+          title={t(
+            groupConfirm === 'clear'
+              ? 'chat.clearHistory'
+              : groupConfirm === 'delete'
+                ? 'chat.groups.deleteConfirmTitle'
+                : 'chat.groups.leaveConfirmTitle',
+          )}
+          body={t(
+            groupConfirm === 'clear'
+              ? 'chat.groups.clearHistoryConfirmBody'
+              : groupConfirm === 'delete'
+                ? 'chat.groups.deleteConfirmBody'
+                : 'chat.groups.leaveConfirmBody',
+            { name: group.name },
+          )}
+          confirmLabel={t(
+            groupConfirm === 'clear'
+              ? 'chat.clearConfirm'
+              : groupConfirm === 'delete'
+                ? 'chat.groups.delete'
+                : 'chat.groups.leave',
+          )}
+          busy={groupBusy}
+          error={groupError ? t(groupError) : null}
+          onConfirm={() => void confirmGroupLifecycle()}
+          onCancel={() => {
+            if (!groupBusy) {
+              setGroupConfirm(null)
+              setGroupError(null)
+            }
+          }}
+        />
+      )}
+      {ctxMenu && ctxMessage && createPortal(
+        <div
+          ref={ctxMenuRef}
+          role="menu"
+          aria-label={t('chat.messageMenu')}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+            const items = Array.from(
+              ctxMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? [],
+            )
+            if (items.length === 0) return
+            event.preventDefault()
+            const current = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? items.length - 1
+                  : event.key === 'ArrowDown'
+                    ? (current + 1 + items.length) % items.length
+                    : (current - 1 + items.length) % items.length
+            items[next]?.focus()
+          }}
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="fixed z-[150] w-[min(15rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line bg-raised/95 p-1.5 text-sm shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+        >
+          <div className="mb-1 flex items-center justify-between gap-0.5 border-b border-line px-1 pb-1.5">
+            {QUICK_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                role="menuitem"
+                aria-label={t('chat.react') + ' ' + emoji}
+                onClick={() => void toggleReaction(ctxMessage, emoji)}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-base transition-transform duration-100 hover:scale-110 hover:bg-fg/[0.09] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+              >
+                <AppleEmoji emoji={emoji} />
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-label={t('chat.moreReactions')}
+              title={t('chat.moreReactions')}
+              aria-expanded={ctxExpanded}
+              onClick={() => setCtxExpanded((open) => !open)}
+              className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+                ctxExpanded ? 'bg-accent/15 text-accent' : 'text-dim hover:bg-fg/[0.09] hover:text-fg'
+              }`}
+            >
+              {ctxExpanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+            </button>
+          </div>
+
+          {ctxExpanded && (
+            <div className="mb-1 border-b border-line px-1 pb-2">
+              <EmojiPicker onPick={(emoji) => void toggleReaction(ctxMessage, emoji)} />
+            </div>
+          )}
+
+          {!ctxExpanded && (() => {
+            const itemClass =
+              'flex w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] text-fg transition-colors hover:bg-fg/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70'
+            return (
+              <div className="flex min-w-0 flex-col">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={itemClass}
+                  onClick={() => {
+                    setCtxMenu(null)
+                    setReplyTo(ctxMessage.id)
+                    setEditingId(null)
+                    setEmojiOpen(false)
+                    textareaRef.current?.focus()
+                  }}
+                >
+                  {t('chat.reply')}
+                </button>
+                {ctxMessage.text && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={itemClass}
+                    onClick={() => void copyMessage(ctxMessage)}
+                  >
+                    {t('chat.copy')}
+                  </button>
+                )}
+                {ctxCanEdit && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={itemClass}
+                    onClick={() => {
+                      setCtxMenu(null)
+                      setEditingId(ctxMessage.id)
+                      setReplyTo(null)
+                      setText(ctxMessage.text ?? '')
+                      setEmojiOpen(false)
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    {t('chat.edit')}
+                  </button>
+                )}
+                {ctxCanPin && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={itemClass}
+                    onClick={() => {
+                      setCtxMenu(null)
+                      void togglePin(ctxMessage)
+                    }}
+                  >
+                    {ctxMessage.pinned ? t('chat.groups.unpinMessage') : t('chat.groups.pinMessage')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={itemClass}
+                  onClick={() => enterSelectMode(ctxMessage.id)}
+                >
+                  {t('chat.select')}
+                </button>
+                {ctxCanDelete && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`${itemClass} text-red-300 hover:bg-red-500/10`}
+                    onClick={() => {
+                      const target = ctxMessage
+                      setCtxMenu(null)
+                      setDeleteError(null)
+                      setConfirmDelete(target)
+                    }}
+                  >
+                    {t('chat.groups.deleteForEveryone')}
+                  </button>
+                )}
+              </div>
+            )
+          })()}
+        </div>,
+        document.body,
       )}
       {lightbox && (
         <ImageLightbox src={lightbox} alt={t('chat.imageMessage')} onClose={() => setLightbox(null)} />
@@ -1638,9 +2148,9 @@ export function GroupChatRoom({ group, selfId, onClose, onGroupChange, onRemoved
       <ToastViewport thread>
         {toast && (
           <Toast
+            key={`${toast.tone}:${toast.key}:${toast.undo?.id ?? ''}`}
             tone={toast.tone}
             duration={toast.undo ? 6000 : 4000}
-            dismissLabel={t('action.close')}
             onDismiss={() => setToast(null)}
             {...(toast.undo
               ? {

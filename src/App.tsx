@@ -6,6 +6,7 @@ import { SplashScreen } from '@/components/shell/SplashScreen'
 import { AdminRoute } from '@/components/admin/AdminRoute'
 import { ChatGate } from '@/components/chat/ChatGate'
 import { ChatSyncBridge } from '@/components/chat/ChatSyncBridge'
+import { TextInputContextMenu } from '@/components/ui/TextInputContextMenu'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { NameOnboarding } from '@/components/auth/NameOnboarding'
 import { useAuth } from '@/store/auth'
@@ -45,6 +46,7 @@ export default function App() {
   return (
     <>
       <BackdropLayer />
+      <TextInputContextMenu />
       <SplashScreen hold={available && !ready} />
       {!ready ? null : gated ? (
         <AuthGate />

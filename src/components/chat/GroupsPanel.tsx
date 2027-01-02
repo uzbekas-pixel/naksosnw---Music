@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CloseIcon, NoteIcon } from '@/components/icons'
+import { CloseIcon, UsersIcon } from '@/components/icons'
 import { PlusIcon, ResetIcon } from '@/components/icons-extra'
 import { CreateGroupDialog } from '@/components/chat/CreateGroupDialog'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
@@ -153,7 +153,7 @@ export function GroupsPanel({ selfId, selectedGroupId, reloadKey, onSelect, onGr
               aria-hidden="true"
               className="grid h-10 w-10 place-items-center rounded-2xl border border-accent/25 bg-accent/10 text-accent"
             >
-              <NoteIcon size={18} />
+              <UsersIcon size={18} />
             </span>
             <div className="min-w-0">
               <p className="text-[13px] font-semibold text-fg">{t('chat.groups.emptyTitle')}</p>

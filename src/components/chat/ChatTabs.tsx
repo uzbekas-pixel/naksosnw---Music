@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from 'react'
 import { ChatIcon, UserIcon } from '@/components/icons-extra'
-import { NoteIcon } from '@/components/icons'
+import { UsersIcon } from '@/components/icons'
 import { useT, type TKey } from '@/lib/i18n'
 
 export type ChatTab = 'direct' | 'groups' | 'friends'
@@ -13,7 +13,7 @@ interface ChatTabsProps {
 
 const TABS: { id: ChatTab; labelKey: TKey; icon: typeof ChatIcon }[] = [
   { id: 'direct', labelKey: 'chat.tab.direct', icon: ChatIcon },
-  { id: 'groups', labelKey: 'chat.tab.groups', icon: NoteIcon },
+  { id: 'groups', labelKey: 'chat.tab.groups', icon: UsersIcon },
   { id: 'friends', labelKey: 'chat.tab.friends', icon: UserIcon },
 ]
 

@@ -23,6 +23,7 @@ import type { UserProfile } from '@/services/profiles'
 interface FriendsPanelProps {
   selfId: string
   onOpenDirect: (partner: ChatPartner) => void
+  onFriendsLoaded?: (count: number) => void
 }
 
 function entryPartner(entry: FriendshipEntry): ChatPartner {
@@ -42,7 +43,7 @@ function profileName(profile: UserProfile): string {
 }
 
 /** Friends tab: search/add by @username or user ID, requests, confirmed friends and quick actions. */
-export function FriendsPanel({ selfId, onOpenDirect }: FriendsPanelProps) {
+export function FriendsPanel({ selfId, onOpenDirect, onFriendsLoaded }: FriendsPanelProps) {
   const t = useT()
   const [snapshot, setSnapshot] = useState<FriendsSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -76,6 +77,7 @@ export function FriendsPanel({ selfId, onOpenDirect }: FriendsPanelProps) {
       const next = await fetchFriendsSnapshot(selfId)
       if (!aliveRef.current) return
       setSnapshot(next)
+      onFriendsLoaded?.(next.friends.length)
       setLoadError(null)
       const ids = next.friends.map((entry) => entry.userId)
       if (ids.length > 0) {
@@ -90,7 +92,7 @@ export function FriendsPanel({ selfId, onOpenDirect }: FriendsPanelProps) {
     } finally {
       if (aliveRef.current) setLoading(false)
     }
-  }, [selfId])
+  }, [selfId, onFriendsLoaded])
 
   const loadGroups = useCallback(async () => {
     if (!selfId) return

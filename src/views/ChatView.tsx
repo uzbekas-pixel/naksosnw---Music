@@ -21,6 +21,7 @@ import {
   MicIcon,
   NoteIcon,
   PauseIcon,
+  UsersIcon,
   PlayIcon,
   SearchIcon,
   TrashIcon,
@@ -101,10 +102,6 @@ const DOUBLE_TAP_MS = 320
 const GROUP_WINDOW_MS = 5 * 60 * 1000
 const TOAST_MS = 4000
 const SPEEDS: readonly number[] = [1, 1.5, 2]
-const RECORDING_BARS: readonly number[] = [
-  0.3, 0.55, 0.8, 0.45, 0.65, 0.95, 0.5, 0.35, 0.7, 0.85, 0.4, 0.6,
-  0.9, 0.5, 0.35, 0.75, 0.6, 0.95, 0.45, 0.7, 0.55, 0.85, 0.4, 0.65,
-]
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -294,6 +291,7 @@ export function ChatView() {
   const [selectedGroup, setSelectedGroup] = useState<ChatGroup | null>(null)
   const [groups, setGroups] = useState<ChatGroup[]>([])
   const [groupsReloadKey, setGroupsReloadKey] = useState(0)
+  const [friendsCount, setFriendsCount] = useState(0)
   const threadOpen = selectedId !== null || selectedGroup !== null
   const [query, setQuery] = useState('')
   const [infoOpen, setInfoOpen] = useState(false)
@@ -397,6 +395,7 @@ export function ChatView() {
   const voicePositionsRef = useRef<Record<string, number>>({})
   const pendingSeekRef = useRef<{ id: string; ratio: number } | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
+  const discardRecRef = useRef(false)
   const streamRef = useRef<MediaStream | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const recStartRef = useRef(0)
@@ -908,7 +907,7 @@ export function ChatView() {
     const el = textInputRef.current
     if (!el) return
     el.style.height = 'auto'
-    const next = Math.min(140, Math.max(40, el.scrollHeight))
+    const next = Math.min(140, Math.max(36, el.scrollHeight))
     el.style.height = `${next}px`
   }, [text])
 
@@ -1266,6 +1265,7 @@ export function ChatView() {
         }
       }
       recorderRef.current = rec
+      discardRecRef.current = false
       chunksRef.current = []
       recStartRef.current = Date.now()
       rec.ondataavailable = (event) => {
@@ -1285,6 +1285,10 @@ export function ChatView() {
         recorderRef.current = null
         cleanupRecorder()
         setRecording(false)
+        if (discardRecRef.current) {
+          discardRecRef.current = false
+          return
+        }
         if (!blob.size) {
           setError('chat.recordFailed')
           return
@@ -1327,6 +1331,18 @@ export function ChatView() {
       return
     }
     void startRecording()
+  }
+
+  const cancelRecording = () => {
+    if (!recording) return
+    discardRecRef.current = true
+    const rec = recorderRef.current
+    if (rec && rec.state !== 'inactive') {
+      rec.stop()
+    } else {
+      cleanupRecorder()
+      setRecording(false)
+    }
   }
 
   const onPickImage = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1469,6 +1485,17 @@ export function ChatView() {
     if (msg.kind === 'image') return msg.text || t('chat.replyPreview.image')
     if (msg.kind === 'voice') return t('chat.replyPreview.voice')
     return msg.text ?? ''
+  }
+
+  // One-line chat-list preview: text body when present, otherwise a short localized label.
+  const listPreviewOf = (msg: ChatMessage | undefined): string => {
+    if (!msg) return ''
+    const body = (msg.text ?? '').trim()
+    if (body) return body
+    if (msg.kind === 'image') return t('chat.replyPreview.image')
+    if (msg.kind === 'voice') return t('chat.replyPreview.voice')
+    if (msg.kind === 'track') return t('chat.replyPreview.track')
+    return ''
   }
 
   // Text selected inside one message, captured when the action menu opens.
@@ -1644,8 +1671,6 @@ export function ChatView() {
       return next
     })
   }
-
-  const exitSelection = () => setSelectedIds(new Set())
 
   const enterSelectMode = (msgId: string) => {
     setSelectedIds(new Set([msgId]))
@@ -2162,22 +2187,24 @@ export function ChatView() {
         }
         className={`flex min-w-0 flex-col gap-1 ${spacingClass} ${mine ? 'items-end' : 'items-start'}`}
       >
-        {(selectMode || msg.pinned) && (
+        {msg.pinned && (
           <div className="flex min-w-0 max-w-full items-center gap-1.5 px-0.5">
-            {selectMode && (
-              <span
-                aria-hidden="true"
-                className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none ${
-                  selected ? 'border-accent bg-accent text-on-accent' : 'border-line-strong text-transparent'
-                }`}
-              >
-                <CheckIcon size={10} />
-              </span>
-            )}
-            {msg.pinned && <PinGlyph size={11} className="shrink-0 text-accent/80" />}
+            <PinGlyph size={11} className="shrink-0 text-accent/80" />
           </div>
         )}
 
+        <div className={`flex w-full min-w-0 max-w-full items-end gap-1.5 ${mine ? 'flex-row-reverse' : 'flex-row'}`}>
+          {selectMode && (
+            <span
+              aria-hidden="true"
+              className={`mb-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none ${
+                selected ? 'border-accent bg-accent text-on-accent' : 'border-line-strong text-transparent'
+              }`}
+            >
+              <CheckIcon size={11} />
+            </span>
+          )}
+          <div className={`flex min-w-0 max-w-full flex-1 flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}>
         {parent && (
           <button
             type="button"
@@ -2263,6 +2290,8 @@ export function ChatView() {
               </span>
             ))}
         </span>
+          </div>
+        </div>
       </div>
     )
   }
@@ -2415,6 +2444,8 @@ export function ChatView() {
               <div className="flex min-w-0 flex-col gap-1">
               {filteredPartners.map((item) => {
                 const active = item.id === selectedId
+                const itemThread = threads[item.id] ?? EMPTY_MESSAGES
+                const lastPreview = listPreviewOf(itemThread[itemThread.length - 1])
                 const itemPresence = presenceMap?.[item.id]
                 const itemOnline =
                   Boolean(itemPresence?.online) &&
@@ -2457,11 +2488,13 @@ export function ChatView() {
                           </span>
                         )}
                       </span>
-                      {item.handle && (
+                      {lastPreview ? (
+                        <span className="mt-0.5 block truncate text-[11px] text-dim">{lastPreview}</span>
+                      ) : item.handle ? (
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-dim">
                           @{item.handle}
                         </span>
-                      )}
+                      ) : null}
                     </span>
                     {(unreadByPartner[item.id] ?? 0) > 0 && (
                       <span
@@ -2503,7 +2536,7 @@ export function ChatView() {
                 className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
                 {userId ? (
-                  <FriendsPanel selfId={userId} onOpenDirect={openDirectFriend} />
+                  <FriendsPanel selfId={userId} onOpenDirect={openDirectFriend} onFriendsLoaded={setFriendsCount} />
                 ) : (
                   <div className="flex flex-1 items-center justify-center px-4 py-8 text-center text-xs text-dim">
                     {t('common.loading')}
@@ -2542,7 +2575,7 @@ export function ChatView() {
                   aria-hidden="true"
                   className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-accent/25 bg-accent/10 text-accent"
                 >
-                  {chatTab === 'groups' ? <NoteIcon size={20} /> : chatTab === 'friends' ? <UserIcon size={20} /> : <ChatIcon size={20} />}
+                  {chatTab === 'groups' ? <UsersIcon size={20} /> : chatTab === 'friends' ? <UserIcon size={20} /> : <ChatIcon size={20} />}
                 </span>
                 <h3 className="mt-4 text-base font-semibold tracking-tight text-fg">
                   {chatTab === 'groups'
@@ -2555,7 +2588,9 @@ export function ChatView() {
                   {chatTab === 'groups'
                     ? t('chat.groups.emptyBody')
                     : chatTab === 'friends'
-                      ? t('chat.friends.empty')
+                      ? friendsCount > 0
+                        ? t('chat.friends.pick')
+                        : t('chat.friends.empty')
                       : t('chat.pickPartner')}
                 </p>
                 {chatTab === 'direct' && (
@@ -2575,7 +2610,7 @@ export function ChatView() {
                 >
                   {([
                     { id: 'direct' as ChatTab, label: t('chat.tab.direct'), Icon: ChatIcon },
-                    { id: 'groups' as ChatTab, label: t('chat.tab.groups'), Icon: NoteIcon },
+                    { id: 'groups' as ChatTab, label: t('chat.tab.groups'), Icon: UsersIcon },
                     { id: 'friends' as ChatTab, label: t('chat.tab.friends'), Icon: UserIcon },
                   ]).map(({ id, label, Icon }) => {
                     const active = chatTab === id
@@ -2612,51 +2647,129 @@ export function ChatView() {
                 >
                   <BackIcon size={18} />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setInfoOpen(true)}
-                  aria-label={t('chat.partnerInfo', { name: partner.name })}
-                  title={t('chat.partnerInfo', { name: partner.name })}
-                  className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.05] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                >
-                  <ProfileAvatar
-                    name={partner.name}
-                    avatarUrl={partner.avatarUrl}
-                    className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-line"
-                    iconSize={15}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 truncate text-sm font-semibold text-fg">{partner.name}</span>
-                      {partner.premium && partner.badge && <ActiveBadgeMark badge={partner.badge} />}
-                    </div>
-                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim" role="status" aria-live="polite">
-                      <span
-                        aria-hidden="true"
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          partnerTyping ? 'bg-accent' : presence.online ? 'bg-emerald-400' : 'bg-dim/50'
-                        }`}
+                {searchOpen ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <div className="relative min-w-0 flex-1">
+                      <SearchIcon
+                        size={13}
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-dim"
                       />
-                      {partnerTyping ? (
-                        <span className="inline-flex min-w-0 items-center gap-1 text-accent">
-                          <span className="min-w-0 truncate">{t('chat.typing')}</span>
-                          <span aria-hidden="true" className="inline-flex shrink-0 items-end gap-0.5 pb-0.5">
-                            {[0, 1, 2].map((dot) => (
-                              <span
-                                key={dot}
-                                className="h-1 w-1 rounded-full bg-accent animate-dot motion-reduce:animate-none"
-                                style={{ animationDelay: `${dot * 160}ms` }}
-                              />
-                            ))}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="min-w-0 truncate">{presence.label}</span>
-                      )}
+                      <input
+                        autoFocus
+                        value={searchQuery}
+                        onChange={(e) => changeSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            closeSearch()
+                            return
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            jumpToMatch(e.shiftKey ? safeIndex - 1 : safeIndex + 1)
+                          }
+                        }}
+                        placeholder={t('chat.searchChatPlaceholder')}
+                        aria-label={t('chat.searchChatPlaceholder')}
+                        maxLength={80}
+                        className="h-8 w-full min-w-0 rounded-full border border-line bg-base/50 pl-8 pr-2.5 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
+                      />
                     </div>
+                    {searchQuery.trim().length > 0 && (
+                      <span className="tnum shrink-0 whitespace-nowrap text-[11px] text-dim">
+                        {matches.length > 0 ? t('chat.matchCount', { current: safeIndex + 1, total: matches.length }) : t('chat.noMatches')}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => jumpToMatch(safeIndex - 1)}
+                      disabled={matches.length === 0}
+                      aria-label={t('chat.prevMatch')}
+                      title={t('chat.prevMatch')}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    >
+                      <ChevronUpIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpToMatch(safeIndex + 1)}
+                      disabled={matches.length === 0}
+                      aria-label={t('chat.nextMatch')}
+                      title={t('chat.nextMatch')}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    >
+                      <ChevronDownIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeSearch}
+                      aria-label={t('chat.closeSearch')}
+                      title={t('chat.closeSearch')}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    >
+                      <CloseIcon size={13} />
+                    </button>
                   </div>
-                </button>
-                {canChat && !selectMode && (
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setInfoOpen(true)}
+                    aria-label={t('chat.partnerInfo', { name: partner.name })}
+                    title={t('chat.partnerInfo', { name: partner.name })}
+                    className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 text-left transition-colors hover:bg-fg/[0.05] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  >
+                    <ProfileAvatar
+                      name={partner.name}
+                      avatarUrl={partner.avatarUrl}
+                      className="h-9 w-9 shrink-0 rounded-full text-sm ring-1 ring-line"
+                      iconSize={15}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 truncate text-sm font-semibold text-fg">{partner.name}</span>
+                        {partner.premium && partner.badge && <ActiveBadgeMark badge={partner.badge} />}
+                      </div>
+                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim" role="status" aria-live="polite">
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            partnerTyping ? 'bg-accent' : presence.online ? 'bg-emerald-400' : 'bg-dim/50'
+                          }`}
+                        />
+                        {partnerTyping ? (
+                          <span className="inline-flex min-w-0 items-center gap-1 text-accent">
+                            <span className="min-w-0 truncate">{t('chat.typing')}</span>
+                            <span aria-hidden="true" className="inline-flex shrink-0 items-end gap-0.5 pb-0.5">
+                              {[0, 1, 2].map((dot) => (
+                                <span
+                                  key={dot}
+                                  className="h-1 w-1 rounded-full bg-accent animate-dot motion-reduce:animate-none"
+                                  style={{ animationDelay: `${dot * 160}ms` }}
+                                />
+                              ))}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="min-w-0 truncate">{presence.label}</span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {!searchOpen && selectMode && (
+                  <button
+                    type="button"
+                    onClick={deleteSelected}
+                    disabled={selectedIds.size === 0}
+                    aria-label={t('chat.deleteSelected')}
+                    title={t('chat.deleteSelected')}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-red-400/30 bg-red-500/10 px-2.5 text-[11px] font-semibold text-red-300 transition-colors hover:bg-red-500/20 disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  >
+                    <TrashIcon size={14} />
+                    <span className="tnum">{selectedIds.size}</span>
+                    <span className="whitespace-nowrap">{t('chat.delete')}</span>
+                  </button>
+                )}
+                {!searchOpen && canChat && !selectMode && (
                   <>
                     <button
                       type="button"
@@ -2733,98 +2846,6 @@ export function ChatView() {
                     className="inline-flex h-8 shrink-0 items-center rounded-full bg-accent px-3 text-[11px] font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
                     {listenSame ? t('chat.listenSync') : t('chat.listenJoin')}
-                  </button>
-                </div>
-              )}
-
-              {/* In-chat search bar with match count and previous / next controls. */}
-              {searchOpen && canChat && !selectMode && (
-                <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-line bg-base/30 px-3 py-2 sm:px-4">
-                  <div className="relative min-w-0 flex-1">
-                    <SearchIcon
-                      size={13}
-                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-dim"
-                    />
-                    <input
-                      autoFocus
-                      value={searchQuery}
-                      onChange={(e) => changeSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          closeSearch()
-                          return
-                        }
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          jumpToMatch(e.shiftKey ? safeIndex - 1 : safeIndex + 1)
-                        }
-                      }}
-                      placeholder={t('chat.searchChatPlaceholder')}
-                      aria-label={t('chat.searchChatPlaceholder')}
-                      maxLength={80}
-                      className="h-8 w-full min-w-0 rounded-full border border-line bg-base/50 pl-8 pr-2.5 text-base text-fg placeholder:text-dim focus:border-accent/60 focus:outline-none sm:text-xs"
-                    />
-                  </div>
-                  {searchQuery.trim().length > 0 && (
-                    <span className="tnum shrink-0 whitespace-nowrap text-[11px] text-dim">
-                      {matches.length > 0 ? t('chat.matchCount', { current: safeIndex + 1, total: matches.length }) : t('chat.noMatches')}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => jumpToMatch(safeIndex - 1)}
-                    disabled={matches.length === 0}
-                    aria-label={t('chat.prevMatch')}
-                    title={t('chat.prevMatch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                  >
-                    <ChevronUpIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jumpToMatch(safeIndex + 1)}
-                    disabled={matches.length === 0}
-                    aria-label={t('chat.nextMatch')}
-                    title={t('chat.nextMatch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                  >
-                    <ChevronDownIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeSearch}
-                    aria-label={t('chat.closeSearch')}
-                    title={t('chat.closeSearch')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                  >
-                    <CloseIcon size={13} />
-                  </button>
-                </div>
-              )}
-
-              {/* Selection bar: count, cancel and bulk delete with undo. */}
-              {selectMode && (
-                <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-line bg-accent/[0.06] px-3 py-2 sm:px-4">
-                  <button
-                    type="button"
-                    onClick={exitSelection}
-                    aria-label={t('chat.cancelSelection')}
-                    title={t('chat.cancelSelection')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                  >
-                    <CloseIcon size={14} />
-                  </button>
-                  <span className="tnum min-w-0 flex-1 truncate text-xs font-medium text-fg">
-                    {t('chat.selectedCount', { n: selectedIds.size })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={deleteSelected}
-                    disabled={selectedIds.size === 0}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-red-400/25 bg-red-500/10 px-3 text-[11px] font-medium text-red-200 transition-colors hover:bg-red-500/20 disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                  >
-                    <TrashIcon size={13} />
-                    {t('chat.deleteSelected')}
                   </button>
                 </div>
               )}
@@ -2917,12 +2938,12 @@ export function ChatView() {
                   className="chat-composer shrink-0 bg-transparent px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pt-3 md:pb-3"
                 >
                   {replyTo && replyTarget && (
-                    <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-base/40 px-2.5 py-2">
+                    <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-base/40 px-2 py-1.5">
                       <span className="min-w-0 flex-1">
                         <span className="block text-[10px] font-medium uppercase tracking-[0.12em] text-accent/90">
                           {t('chat.replyTo')}
                         </span>
-                        <span className="mt-0.5 block truncate text-xs text-dim">
+                        <span className="mt-0 block truncate text-xs text-dim">
                           <PreviewText text={previewOf(replyTarget)} />
                         </span>
                       </span>
@@ -2930,19 +2951,19 @@ export function ChatView() {
                         type="button"
                         onClick={() => setReplyTo(null)}
                         aria-label={t('chat.cancel')}
-                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
+                        className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
                       >
-                        <CloseIcon size={13} />
+                        <CloseIcon size={12} />
                       </button>
                     </div>
                   )}
                   {editingId && (
-                    <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-accent/25 bg-accent/[0.06] px-2.5 py-2">
+                    <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/[0.06] px-2 py-1.5">
                       <span className="min-w-0 flex-1">
                         <span className="block text-[10px] font-medium uppercase tracking-[0.12em] text-accent/90">
                           {t('chat.editing')}
                         </span>
-                        <span className="mt-0.5 block truncate text-xs text-dim">
+                        <span className="mt-0 block truncate text-xs text-dim">
                           <PreviewText text={editingTarget?.text ?? ''} />
                         </span>
                       </span>
@@ -2950,9 +2971,9 @@ export function ChatView() {
                         type="button"
                         onClick={cancelEdit}
                         aria-label={t('chat.cancel')}
-                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
+                        className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-dim hover:bg-fg/[0.07] hover:text-fg"
                       >
-                        <CloseIcon size={13} />
+                        <CloseIcon size={12} />
                       </button>
                     </div>
                   )}
@@ -3053,7 +3074,34 @@ export function ChatView() {
                         <EmojiPicker onPick={insertEmoji} />
                       </div>
                     )}
-                    <div className="flex min-w-0 items-end gap-1 rounded-[26px] border border-line/70 bg-raised p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_-20px_rgba(0,0,0,0.6)] transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
+                    <div className={`min-w-0 rounded-[26px] border border-line/70 bg-raised p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_-20px_rgba(0,0,0,0.6)] transition-colors ${recording ? 'border-red-400/35' : 'focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25'}`}>
+                      {recording ? (
+                        <div className="flex min-h-10 min-w-0 items-center gap-2.5 px-1.5 py-0.5">
+                          <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500 motion-reduce:animate-none" />
+                          <span className="min-w-0 flex-1 truncate text-xs text-fg" role="status" aria-live="polite">
+                            {t('chat.recording')} <span className="tnum">{formatTime(recElapsed)}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={cancelRecording}
+                            aria-label={t('chat.cancel')}
+                            title={t('chat.cancel')}
+                            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                          >
+                            <CloseIcon size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={toggleRecording}
+                            aria-label={t('chat.stopRecording')}
+                            title={t('chat.stopRecording')}
+                            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-red-500 text-white transition-transform active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                          >
+                            <CheckIcon size={16} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex min-w-0 items-end gap-1">
                       <input
                         ref={imageInputRef}
                         type="file"
@@ -3074,7 +3122,7 @@ export function ChatView() {
                         {text.length === 0 && (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-1.5 top-2 flex h-6 min-w-0 items-center text-base leading-6 text-dim sm:text-sm"
+                            className="pointer-events-none absolute inset-x-1.5 top-1 flex h-6 min-w-0 items-center text-base leading-6 text-dim sm:text-sm"
                           >
                             <span className="min-w-0 truncate">{t('chat.inputPlaceholder')}</span>
                           </span>
@@ -3108,7 +3156,7 @@ export function ChatView() {
                           maxLength={1000}
                           rows={1}
                           aria-label={t('chat.inputPlaceholder')}
-                          className={`relative block max-h-[140px] min-h-10 w-full min-w-0 resize-none whitespace-pre-wrap break-words bg-transparent px-1.5 py-2 text-base leading-6 [overflow-wrap:anywhere] focus:outline-none sm:text-sm ${
+                          className={`relative block max-h-[140px] min-h-9 w-full min-w-0 resize-none whitespace-pre-wrap break-words bg-transparent px-1.5 py-1 text-base leading-6 [overflow-wrap:anywhere] focus:outline-none sm:text-sm ${
                             textHasEmoji ? 'text-transparent caret-[var(--color-fg)]' : 'text-fg'
                           }`}
                         />
@@ -3143,39 +3191,17 @@ export function ChatView() {
                           key="voice"
                           type="button"
                           onClick={toggleRecording}
-                          aria-label={recording ? t('chat.stopRecording') : t('chat.recordVoice')}
-                          title={recording ? t('chat.stopRecording') : t('chat.recordVoice')}
-                          aria-pressed={recording}
-                          className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
-                            recording
-                              ? 'bg-red-500/15 text-red-200'
-                              : 'text-dim hover:bg-fg/[0.07] hover:text-fg'
-                          }`}
+                          aria-label={t('chat.recordVoice')}
+                          title={t('chat.recordVoice')}
+                          className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                         >
-                          {recording ? <CloseIcon size={15} /> : <MicIcon size={16} />}
+                          <MicIcon size={16} />
                         </button>
+                      )}
+                        </div>
                       )}
                     </div>
                   </div>
-                  {recording && (
-                    <div
-                      role="status"
-                      className="mt-2 flex min-w-0 items-center gap-2 rounded-xl border border-red-400/20 bg-red-500/[0.06] px-2.5 py-2"
-                    >
-                      <span aria-hidden="true" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-400" />
-                      <span className="shrink-0 text-[11px] text-red-200">{t('chat.recording')}</span>
-                      <span aria-hidden="true" className="flex h-5 min-w-0 flex-1 items-center gap-[2px]">
-                        {RECORDING_BARS.map((height, i) => (
-                          <span
-                            key={i}
-                            className="min-w-0 flex-1 basis-0 animate-eq-soft rounded-full bg-red-300/70"
-                            style={{ height: `${Math.round(height * 100)}%`, animationDelay: `${i * 40}ms` }}
-                          />
-                        ))}
-                      </span>
-                      <span className="tnum shrink-0 text-[11px] text-red-200">{formatTime(recElapsed)}</span>
-                    </div>
-                  )}
                 </form>
               )}
             </>
@@ -3252,7 +3278,7 @@ export function ChatView() {
               </div>
             )}
 
-            {(() => {
+            {!menuExpanded && (() => {
               const msg = menuMsg
               const mine = msg.from === 'me'
               const itemClass =
