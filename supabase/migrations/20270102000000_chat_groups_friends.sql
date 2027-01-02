@@ -190,7 +190,7 @@ create policy "chat_group_members - owner or admin insert"
   on public.chat_group_members for insert
   to authenticated
   with check (
-    (user_id = auth.uid() and public.is_group_owner(group_id))
+    public.is_group_owner(group_id)
     or public.is_group_admin(group_id)
   );
 

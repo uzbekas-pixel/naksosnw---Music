@@ -7,7 +7,7 @@ import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useExitPresence } from '@/hooks/useExitPresence'
 import { useT, type TKey } from '@/lib/i18n'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
-import { createGroup, type ChatGroup } from '@/services/groups'
+import { createGroup, GroupCreateError, type ChatGroup, type GroupCreateErrorCode } from '@/services/groups'
 import type { FriendshipEntry } from '@/services/friends'
 import type { ChatPartner } from '@/lib/chatPartners'
 
@@ -37,6 +37,17 @@ function friendPartner(entry: FriendshipEntry): ChatPartner {
 
 const MAX_AVATAR_BYTES = 8 * 1024 * 1024
 const ALLOWED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
+
+const CREATE_ERROR_KEYS: Record<GroupCreateErrorCode, TKey> = {
+  not_signed_in: 'chat.groups.errSignIn',
+  invalid_name: 'chat.groups.errName',
+  invalid_description: 'chat.groups.errDescription',
+  invalid_avatar: 'chat.groups.errAvatar',
+  permission: 'chat.groups.errPermission',
+  members: 'chat.groups.errMembers',
+  load_failed: 'chat.groups.createFailed',
+  unknown: 'chat.groups.createFailed',
+}
 
 /** Create-group modal: name + optional avatar/description + members picked strictly from friends. */
 export function CreateGroupDialog({ selfId, friends, onClose, onCreated }: CreateGroupDialogProps) {
@@ -106,8 +117,8 @@ export function CreateGroupDialog({ selfId, friends, onClose, onCreated }: Creat
     event.preventDefault()
     if (busy) return
     const trimmed = name.trim()
-    if (!trimmed) {
-      setError('chat.groups.createFailed')
+    if (!trimmed || trimmed.length > 80) {
+      setError('chat.groups.errName')
       return
     }
     setBusy(true)
@@ -120,8 +131,10 @@ export function CreateGroupDialog({ selfId, friends, onClose, onCreated }: Creat
         memberIds: [...selected],
       })
       if (aliveRef.current) onCreated(created)
-    } catch {
-      if (aliveRef.current) setError('chat.groups.createFailed')
+    } catch (err) {
+      if (aliveRef.current) {
+        setError(err instanceof GroupCreateError ? CREATE_ERROR_KEYS[err.code] : 'chat.groups.createFailed')
+      }
     } finally {
       if (aliveRef.current) setBusy(false)
     }

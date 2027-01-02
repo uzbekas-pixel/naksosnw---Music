@@ -168,23 +168,84 @@ export interface CreateGroupInput {
   memberIds: string[]
 }
 
+export type GroupCreateErrorCode =
+  | 'not_signed_in'
+  | 'invalid_name'
+  | 'invalid_description'
+  | 'invalid_avatar'
+  | 'permission'
+  | 'members'
+  | 'load_failed'
+  | 'unknown'
+
+/** Typed error so the dialog can show a clear, specific message for each failure. */
+export class GroupCreateError extends Error {
+  code: GroupCreateErrorCode
+
+  constructor(code: GroupCreateErrorCode, message: string) {
+    super(message)
+    this.name = 'GroupCreateError'
+    this.code = code
+  }
+}
+
+function isRlsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as { code?: unknown; message?: unknown }
+  return e.code === '42501' || /row-level security|permission denied/i.test(String(e.message ?? ''))
+}
+
+function errorCodeOf(error: unknown): string {
+  if (!error || typeof error !== 'object') return ''
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : ''
+}
+
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === 'object' && 'message' in error) return String((error as { message: unknown }).message)
+  return 'Unknown error'
+}
+
 /** Create a group, add the creator as owner + selected friends, roll back on partial failure. */
 export async function createGroup(selfId: string, input: CreateGroupInput): Promise<ChatGroup> {
   const client = requireClient()
   const name = input.name.trim()
-  if (!name) throw new Error('Group name is required')
+  if (!name || name.length > 80) {
+    throw new GroupCreateError('invalid_name', 'Group name must be 1 to 80 characters')
+  }
+  const description = input.description?.trim() ?? ''
+  if (description.length > 240) {
+    throw new GroupCreateError('invalid_description', 'Group description must be 240 characters or less')
+  }
+  const avatar = input.avatar || null
+  if (avatar && avatar.length > 400_000) {
+    throw new GroupCreateError('invalid_avatar', 'Group avatar is too large')
+  }
+  // Creating a group is only allowed for a signed-in user: RLS checks auth.uid().
+  const { data: sessionData, error: sessionError } = await client.auth.getSession()
+  if (sessionError || !sessionData.session?.user) {
+    throw new GroupCreateError('not_signed_in', 'Sign in again to create a group')
+  }
   const { data, error } = await client
     .from('chat_groups')
     .insert({
       name,
-      description: input.description?.trim() || null,
-      avatar: input.avatar || null,
+      description: description || null,
+      avatar,
       owner_id: selfId,
       playback_mode: 'everyone',
     })
     .select('*')
     .single()
-  if (error) throw error
+  if (error) {
+    if (isRlsError(error)) throw new GroupCreateError('permission', errorMessageOf(error))
+    const code = errorCodeOf(error)
+    if (code === '23514' || code === '23502' || code === '22001' || code === '22P02') {
+      throw new GroupCreateError('invalid_name', errorMessageOf(error))
+    }
+    throw new GroupCreateError('unknown', errorMessageOf(error))
+  }
   const group = data as GroupRow
   const rows = [
     { group_id: group.id, user_id: selfId, role: 'owner' },
@@ -196,10 +257,16 @@ export async function createGroup(selfId: string, input: CreateGroupInput): Prom
   if (memberError) {
     // Roll back the empty group so no orphaned group is left behind.
     await client.from('chat_groups').delete().eq('id', group.id)
-    throw memberError
+    if (isRlsError(memberError)) throw new GroupCreateError('permission', errorMessageOf(memberError))
+    throw new GroupCreateError('members', errorMessageOf(memberError))
   }
-  const created = await fetchGroupById(group.id)
-  if (!created) throw new Error('Group could not be loaded')
+  let created: ChatGroup | null = null
+  try {
+    created = await fetchGroupById(group.id)
+  } catch (err) {
+    throw new GroupCreateError('load_failed', errorMessageOf(err))
+  }
+  if (!created) throw new GroupCreateError('load_failed', 'Group could not be loaded')
   return created
 }
 
