@@ -6,7 +6,16 @@ import { audioGraphAllowed } from '@/audio/graph'
 import { youtubeAudio } from '@/audio/youtube'
 import { armPlaybackIntent, clearPlaybackIntent, isPlaybackWanted } from '@/audio/playbackIntent'
 import { buildOrder, nextPosition, prevPosition, randomIndex, shuffled } from '@/audio/queue'
-import { API_BASE, isPreviewTrack, resolveFullLengthDetailed, resolveStreamSrc, youtubeIdOf, type FullLengthStream } from '@/services/discovery'
+import {
+  API_BASE,
+  isPreviewTrack,
+  isVideoGone,
+  markBackendStreamFailed,
+  resolveFullLengthDetailed,
+  resolveStreamSrc,
+  youtubeIdOf,
+  type FullLengthStream,
+} from '@/services/discovery'
 import { fetchAutoplayTracks, MAX_ARTIST_RUN, type AutoplayOptions } from '@/services/autoplay'
 import { isCuratedTrack } from '@/services/curation'
 import { recordMonitorEvent } from '@/services/monitoring'
@@ -91,8 +100,12 @@ interface PlayerState {
   toggleMute: () => void
   // called by engine event handlers
   handleEnded: () => void
-  /** Guard a freshly loaded stream duration: never play a 30-second preview in normal playback. */
-  handlePlaybackDuration: (duration: number) => void
+  /**
+   * Guard a freshly loaded stream duration: never play a 30-second preview in normal playback and
+   * never keep a wrong/overlong upload running. Returns true when the reported length is accepted
+   * for the progress bar.
+   */
+  handlePlaybackDuration: (duration: number) => boolean
   /** Report a dead source. `reason` is the i18n key naming the `MediaError`, rendered by the toast. */
   handleError: (reason: TKey) => void
   /** Recover a stalled/background-interrupted online stream at its current position. */
@@ -101,9 +114,29 @@ interface PlayerState {
   resumeAfterOffline: () => void
 }
 
+/** Verbose playback diagnostics stay off unless explicitly enabled for debugging. */
+const traceEnabled = (): boolean => {
+  try {
+    return import.meta.env.VITE_PLAYBACK_TRACE === '1' || localStorage.getItem('monolith:debug-playback') === '1'
+  } catch {
+    return false
+  }
+}
 /** Structured playback diagnostics: every load failure and skip decision is logged with a trace prefix. */
 const trace = (event: string, data: Record<string, unknown>): void => {
+  if (!traceEnabled()) return
   console.warn(`[playback-trace] ${event}`, { at: new Date().toISOString(), ...data })
+}
+
+/** Set/overwrite a single `retry` query parameter so repeated retries never stack `&retry=` values. */
+function withRetryParam(url: string, value: number): string {
+  try {
+    const parsed = new URL(url, window.location.origin)
+    parsed.searchParams.set('retry', String(value))
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return url
+  }
 }
 /** Human-readable provider kind for trace logs. */
 function sourceKind(track: Track): string {
@@ -124,12 +157,33 @@ const traceTrack = (track: Track) => ({
 })
 /** When the active load started, for failure elapsed-time logs. */
 let loadStartedAt = Date.now()
+/**
+ * Hard startup/buffering bound: no track may sit in a silent loading state longer than this.
+ * The watchdog is armed on every load attempt and disarmed only by real playback progress
+ * (advancing time from the audio element or the hidden iframe). If neither source produces
+ * progress in this window, the attempt is cancelled and recovered or surfaced as an error.
+ */
+const STARTUP_WATCHDOG_MS = 11_000
+let watchdogTimer = 0
+/** Final audio position last seen advancing, and when it last advanced. */
+let lastAdvanceTime = -1
+let lastAdvanceAt = 0
+/** Called by the audio layer whenever real playback progress happens (engine or iframe timeupdate). */
+export const notePlaybackProgress = (time: number): void => {
+  if (!Number.isFinite(time)) return
+  if (time > lastAdvanceTime + 0.05) {
+    lastAdvanceTime = time
+    lastAdvanceAt = Date.now()
+  }
+}
 
 let errorStreak = 0 // consecutive failed tracks; stops auto-skip from looping forever
 /** Track id already skipped for reporting a 30-second stream, so one load cannot skip twice. */
 let shortSkipHandledFor = ''
 /** Track id that already tried to re-resolve a full-length source after a short stream loaded. */
 let shortUpgradeAttemptedFor = ''
+/** Track id that already rejected a stream whose duration is far longer than the song. */
+let durationMismatchHandledFor = ''
 /** Bumped on every `startAt`, so a slow async stream resolution can't clobber a newer track. */
 let loadSeq = 0
 /** Bumped on every play request / source switch, so a stale play() result cannot touch a newer source. */
@@ -165,7 +219,7 @@ let loadAbort: AbortController | null = null
 /** A slow preview upgrade gets one quick retry before a normal queue row is given up. */
 const FULL_LENGTH_RETRY_DELAY_MS = 250
 /** Direct stream URLs rotated per YouTube track before the IFrame fallback takes over. */
-const MAX_STREAM_ROTATIONS = 2
+const MAX_STREAM_ROTATIONS = 1
 /** Preview rows that may re-resolve a different full-length candidate before giving up. */
 const MAX_PREVIEW_RESOLVES = 2
 /** Track and position held while the network is down; resumed once when it returns. */
@@ -191,8 +245,11 @@ let autoplayController: AbortController | null = null
 const AUTOPLAY_END_TIMEOUT_MS = 6000
 
 /** Recovery budget for one track's failed stream, so retries always end in a clear result. */
-const MAX_RECOVERY_ATTEMPTS = 6
-const MAX_BACKEND_RETRIES = 2
+const MAX_RECOVERY_ATTEMPTS = 4
+/** One clean backend retry (fresh extraction via `?retry=1`) before rotating or using the iframe. */
+const MAX_BACKEND_RETRIES = 1
+/** True once the startup watchdog was given one bounded extension for the active load. */
+let watchdogExtended = false
 let recoveryAttempts = 0
 let streamRotations = 0
 let backendRetries = 0
@@ -494,6 +551,9 @@ async function resolveFullLengthResilient(
   const failed = { stream: null, transient: true }
   const first = await resolveFullLengthDetailed(track, signal, force, exclude).catch(() => failed)
   if (first.stream || signal?.aborted) return first
+  // A definitive miss (providers answered, the song simply has no full-length source) must not
+  // pay for a second full lookup on the critical play path; only a transient failure retries.
+  if (!first.transient) return first
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return first
   await wait(FULL_LENGTH_RETRY_DELAY_MS)
   if (signal?.aborted) return { stream: null, transient: false }
@@ -506,6 +566,111 @@ async function resolveFullLengthResilient(
 export const usePlayer = create<PlayerState>()(
   persist(
     (set, get) => {
+      /** Cancel the startup watchdog (a settled load or a paused/errored player). */
+      const stopWatchdog = () => {
+        if (!watchdogTimer) return
+        window.clearTimeout(watchdogTimer)
+        watchdogTimer = 0
+      }
+      /**
+       * Arm the hard startup watchdog for the active load sequence. Fires once after
+       * STARTUP_WATCHDOG_MS; if neither source has produced advancing playback by then the hung
+       * attempt is cancelled. Never leaves a silent blinking loading state behind.
+       */
+      const armWatchdog = () => {
+        stopWatchdog()
+        lastAdvanceTime = -1
+        lastAdvanceAt = 0
+        const seq = loadSeq
+        watchdogTimer = window.setTimeout(() => {
+          watchdogTimer = 0
+          onWatchdog(seq)
+        }, STARTUP_WATCHDOG_MS)
+      }
+      /** Handle a watchdog deadline: keep genuinely playing sources, otherwise cancel + recover. */
+      const onWatchdog = (seq: number) => {
+        if (seq !== loadSeq) return // a newer load owns playback
+        const state = get()
+        const track = state.current
+        if (!track) return
+        if (state.status === 'paused' || state.status === 'error' || state.status === 'idle') return
+        if (!state.loading && state.status !== 'playing') return
+        // Real playback progress arrived within the last few seconds: the source is healthy.
+        if (!state.loading && lastAdvanceAt > 0 && Date.now() - lastAdvanceAt < 4_000) return
+        trace('watchdog:timeout', {
+          ...traceTrack(track),
+          seq,
+          status: state.status,
+          loading: state.loading,
+          iframe: iframeActive(),
+          elapsedMs: Date.now() - loadStartedAt,
+          lastAdvanceAgoMs: lastAdvanceAt > 0 ? Date.now() - lastAdvanceAt : null,
+          reason: 'no playing progress within the startup window; cancelling the hung attempt',
+        })
+        // Slow but legitimate start: allow one bounded extension while a source is still being
+        // resolved or the hidden iframe is still initializing, so a slow provider or an iframe
+        // warning on localhost never costs the track its fair chance.
+        if (!watchdogExtended && state.loading && (iframeActive() || (!iframeTried && recoveryAttempts === 0))) {
+          watchdogExtended = true
+          trace('watchdog:extend', {
+            ...traceTrack(track),
+            seq,
+            iframe: iframeActive(),
+            elapsedMs: Date.now() - loadStartedAt,
+            recoveryAttempts,
+            reason: iframeActive()
+              ? 'hidden iframe still initializing; one bounded extension before any fallback'
+              : 'source resolution or first bytes still in flight; one bounded extension',
+          })
+          armWatchdog()
+          return
+        }
+        if (iframeActive()) {
+          // The hidden iframe is already the last-resort source: count it as a failed source and
+          // let the normal bounded error recovery move on or stop with a Retry action.
+          trace('watchdog:iframe-error', {
+            ...traceTrack(track),
+            seq,
+            elapsedMs: Date.now() - loadStartedAt,
+            reason: 'hidden iframe produced no playback progress within the startup window',
+          })
+          state.handleError('player.error.iframe')
+          return
+        }
+        const resumeAt =
+          Number.isFinite(engine.currentTime) && engine.currentTime > 0
+            ? engine.currentTime
+            : Math.max(0, useProgress.getState().currentTime || 0)
+        const videoId =
+          youtubeIdOf(track.id) ?? (previewStream?.id === track.id ? previewStream.videoId : null)
+        // A backend stream that timed out may just be a slow/stale extraction: retry it once with
+        // a fresh extraction (`?retry=1`) before falling back to the iframe.
+        const watchdogActive = activeStream?.id === track.id ? activeStream : null
+        if (videoId && watchdogActive && isBackendStreamUrl(watchdogActive.url) && backendRetries < MAX_BACKEND_RETRIES) {
+          backendRetries++
+          recoveryAttempts++
+          trace('watchdog:backend-retry', {
+            ...traceTrack(track),
+            videoId,
+            seq,
+            elapsedMs: Date.now() - loadStartedAt,
+            reason: 'startup watchdog expired on a backend stream; clean retry with fresh extraction',
+          })
+          playResolved(track, withRetryParam(watchdogActive.url, Date.now()), audioGraphAllowed(), resumeAt)
+          return
+        }
+        if (videoId && !iframeTried) {
+          // One fallback attempt to the hidden iframe before the track is given up.
+          trace('watchdog:iframe-fallback', { ...traceTrack(track), seq, videoId })
+          void playViaYouTube(videoId, true, resumeAt, seq)
+          return
+        }
+        // No fallback left: clear the stuck element state and surface a normal recoverable error.
+        engine.releaseHold()
+        engine.pause()
+        state.handleError('player.error.network')
+      }
+
       const tryPlay = async () => {
         const token = ++playRequestToken
         armPlaybackIntent()
@@ -519,6 +684,22 @@ export const usePlayer = create<PlayerState>()(
           // the play intent so the foreground reconcile (or the background resume) can retry.
           if (document.visibilityState !== 'hidden') clearPlaybackIntent()
           set({ status: 'paused', loading: false })
+          return
+        }
+        if (result === 'aborted' && token === playRequestToken) {
+          // A rejected play() with no media source (or a failed element) fires no `error` event, so
+          // it would leave the player blinking forever: surface a clean, retryable error instead.
+          if (!engine.el.getAttribute('src') || engine.failed) {
+            engine.releaseHold()
+            clearPlaybackIntent()
+            set((s) => ({
+              status: 'error',
+              loading: false,
+              error: 'player.error.source',
+              fatal: get().order.length <= 1,
+              errorSeq: s.errorSeq + 1,
+            }))
+          }
         }
       }
 
@@ -528,18 +709,26 @@ export const usePlayer = create<PlayerState>()(
        * audio element is silenced first so the two sources never overlap, and the iframe is given
        * the persisted volume / mute so it starts at the user's level.
        */
-      const playViaYouTube = async (videoId: string, autoplay: boolean, startAt = 0) => {
+      const playViaYouTube = async (videoId: string, autoplay: boolean, startAt = 0, seq?: number) => {
         // Silence the audio element and any previous iframe video before the new one starts.
         playRequestToken++
         engine.hold()
         engine.pause()
+        // The element has no new source coming while the iframe is the active source: release the
+        // hold flag so the engine is not permanently treated as mid-switch.
+        engine.releaseHold()
         youtubeAudio.stop()
         activeStream = null
         iframeTried = true
+        const token = seq ?? loadSeq
         set({ status: autoplay ? 'playing' : 'paused', loading: true, error: null, fatal: false })
+        armWatchdog()
         if (autoplay) armPlaybackIntent()
         else clearPlaybackIntent()
         await youtubeAudio.play(videoId, autoplay, startAt)
+        // A newer track took over while the iframe was loading: never apply stale volume / state
+        // to the player that now belongs to the new track.
+        if (token !== loadSeq) return
         const { volume, muted } = get()
         youtubeAudio.setVolume(volume)
         youtubeAudio.setMuted(muted)
@@ -556,12 +745,19 @@ export const usePlayer = create<PlayerState>()(
         const videoId = youtubeIdOf(track.id)
         const src = track.src
         loadStartedAt = Date.now()
+        armWatchdog()
         trace('load:start', { ...traceTrack(track), seq, autoplay, resumeAt, context: get().context?.type ?? null })
         // Cross-origin media only needs CORS mode when it will pass through the desktop Web Audio
         // graph. On phones the graph is off and the element plays directly, so requesting CORS on an
         // online stream is unnecessary and can break background playback when the CDN omits the
         // header. Local files never request CORS.
         const cors = track.online === true && audioGraphAllowed()
+        // Stop and detach the outgoing source immediately — before any await (offline cache read,
+        // stream resolution) — so the previous track's audio can never keep playing underneath the
+        // new track's metadata.
+        engine.hold()
+        engine.pause()
+        youtubeAudio.stop()
         streamTried = null
         previewStream = null
         activeStream = null
@@ -575,6 +771,8 @@ export const usePlayer = create<PlayerState>()(
         handlingError = false
         shortSkipHandledFor = ''
         shortUpgradeAttemptedFor = ''
+        durationMismatchHandledFor = ''
+        watchdogExtended = false
         // Always silence the other source before this one resolves or starts.
         playRequestToken++
         youtubeAudio.stop()
@@ -595,7 +793,7 @@ export const usePlayer = create<PlayerState>()(
           trace('load:offline-cache-hit', { ...traceTrack(track), seq })
           activeStream = { id: track.id, url: cachedUrl, cors: false }
           engine.load(cachedUrl, false, resumeAt)
-          if (autoplay) void tryPlay()
+          if (autoplay && isPlaybackWanted()) void tryPlay()
           return
         }
 
@@ -668,7 +866,7 @@ export const usePlayer = create<PlayerState>()(
               })
               activeStream = { id: track.id, url: full.url, cors }
               engine.load(full.url, cors, resumeAt)
-              if (autoplay) void tryPlay()
+              if (autoplay && isPlaybackWanted()) void tryPlay()
               return
             }
             // Every direct URL failed, but the verified full-length video is known: play it through
@@ -680,7 +878,7 @@ export const usePlayer = create<PlayerState>()(
                 ms: Date.now() - loadStartedAt,
                 videoId: full.videoId,
               })
-              await playViaYouTube(full.videoId, autoplay, resumeAt)
+              await playViaYouTube(full.videoId, autoplay, resumeAt, seq)
               return
             }
           }
@@ -720,9 +918,21 @@ export const usePlayer = create<PlayerState>()(
         }
 
         if (!videoId) {
+          if (!src) {
+            // A track with no source can never emit media events: fail clearly instead of hanging.
+            clearPlaybackIntent()
+            set((s) => ({
+              status: 'error',
+              loading: false,
+              error: 'player.error.source',
+              fatal: get().order.length <= 1,
+              errorSeq: s.errorSeq + 1,
+            }))
+            return
+          }
           activeStream = { id: track.id, url: src, cors }
           engine.load(src, cors, resumeAt)
-          if (autoplay) void tryPlay()
+          if (autoplay && isPlaybackWanted()) void tryPlay()
           return
         }
         // Silence the outgoing track without the player mistaking it for a user pause, then resolve
@@ -748,7 +958,7 @@ export const usePlayer = create<PlayerState>()(
             videoId,
             reason: 'resolveStreamSrc returned null; using hidden YouTube iframe',
           })
-          await playViaYouTube(videoId, autoplay, resumeAt)
+          await playViaYouTube(videoId, autoplay, resumeAt, seq)
           return
         }
         tried.add(resolved)
@@ -760,7 +970,7 @@ export const usePlayer = create<PlayerState>()(
           ms: Date.now() - loadStartedAt,
           url: resolved.slice(0, 120),
         })
-        if (autoplay) void tryPlay()
+        if (autoplay && isPlaybackWanted()) void tryPlay()
       }
 
       /**
@@ -790,6 +1000,7 @@ export const usePlayer = create<PlayerState>()(
           engine.hold()
           engine.load(next, cors, resumeAt)
           set({ status: 'playing', loading: true, error: null })
+          armWatchdog()
           void tryPlay()
           return true
         }
@@ -799,7 +1010,7 @@ export const usePlayer = create<PlayerState>()(
           videoId,
           reason: 'no direct URL candidate left; using hidden YouTube iframe',
         })
-        await playViaYouTube(videoId, true, resumeAt)
+        await playViaYouTube(videoId, true, resumeAt, loadSeq)
         return true
       }
 
@@ -812,6 +1023,7 @@ export const usePlayer = create<PlayerState>()(
         engine.hold()
         engine.load(url, cors, resumeAt)
         set({ status: 'playing', loading: true, error: null, fatal: false })
+        armWatchdog()
         void tryPlay()
       }
 
@@ -832,6 +1044,9 @@ export const usePlayer = create<PlayerState>()(
         const videoId = youtubeIdOf(current.id) ?? (previewStream?.id === current.id ? previewStream.videoId : null)
         const active = activeStream?.id === current.id ? activeStream : null
         const activeUrl = active?.url ?? current.src
+        // Start the backend cooldown as soon as a same-origin proxy stream fails, so no recovery
+        // path, prefetch or retry can hammer the same failing video on the endpoint in a loop.
+        if (videoId && activeUrl && isBackendStreamUrl(activeUrl)) markBackendStreamFailed(videoId)
 
         trace('recover:start', {
           ...traceTrack(current),
@@ -849,9 +1064,11 @@ export const usePlayer = create<PlayerState>()(
         if (current.online && videoId && isBackendStreamUrl(activeUrl) && backendRetries < MAX_BACKEND_RETRIES) {
           backendRetries++
           recoveryAttempts++
-          trace('recover:backend-retry', { ...traceTrack(current), videoId, activeUrl: activeUrl.slice(0, 140) })
-          const sep = activeUrl.includes('?') ? '&' : '?'
-          playResolved(current, `${activeUrl}${sep}retry=${Date.now()}`, audioGraphAllowed(), resumeAt)
+          trace('recover:backend-retry', { ...traceTrack(current), videoId, activeUrl: activeUrl.slice(0, 140), backendRetries })
+          // Short pause so a transient upstream hiccup settles before the fresh extraction starts.
+          await wait(350)
+          if (get().current?.id !== current.id) return true
+          playResolved(current, withRetryParam(activeUrl, Date.now()), audioGraphAllowed(), resumeAt)
           return true
         }
 
@@ -899,7 +1116,7 @@ export const usePlayer = create<PlayerState>()(
             }
             if (full.videoId) {
               trace('recover:preview-iframe', { ...traceTrack(current), videoId: full.videoId })
-              await playViaYouTube(full.videoId, true, resumeAt)
+              await playViaYouTube(full.videoId, true, resumeAt, loadSeq)
               return true
             }
           }
@@ -911,7 +1128,10 @@ export const usePlayer = create<PlayerState>()(
         if (videoId && !iframeTried) {
           if (streamRotations < MAX_STREAM_ROTATIONS) {
             const tried = new Set(streamTried?.id === current.id ? streamTried.urls : [])
-            if (backendRetries >= MAX_BACKEND_RETRIES) tried.add(`${API_BASE}/stream?id=${videoId}`)
+            if (backendRetries >= MAX_BACKEND_RETRIES) {
+              tried.add(`${API_BASE}/stream?id=${videoId}`)
+              markBackendStreamFailed(videoId)
+            }
             const next = await resolveStreamSrc(videoId, tried, loadAbort?.signal)
             if (get().current?.id !== current.id) return true
             if (next) {
@@ -930,7 +1150,7 @@ export const usePlayer = create<PlayerState>()(
             reason: streamRotations >= MAX_STREAM_ROTATIONS ? 'stream rotation cap reached' : 'resolveStreamSrc returned no next URL',
             streamRotations,
           })
-          await playViaYouTube(videoId, true, resumeAt)
+          await playViaYouTube(videoId, true, resumeAt, loadSeq)
           return true
         }
 
@@ -1464,6 +1684,12 @@ export const usePlayer = create<PlayerState>()(
             return
           }
           if (status === 'error') { startAt(pos); return } // source is dead: reload the track
+          // A stuck startup (stale hold flag, failed element, or no loaded source) must never be
+          // resumed as-is: a fresh Play press restarts the track with a new load sequence.
+          if (!iframeActive() && (engine.isSwitching || engine.failed || !engine.el.getAttribute('src'))) {
+            startAt(pos)
+            return
+          }
           if (iframeActive()) {
             // The iframe is the only active source: keep the element stopped.
             engine.hold()
@@ -1477,6 +1703,7 @@ export const usePlayer = create<PlayerState>()(
         pause: () => {
           clearPlaybackIntent()
           playRequestToken++
+          engine.releaseHold()
           // An explicit pause cancels any pending offline resume.
           offlineResume = null
           // Pause BOTH sources, so an accidental second source can never keep playing.
@@ -1597,10 +1824,73 @@ export const usePlayer = create<PlayerState>()(
         handlePlaybackDuration: (duration) => {
           const state = get()
           const track = state.current
-          if (!track || track.online !== true) return
-          if (!Number.isFinite(duration) || duration <= 0 || duration > SHORT_TRACK_MAX_SECONDS) return
-          if (isExplicitShortPlayback(track, state.context)) return
-          if (shortSkipHandledFor === track.id) return
+          if (!track || track.online !== true) return true
+          if (!Number.isFinite(duration) || duration <= 0) return true
+
+          // Wrong-length guard: a stream much longer than the song's known length is an extended /
+          // compilation upload that can run into another song near the end. Reject it at once and
+          // try to resolve the correct-length source; never let it keep playing.
+          const expected = typeof track.duration === 'number' && track.duration > 0 ? track.duration : 0
+          const overlong = expected >= 45 && duration > expected + Math.max(15, expected * 0.08)
+          if (overlong) {
+            if (durationMismatchHandledFor === track.id) return false
+            durationMismatchHandledFor = track.id
+            trace('duration:overlong-stream-detected', {
+              ...traceTrack(track),
+              detectedDuration: duration,
+              expectedDuration: expected,
+              iframe: iframeActive(),
+              reason: 'stream duration is far longer than the known song length; rejecting it',
+            })
+            const mySeq = loadSeq
+            const activeVideoId = iframeActive() ? youtubeAudio.activeVideoId : null
+            const ownVideo =
+              youtubeIdOf(track.id) ?? (previewStream?.id === track.id ? previewStream.videoId : null)
+            // Silence the wrong source right away so its tail cannot leak into another song.
+            engine.hold()
+            engine.pause()
+            if (iframeActive()) youtubeAudio.pause()
+            useProgress.getState().setDuration(expected)
+            set({ loading: true })
+            armWatchdog()
+            void (async () => {
+              const exclude = new Set<string>()
+              if (ownVideo) exclude.add(ownVideo)
+              if (activeVideoId) exclude.add(activeVideoId)
+              const full = (
+                await resolveFullLengthResilient(track, loadAbort?.signal, true, exclude).catch(
+                  () => ({ stream: null, transient: true }),
+                )
+              ).stream
+              if (mySeq !== loadSeq || get().current?.id !== track.id) return
+              if (full && (full.url || full.videoId)) {
+                const sameVideo = Boolean(
+                  full.videoId &&
+                    (full.videoId === ownVideo || full.videoId === activeVideoId),
+                )
+                if (!sameVideo) {
+                  if (full.videoId) previewStream = { id: track.id, videoId: full.videoId }
+                  if (full.url) {
+                    if (full.videoId) streamTried = { id: track.id, urls: new Set([full.url]) }
+                    playResolved(track, full.url, audioGraphAllowed(), 0)
+                    return
+                  }
+                  if (full.videoId) {
+                    void playViaYouTube(full.videoId, true, 0, mySeq)
+                    return
+                  }
+                }
+              }
+              // No correct-length source exists: advance cleanly instead of playing the wrong track.
+              shortSkipHandledFor = track.id
+              skipShortPlayback(track.id)
+            })()
+            return false
+          }
+
+          if (duration > SHORT_TRACK_MAX_SECONDS) return true
+          if (isExplicitShortPlayback(track, state.context)) return true
+          if (shortSkipHandledFor === track.id) return false
           trace('duration:short-stream-detected', {
             ...traceTrack(track),
             detectedDuration: duration,
@@ -1628,6 +1918,7 @@ export const usePlayer = create<PlayerState>()(
             engine.pause()
             if (iframeActive()) youtubeAudio.pause()
             set({ loading: true })
+            armWatchdog()
             void (async () => {
               const exclude = new Set<string>()
               const ownVideo = youtubeIdOf(track.id) ?? activeVideoId
@@ -1653,7 +1944,7 @@ export const usePlayer = create<PlayerState>()(
                   }
                   if (!full.url && full.videoId) {
                     shortSkipHandledFor = track.id
-                    void playViaYouTube(full.videoId, true, resumeAt)
+                    void playViaYouTube(full.videoId, true, resumeAt, mySeq)
                     return
                   }
                 }
@@ -1667,7 +1958,7 @@ export const usePlayer = create<PlayerState>()(
               shortSkipHandledFor = track.id
               skipShortPlayback(track.id)
             })()
-            return
+            return false
           }
           trace('skip:short-stream-repeated', {
             ...traceTrack(track),
@@ -1676,6 +1967,7 @@ export const usePlayer = create<PlayerState>()(
           })
           shortSkipHandledFor = track.id
           skipShortPlayback(track.id)
+          return false
         },
 
         resumeAfterOffline: () => {
@@ -1753,7 +2045,7 @@ export const usePlayer = create<PlayerState>()(
           // A cold load (server extraction still running) must not be preempted: wait for the
           // first bytes instead of switching sources. Only recover a source that already failed or
           // has been stalled for a long time after loading.
-          if (!engine.failed && Date.now() - loadStartedAt < 14_000) {
+          if (!engine.failed && Date.now() - loadStartedAt < 8_000) {
             trace('recoverStream:waiting-for-cold-load', {
               ...traceTrack(state.current),
               elapsedMs: Date.now() - loadStartedAt,
@@ -1795,19 +2087,25 @@ export const usePlayer = create<PlayerState>()(
               // extraction); only a failed/rejected source rotates mirrors or uses the iframe.
               const stalled = get().current
               if (stalled && activeStream?.id === stalled.id && isBackendStreamUrl(activeStream.url)) {
-                trace('recoverStream:backend-retry', {
-                  ...traceTrack(stalled),
-                  elapsedMs: Date.now() - loadStartedAt,
-                  time,
-                })
-                const sep = activeStream.url.includes('?') ? '&' : '?'
-                playResolved(
-                  stalled,
-                  `${activeStream.url}${sep}retry=${Date.now()}`,
-                  activeStream.cors,
-                  time,
-                )
-                return
+                if (backendRetries < MAX_BACKEND_RETRIES) {
+                  backendRetries++
+                  trace('recoverStream:backend-retry', {
+                    ...traceTrack(stalled),
+                    elapsedMs: Date.now() - loadStartedAt,
+                    time,
+                  })
+                  playResolved(
+                    stalled,
+                    withRetryParam(activeStream.url, Date.now()),
+                    activeStream.cors,
+                    time,
+                  )
+                  return
+                }
+                // The proxy already failed once: stop hammering it and rotate/fallback now.
+                const stalledVideoId =
+                  youtubeIdOf(stalled.id) ?? (previewStream?.id === stalled.id ? previewStream.videoId : null)
+                if (stalledVideoId) markBackendStreamFailed(stalledVideoId)
               }
               // A YouTube-backed direct stream can rotate to another instance at the same position.
               if (await retryStream(time)) return
@@ -1823,6 +2121,7 @@ export const usePlayer = create<PlayerState>()(
                 engine.hold()
                 engine.load(stream.url, stream.cors, time)
                 set({ status: 'playing', loading: true, error: null })
+                armWatchdog()
                 void tryPlay()
                 return
               }
@@ -1892,14 +2191,32 @@ export const usePlayer = create<PlayerState>()(
             // Only a track whose retries and fallbacks all failed reaches this point.
             if (recovered) return
             const failedTrack = get().current
+            const failedVideoId = failedTrack
+              ? youtubeIdOf(failedTrack.id) ?? (previewStream?.id === failedTrack.id ? previewStream.videoId : null)
+              : null
+            // A permanent failure is one the providers proved dead: a 410 Gone video, or the hidden
+            // iframe reporting an unavailable / embedding-disabled video. Every other online failure
+            // (proxy 5xx, timeout, truncated body, slow provider, iframe init on localhost) is
+            // transient: keep the track selected with a Retry action instead of skipping past it.
+            const permanent =
+              (reason === 'player.error.iframe' && youtubeAudio.errorIsPermanent) ||
+              Boolean(failedVideoId && isVideoGone(failedVideoId))
+            const orderLength = get().order.length
+            const holdWithRetry = Boolean(failedTrack && failedTrack.online === true && !permanent)
+            const fatal = errorStreak + 1 >= MAX_CONSECUTIVE_ERRORS || orderLength <= 1 || holdWithRetry
             if (failedTrack) {
               trace('track:failed', {
                 ...traceTrack(failedTrack),
                 reason,
                 errorStreak: errorStreak + 1,
-                fatal: errorStreak + 1 >= MAX_CONSECUTIVE_ERRORS || get().order.length <= 1,
+                fatal,
+                permanent,
+                holdWithRetry,
+                iframeFailed: youtubeAudio.hasFailed,
+                iframePermanent: youtubeAudio.errorIsPermanent,
+                errorCode: engine.errorCode,
                 pos: get().pos,
-                orderLength: get().order.length,
+                orderLength,
                 elapsedMs: Date.now() - loadStartedAt,
               })
               recordMonitorEvent({
@@ -1911,18 +2228,38 @@ export const usePlayer = create<PlayerState>()(
               })
             }
             errorStreak++
-            // A short run of failures means the queue itself is unplayable (offline, a provider that
-            // went away, expired stream URLs). Give up rather than skipping through the whole library.
+            // Nothing recovered: stop every source and clear any held switch so a late iframe or
+            // stalled element can never start playing under the error state.
             const { pos, order, repeat } = get()
-            const fatal = errorStreak >= MAX_CONSECUTIVE_ERRORS || order.length <= 1
+            stopWatchdog()
+            engine.releaseHold()
+            engine.pause()
+            if (iframeTried || iframeActive()) youtubeAudio.stop()
             // `errorSeq` bumps on every failure so the toast listener can react even to repeats.
             set((s) => ({ status: 'error', loading: false, error: reason, fatal, errorSeq: s.errorSeq + 1 }))
             if (fatal) {
               clearPlaybackIntent()
+              if (holdWithRetry) {
+                trace('track:held', {
+                  ...(failedTrack ? traceTrack(failedTrack) : {}),
+                  reason,
+                  detail: 'transient failure after all recovery attempts; keeping the track selected with Retry',
+                })
+              }
               return
             }
             const p = nextPosition(pos, order.length, repeat === 'one' ? 'all' : repeat, false)
-            if (p !== null) startAt(p)
+            if (p !== null) {
+              trace('skip:next-track', {
+                ...(failedTrack ? traceTrack(failedTrack) : {}),
+                reason,
+                permanent,
+                errorStreak,
+                nextPos: p,
+                orderLength: order.length,
+              })
+              startAt(p)
+            }
           })()
         },
       }
@@ -2020,6 +2357,7 @@ onScopeChange(() => {
   errorStreak = 0
   shortSkipHandledFor = ''
   shortUpgradeAttemptedFor = ''
+  durationMismatchHandledFor = ''
   pendingRestore = null
   savedPosition = { trackId: '', time: 0 }
   queuedTopUp = null
@@ -2095,7 +2433,12 @@ export const engineHandlers = {
     if (engine.ended || engine.isSwitching || engine.failed) return
     usePlayer.setState({ status: 'paused', loading: false })
   },
-  ended: () => usePlayer.getState().handleEnded(),
+  ended: () => {
+    // A late `ended` from the previous source during a swap, or from a dead element, must never
+    // advance the queue a second time.
+    if (engine.isSwitching || engine.failed) return
+    usePlayer.getState().handleEnded()
+  },
   error: () => {
     const code = engine.errorCode
     if (code === null) return
@@ -2130,8 +2473,7 @@ export const youtubeHandlers = {
   error: () => {
     if (!youtubeAudio.hasFailed) return
     const track = usePlayer.getState().current
-    console.warn('[playback-trace] iframe:error', {
-      at: new Date().toISOString(),
+    trace('iframe:error', {
       track: track ? traceTrack(track) : null,
       videoId: youtubeAudio.activeVideoId,
       elapsedMs: Date.now() - loadStartedAt,

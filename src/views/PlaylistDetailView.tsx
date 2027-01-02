@@ -73,6 +73,8 @@ export function PlaylistDetailView() {
                 <img
                   src={imageSrc(playlist.artwork)}
                   alt={playlist.name}
+                  loading="lazy"
+                  decoding="async"
                   className="h-full w-full object-cover object-center"
                   onLoad={(event) => {
                     if (isProxyFailure(event.currentTarget, playlist.artwork)) setFailedArtwork(playlist.artwork ?? null)
@@ -93,8 +95,8 @@ export function PlaylistDetailView() {
 
           {/* Metadata & Actions */}
           <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-medium text-fg sm:text-3xl">{playlist.name}</h1>
-            {playlist.description && <p className="mt-1 text-sm text-dim">{playlist.description}</p>}
+            <h1 className="break-words text-2xl font-medium text-fg sm:text-3xl">{playlist.name}</h1>
+            {playlist.description && <p className="mt-1 break-words text-sm text-dim">{playlist.description}</p>}
             <p className="mt-2 text-xs text-dim">{tCount('count.track', tracks.length)}</p>
 
             <div className="mt-4 flex gap-2">

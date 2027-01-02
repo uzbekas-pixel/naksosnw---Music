@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { CloseIcon, NoteIcon } from '@/components/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { useT } from '@/lib/i18n'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { NOTE_MAX_LENGTH, deleteTrackNote, getTrackNote, saveTrackNote } from '@/services/trackNotes'
 import type { Track } from '@/data/types'
 
@@ -25,11 +26,8 @@ export function TrackNoteSheet({
   const [tag, setTag] = useState(existing?.tag ?? '')
   const [saved, setSaved] = useState(false)
   const textRef = useRef<HTMLTextAreaElement>(null)
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => textRef.current?.focus(), 60)
-    return () => window.clearTimeout(timer)
-  }, [])
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(true, dialogRef, { initialFocusRef: textRef })
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -51,7 +49,13 @@ export function TrackNoteSheet({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[95] overflow-hidden" role="dialog" aria-modal="true" aria-label={t('note.title')}>
+    <div
+      ref={dialogRef}
+      className="fixed inset-0 z-[95] overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('note.title')}
+    >
       <button
         type="button"
         tabIndex={-1}

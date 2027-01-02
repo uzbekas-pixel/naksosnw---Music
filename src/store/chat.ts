@@ -18,6 +18,8 @@ export interface ChatVoice {
 export interface ChatReaction {
   emoji: string
   from: 'me' | 'them'
+  /** Reactor's account id (used for group reactions so several members can react cleanly). */
+  userId?: string
 }
 
 /** Real presence reported by the partner's heartbeat row. */
@@ -25,11 +27,15 @@ export interface PartnerPresence {
   online: boolean
   /** Epoch ms of the partner's last heartbeat (or last active moment). */
   lastSeenAt: number
+  /** True while the account reports active music playback in its presence heartbeat. */
+  listening?: boolean
 }
 
 export interface ChatMessage {
   id: string
   from: 'me' | 'them'
+  /** Sender's account id (group messages show names and admin delete permissions). */
+  senderId?: string
   kind: ChatMessageKind
   text?: string
   track?: Track
@@ -52,6 +58,8 @@ export interface ChatMessage {
 
 interface ChatState {
   threads: Record<string, ChatMessage[]>
+  /** Messages at or before this epoch ms are hidden for this account only. */
+  clearedAt: Record<string, number>
   /** Epoch ms up to which the user has read each thread, per partner id. */
   readAt: Record<string, number>
   /** Real online state and last heartbeat per partner id. */
@@ -68,6 +76,12 @@ interface ChatState {
   deleteMessage: (partnerId: string, messageId: string) => void
   /** Remove a message from every cached thread (realtime DELETE has no partner filter). */
   removeMessageEverywhere: (messageId: string) => void
+  /** Empty one conversation while keeping the thread key and partner available. */
+  clearThread: (partnerId: string) => void
+  /** Remove a conversation's cached messages and read state after deleting the chat. */
+  deleteThread: (partnerId: string) => void
+  /** Hide messages up to `at` for this user without touching the other side's copy. */
+  setClearedAt: (partnerId: string, at: number) => void
   toggleReaction: (partnerId: string, messageId: string, emoji: string) => void
   setPresence: (partnerId: string, presence: PartnerPresence | null) => void
 }
@@ -82,6 +96,7 @@ export const useChat = create<ChatState>()(
   persist(
     (set) => ({
       threads: {},
+      clearedAt: {},
       readAt: {},
       presence: {},
       markThreadRead: (partnerId, at) =>
@@ -176,6 +191,29 @@ export const useChat = create<ChatState>()(
           }
           return changed ? { threads } : s
         }),
+      clearThread: (partnerId) =>
+        set((s) => {
+          const readAt = { ...(s.readAt ?? {}) }
+          delete readAt[partnerId]
+          return {
+            threads: { ...s.threads, [partnerId]: [] },
+            readAt,
+          }
+        }),
+      deleteThread: (partnerId) =>
+        set((s) => {
+          const threads = { ...s.threads }
+          delete threads[partnerId]
+          const readAt = { ...(s.readAt ?? {}) }
+          delete readAt[partnerId]
+          return { threads, readAt }
+        }),
+      setClearedAt: (partnerId, at) =>
+        set((s) => {
+          const current = s.clearedAt ?? {}
+          const next = Math.max(at, current[partnerId] ?? 0)
+          return { clearedAt: { ...current, [partnerId]: next } }
+        }),
       toggleReaction: (partnerId, messageId, emoji) =>
         set((s) => {
           const previous = s.threads[partnerId]
@@ -206,7 +244,7 @@ export const useChat = create<ChatState>()(
     {
       name: STORAGE_KEY,
       storage: createScopedStorage(() => localStorage),
-      version: 3,
+      version: 4,
       migrate: (persisted) => {
         const old = persisted as Partial<ChatState> & { lastSeen?: unknown } | undefined
         const legacyIds = ['aria', 'nova', 'mira']
@@ -229,6 +267,7 @@ export const useChat = create<ChatState>()(
         return {
           ...old,
           threads,
+          clearedAt: old?.clearedAt ?? {},
           readAt: withoutLegacy(old?.readAt),
           presence: {},
         } as ChatState

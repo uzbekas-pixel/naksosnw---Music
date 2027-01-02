@@ -22,7 +22,7 @@ export const MOUNT = '/api/music'
 export const DEFAULT_LIMIT = 15
 
 /** Short enough that a dead instance never stalls a request, long enough for a slow one to answer. */
-const TIMEOUT_MS = 6000
+const TIMEOUT_MS = 4000
 /** The early-header CORS surface every endpoint shares; the audio proxy adds its own on top. */
 export const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -504,7 +504,7 @@ export async function videoInfo(id: string): Promise<ApiTrack | null> {
  * a datacenter IP (Vercel), and handing such a URL to the audio element is precisely what surfaced
  * as "Source not found or not supported" — so only a URL that really answers 200/206 is accepted.
  */
-async function verifyStream(url: string, timeoutMs = 4000): Promise<boolean> {
+async function verifyStream(url: string, timeoutMs = 2000): Promise<boolean> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -532,13 +532,90 @@ async function verifyStream(url: string, timeoutMs = 4000): Promise<boolean> {
  * retries / adjacent-track prefetch then skip the whole instance race. */
 const STREAM_CACHE_TTL_MS = 5 * 60_000
 const STREAM_CACHE_MAX = 100
+/** A video with no playable stream is remembered briefly so retries do not flood all instances. */
+const STREAM_MISS_TTL_MS = 30_000
+/** A permanent 410/404 from the upstream audio host marks the video Gone for this session window. */
+const STREAM_GONE_TTL_MS = 30 * 60_000
 const resolvedStreams = new Map<string, { stream: AudioStream; at: number }>()
+const missedStreams = new Map<string, number>()
+const goneStreams = new Map<string, number>()
 /** Concurrent resolutions of one video share a single race (prefetch + first play). */
 const resolvingStreams = new Map<string, Promise<AudioStream | null>>()
 
-/** Drop a cached stream whose upstream URL went stale, so the next request re-resolves it. */
+/** Drop a cached stream (and any recent negative result) so the next request re-resolves it. */
 export function forgetStream(id: string): void {
   resolvedStreams.delete(id)
+  missedStreams.delete(id)
+}
+
+/** Remember a permanent upstream Gone response so retries do not re-extract the same video. */
+export function markStreamGone(id: string): void {
+  goneStreams.set(id, Date.now())
+  resolvedStreams.delete(id)
+  missedStreams.delete(id)
+  if (goneStreams.size > STREAM_CACHE_MAX) {
+    const oldest = [...goneStreams.entries()]
+      .sort((a, b) => a[1] - b[1])
+      .slice(0, goneStreams.size - STREAM_CACHE_MAX)
+    for (const [key] of oldest) goneStreams.delete(key)
+  }
+}
+
+/** True while the video is in its 410 Gone skip window. */
+export function isStreamGone(id: string): boolean {
+  const at = goneStreams.get(id)
+  if (at === undefined) return false
+  if (Date.now() - at < STREAM_GONE_TTL_MS) return true
+  goneStreams.delete(id)
+  return false
+}
+
+/**
+ * Bounded per-video cooldown after a transient stream failure (a 503 upstream error, an aborted or
+ * truncated body, or no resolvable upstream at all). Rapid Range retries from the audio element and
+ * repeated client recovery attempts then get a fast 503 with `Retry-After` instead of hammering
+ * yt-dlp and the upstream host for the same failing video.
+ */
+const STREAM_FAIL_BASE_MS = 5_000
+const STREAM_FAIL_MAX_MS = 60_000
+const failedStreams = new Map<string, { count: number; at: number; until: number }>()
+
+/** Remaining cooldown (ms) for a video whose stream failed recently; 0 when a request may run. */
+export function streamCooldownRemaining(id: string): number {
+  const hit = failedStreams.get(id)
+  if (!hit) return 0
+  const left = hit.until - Date.now()
+  if (left <= 0) {
+    failedStreams.delete(id)
+    return 0
+  }
+  return left
+}
+
+/** Record a transient stream failure and arm an exponentially growing, capped cooldown. */
+export function noteStreamFailure(id: string): void {
+  if (isStreamGone(id)) return
+  const now = Date.now()
+  const prev = failedStreams.get(id)
+  const count = prev && now - prev.at < STREAM_FAIL_MAX_MS * 4 ? prev.count + 1 : 1
+  const wait = Math.min(STREAM_FAIL_MAX_MS, STREAM_FAIL_BASE_MS * 2 ** (count - 1))
+  failedStreams.set(id, { count, at: now, until: now + wait })
+  if (failedStreams.size > STREAM_CACHE_MAX) {
+    for (const [key, hit] of failedStreams) {
+      if (hit.until <= now) failedStreams.delete(key)
+    }
+    if (failedStreams.size > STREAM_CACHE_MAX) {
+      const oldest = [...failedStreams.entries()]
+        .sort((a, b) => a[1].at - b[1].at)
+        .slice(0, failedStreams.size - STREAM_CACHE_MAX)
+      for (const [key] of oldest) failedStreams.delete(key)
+    }
+  }
+}
+
+/** Clear a video's failure cooldown once its stream actually answers. */
+export function clearStreamFailure(id: string): void {
+  failedStreams.delete(id)
 }
 
 function rememberResolvedStream(id: string, stream: AudioStream): void {
@@ -553,9 +630,15 @@ function rememberResolvedStream(id: string, stream: AudioStream): void {
 
 export async function audioStreamUrl(id: string): Promise<AudioStream | null> {
   if (!VIDEO_ID.test(id)) return null
+  if (isStreamGone(id)) return null
   const cached = resolvedStreams.get(id)
   if (cached && Date.now() - cached.at < STREAM_CACHE_TTL_MS) return cached.stream
   if (cached) resolvedStreams.delete(id)
+  const missedAt = missedStreams.get(id)
+  if (missedAt !== undefined) {
+    if (Date.now() - missedAt < STREAM_MISS_TTL_MS) return null
+    missedStreams.delete(id)
+  }
   const pending = resolvingStreams.get(id)
   if (pending) return pending
   const task = (async (): Promise<AudioStream | null> => {
@@ -568,7 +651,18 @@ export async function audioStreamUrl(id: string): Promise<AudioStream | null> {
       return (await verifyStream(stream.url)) ? stream : null
     })
     const stream = await firstPreferred<AudioStream>(tasks, (value) => codecPreference(value.mime) >= 1)
-    if (stream) rememberResolvedStream(id, stream)
+    if (stream && !isStreamGone(id)) {
+      missedStreams.delete(id)
+      rememberResolvedStream(id, stream)
+    } else {
+      missedStreams.set(id, Date.now())
+      if (missedStreams.size > STREAM_CACHE_MAX) {
+        const now = Date.now()
+        for (const [key, at] of missedStreams) {
+          if (now - at >= STREAM_MISS_TTL_MS) missedStreams.delete(key)
+        }
+      }
+    }
     return stream
   })()
   resolvingStreams.set(id, task)

@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
 import { CheckIcon, ImageIcon, PencilIcon, TelegramIcon, TrashIcon } from '@/components/icons-extra'
 import { useT } from '@/lib/i18n'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { recordMonitorEvent } from '@/services/monitoring'
 import {
   FEEDBACK_IMAGE_MAX_BYTES,
@@ -168,6 +169,8 @@ function renderableImageSrc(dataUrl: string | undefined): string {
 /** Full-screen viewer for a sent image. Closes on the close button, backdrop click and Escape. */
 function ImageLightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   const t = useT()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(true, dialogRef)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -182,6 +185,7 @@ function ImageLightbox({ src, name, onClose }: { src: string; name: string; onCl
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={name}
@@ -202,6 +206,7 @@ function ImageLightbox({ src, name, onClose }: { src: string; name: string; onCl
       <img
         src={src}
         alt={name}
+        decoding="async"
         className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] rounded-xl object-contain shadow-float"
       />
     </div>,
@@ -239,6 +244,7 @@ function MessageAttachment({ attachment }: { attachment: FeedbackMessageAttachme
           src={src}
           alt={name}
           loading="lazy"
+          decoding="async"
           onError={() => setFailed(true)}
           className="block h-auto max-h-48 w-full object-cover transition-opacity group-hover:opacity-95 sm:max-h-60"
         />

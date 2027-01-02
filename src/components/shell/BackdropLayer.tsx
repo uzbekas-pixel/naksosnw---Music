@@ -71,7 +71,7 @@ export function BackdropLayer() {
           disablePictureInPicture
         />
       ) : (
-        <img src={imageSrc(src)} alt="" className="h-full w-full object-cover object-center" />
+        <img src={imageSrc(src)} alt="" decoding="async" className="h-full w-full object-cover object-center" />
       )}
       <div className="backdrop-scrim absolute inset-0" />
     </div>

@@ -280,7 +280,12 @@ export function ProfileView() {
                   <p className="min-w-0 max-w-full break-words text-2xl font-semibold tracking-tight text-fg">
                     {displayName || (userId ? t('auth.account') : t('profile.guest'))}
                   </p>
-                  {activeBadge && <ActiveBadgeMark badge={activeBadge} />}
+                  {activeBadge && (
+                    <ActiveBadgeMark
+                      badge={activeBadge}
+                      className="h-6 w-6 self-center [&_svg]:h-3.5 [&_svg]:w-3.5"
+                    />
+                  )}
                 </div>
                 {username && <p className="mt-1 truncate font-mono text-xs text-dim">@{username}</p>}
                 {bio && (

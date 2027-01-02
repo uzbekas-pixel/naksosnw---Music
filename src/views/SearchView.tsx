@@ -176,6 +176,12 @@ export function SearchView() {
     useOnlineSearch.getState().run(next)
   }
 
+  const clearSearch = () => {
+    setFilterState({ query: '', id: 'all' })
+    setQuery('')
+    useOnlineSearch.getState().clear()
+  }
+
   const artistResults = useMemo(() => {
     if (words.length === 0) return []
     const map = new Map<string, { name: string; count: number }>()
@@ -262,6 +268,13 @@ export function SearchView() {
       body={t('search.noResults.hint')}
       action={
         <div className="flex flex-col items-center gap-2.5">
+          <button
+            type="button"
+            onClick={clearSearch}
+            className="inline-flex h-9 items-center rounded-full bg-accent px-4 text-xs font-semibold text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            {t('search.clear')}
+          </button>
           <span className="font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-dim/80">
             {t('search.suggestions')}
           </span>

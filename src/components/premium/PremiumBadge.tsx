@@ -36,9 +36,9 @@ function Glyph({ id }: { id: BadgeId }) {
 }
 
 /**
- * Compact icon-only Premium name badge. The borderless mark has a fixed size, so it sits cleanly
- * to the right of a user name and never causes horizontal overflow on narrow phones. The badge name
- * is still exposed through `aria-label` and `title`.
+ * Compact circular Premium name badge. The neutral translucent disc blends with any surface, and
+ * its fixed size keeps it clean beside a user name without horizontal overflow on narrow phones.
+ * The badge name is still exposed through `aria-label` and `title`.
  */
 export function PremiumBadge({ id, className = '' }: { id: BadgeId; className?: string }) {
   const t = useT()
@@ -49,7 +49,8 @@ export function PremiumBadge({ id, className = '' }: { id: BadgeId; className?: 
       role="img"
       title={label}
       aria-label={label}
-      className={`inline-grid h-5 w-5 shrink-0 place-items-center ${meta.color} ${className}`}
+      data-badge={id}
+      className={`premium-badge inline-grid h-5 w-5 shrink-0 place-items-center ${className}`}
     >
       <Glyph id={id} />
     </span>
@@ -72,7 +73,7 @@ export function ActiveBadgeMark({ badge, className = '' }: { badge: ActiveBadge;
       alt={label}
       title={label}
       onError={() => setFailedUrl(badge.url)}
-      className={`h-5 w-5 shrink-0 rounded-[2px] object-cover ${className}`}
+      className={`h-5 w-5 shrink-0 rounded-full bg-fg/[0.05] object-cover ring-1 ring-fg/15 ${className}`}
     />
   )
 }

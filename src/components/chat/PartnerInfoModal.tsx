@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon, MicIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { ArrowUpRightIcon, ImageIcon, LinkIcon } from '@/components/icons-extra'
 import { VoiceWaveform } from '@/components/chat/VoiceWaveform'
-import { PremiumBadge } from '@/components/premium/PremiumBadge'
+import { ActiveBadgeMark } from '@/components/premium/PremiumBadge'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import type { ChatPartner } from '@/lib/chatPartners'
 import { formatTime } from '@/lib/format'
+import { useExitPresence } from '@/hooks/useExitPresence'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useT } from '@/lib/i18n'
 import type { ChatMessage } from '@/store/chat'
 
@@ -67,14 +69,17 @@ export function PartnerInfoModal({
   const t = useT()
   const [tab, setTab] = useState<InfoTab>('images')
   const [preview, setPreview] = useState<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const { closing, requestClose } = useExitPresence(onClose)
+  useDialogFocus(true, dialogRef)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') requestClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [requestClose])
 
   const images = useMemo(
     () => messages.filter((m) => m.kind === 'image' && typeof m.image === 'string'),
@@ -108,18 +113,25 @@ export function PartnerInfoModal({
     tab === 'images' ? 'chat.info.emptyImages' : tab === 'links' ? 'chat.info.emptyLinks' : 'chat.info.emptyVoice'
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+    <div
+      ref={dialogRef}
+      className={`chat-info-backdrop fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 ${
+        closing ? 'pointer-events-none' : ''
+      }`}
+      data-closing={closing ? 'true' : undefined}
+    >
       <button
         type="button"
+        tabIndex={-1}
         aria-label={t('chat.info.close')}
-        onClick={onClose}
+        onClick={requestClose}
         className="absolute inset-0 bg-black/65 backdrop-blur-sm focus-visible:outline-none"
       />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('chat.partnerInfo', { name: partner.name })}
-        className="relative flex max-h-[85dvh] w-full min-w-0 flex-col overflow-hidden rounded-t-3xl border border-line bg-raised shadow-2xl sm:max-w-md sm:rounded-3xl"
+        className="chat-info-panel relative flex max-h-[85dvh] w-full min-w-0 flex-col overflow-hidden rounded-t-3xl border border-line bg-raised shadow-2xl sm:max-w-md sm:rounded-3xl"
       >
         {/* Compact header: avatar, name with borderless badge, handle and plan tag, close. */}
         <div className="flex min-w-0 shrink-0 items-center gap-2.5 px-4 py-3.5">
@@ -132,7 +144,7 @@ export function PartnerInfoModal({
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate text-sm font-semibold text-fg">{partner.name}</span>
-              {partner.premium && partner.badge && <PremiumBadge id={partner.badge} />}
+              {partner.premium && partner.badge && <ActiveBadgeMark badge={partner.badge} />}
             </div>
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim">
               <span className="min-w-0 truncate font-mono">
@@ -154,7 +166,8 @@ export function PartnerInfoModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
+            disabled={closing}
             aria-label={t('chat.info.close')}
             title={t('chat.info.close')}
             className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
@@ -299,6 +312,7 @@ export function PartnerInfoModal({
             <img
               src={preview}
               alt={t('chat.info.previewImage')}
+              decoding="async"
               className="max-h-full max-w-full rounded-xl object-contain"
             />
           </button>

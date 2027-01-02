@@ -72,6 +72,7 @@ const TrackWaveButton = lazy(() =>
 const TrackWaveSimilar = lazy(() =>
   import('./MobileTrackWave').then((m) => ({ default: m.TrackWaveSimilar })),
 )
+import { VideoIcon } from '@/components/icons-extra'
 import { useAmbientVideoEnabled } from '@/hooks/useAmbientVideoSetting'
 import { useTrackVideoSupport } from '@/hooks/useTrackMediaSupport'
 import { MobilePlaylistQuickAdd } from './MobilePlaylistQuickAdd'
@@ -133,7 +134,7 @@ export function NowPlayingModal({
   const lyricsOpenState = useUi((s) => s.lyricsOpen)
   const lyricsOpen = lyricsOpenState && !lyricsUnavailable
   const toggleLyrics = useUi((s) => s.toggleLyrics)
-  const [videoEnabled] = useAmbientVideoEnabled()
+  const [videoEnabled, setVideoEnabled] = useAmbientVideoEnabled()
   // Track Wave (poster artist cards, similar tracks, inline tools) is mobile-only. The media query
   // unmounts it on desktop so it is never rendered and its online lookups never run there.
   const [mobileView, setMobileView] = useState(() =>
@@ -154,16 +155,39 @@ export function NowPlayingModal({
       window.removeEventListener('orientationchange', onChange)
     }
   }, [])
-  // Verified clip for the current track; when absent the mobile tool bar switches to its clean
-  // alternate pill layout instead of showing an empty video slot. Desktop never runs this lookup.
-  const hasVideo = useTrackVideoSupport(current, mobileView && videoEnabled)
+  // Verified clip for the current track, independent of the saved ambient-video preference: the
+  // video button appears only when a real clip exists, and clicking it can turn the preference on.
+  const hasVideo = useTrackVideoSupport(current, true)
   // Video mode is tied to the track it was started on, so a track switch or a clip-less track
   // never leaves a stale video background on screen.
   const [videoModeFor, setVideoModeFor] = useState<string | null>(null)
+  const videoTrackId = current?.id ?? ''
+  const [prevVideoState, setPrevVideoState] = useState({ trackId: videoTrackId, hasVideo })
+  if (prevVideoState.trackId !== videoTrackId || prevVideoState.hasVideo !== hasVideo) {
+    setPrevVideoState({ trackId: videoTrackId, hasVideo })
+    if (videoModeFor !== null) setVideoModeFor(null)
+  }
   const videoMode = Boolean(current && hasVideo && videoEnabled && videoModeFor === current.id)
+  const [videoNotice, setVideoNotice] = useState(false)
+  const [prevVideoNoticeTrack, setPrevVideoNoticeTrack] = useState(videoTrackId)
+  if (prevVideoNoticeTrack !== videoTrackId) {
+    setPrevVideoNoticeTrack(videoTrackId)
+    setVideoNotice(false)
+  }
+  const handleVideoUnavailable = (trackId: string) => {
+    setVideoModeFor((active) => (active === trackId ? null : active))
+    setVideoNotice(true)
+  }
   const toggleVideoMode = () => {
-    if (!current || !hasVideo || !videoEnabled) return
-    setVideoModeFor((active) => (active === current.id ? null : current.id))
+    if (!current || !hasVideo) return
+    if (videoModeFor === current.id) {
+      setVideoModeFor(null)
+      setVideoNotice(false)
+      return
+    }
+    if (!videoEnabled) setVideoEnabled(true)
+    setVideoNotice(false)
+    setVideoModeFor(current.id)
   }
   // Mobile lyrics mode keeps compact lyrics in the artwork slot; this opens the larger
   // full-screen reading view. Reset during render whenever the track, lyrics mode or sheet changes.
@@ -267,8 +291,8 @@ export function NowPlayingModal({
         onTouchStart={sheetSwipe.onTouchStart}
         onTouchEnd={sheetSwipe.onTouchEnd}
         style={{ '--art-a': palette[0], '--art-b': palette[2] } as CSSProperties}
-        className={`backdrop-glass absolute inset-x-0 top-0 flex h-[100dvh] w-full touch-pan-y flex-col overflow-x-hidden bg-base text-fg transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none ${
-          open ? 'translate-y-0' : 'translate-y-full'
+        className={`backdrop-glass app-dvh absolute inset-x-0 top-0 flex w-full touch-pan-y flex-col overflow-x-hidden bg-base text-fg transition-[transform,opacity] duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform motion-reduce:transition-none ${
+          open ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0'
         }`}
       >
         {/* Dynamic mesh aura: dominant colors from the cover, breathing with the audio. */}
@@ -285,8 +309,12 @@ export function NowPlayingModal({
 
         {/* Ambient music video: full-sheet background at the lowest layer, mounted only while the
             Lyrics View is open and the toggle is on. Every foreground layer sits at z-10+. */}
-        {open && videoEnabled && (lyricsOpen || (mobileView && videoMode)) && (
-          <AmbientVideoBackdrop key={current.id} track={current} />
+        {open && videoEnabled && videoMode && !(lyricsOpen && mobileView && lyricsExpanded) && (
+          <AmbientVideoBackdrop
+            key={current.id}
+            track={current}
+            onUnavailable={handleVideoUnavailable}
+          />
         )}
 
         <div className="relative z-10 shrink-0 pt-[env(safe-area-inset-top)]">
@@ -301,6 +329,14 @@ export function NowPlayingModal({
               <ListIcon size={24} />
             </IconButton>
           </div>
+          {videoNotice && open && (
+            <div
+              role="status"
+              className="mx-auto mb-1 w-full max-w-[calc(100%-2rem)] min-w-0 shrink-0 break-words rounded-full border border-amber-400/25 bg-amber-400/10 px-3 py-1.5 text-center text-[11px] leading-snug text-amber-200 sm:max-w-md"
+            >
+              {t('player.videoUnavailable')}
+            </div>
+          )}
         </div>
 
         <div
@@ -351,15 +387,33 @@ export function NowPlayingModal({
                         <div
                           onTouchStart={(event) => event.stopPropagation()}
                           onTouchEnd={(event) => event.stopPropagation()}
-                          className="absolute inset-0 overflow-hidden rounded-lg bg-base/45 backdrop-blur-lg md:hidden"
+                          className="absolute inset-0 cursor-pointer overflow-hidden md:hidden"
                         >
                           <Suspense fallback={<LyricsFallback />}>
                             <LyricsView
                               key={`compact-${current.id}`}
                               track={current}
                               appearance="compact"
+                              onSurfaceTap={() => setLyricsExpanded(true)}
                             />
                           </Suspense>
+                          {hasVideo && (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                toggleVideoMode()
+                              }}
+                              aria-label={t('player.video')}
+                              aria-pressed={videoMode}
+                              title={t('player.video')}
+                              className={`absolute left-2 top-2 z-20 grid h-9 w-9 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+                                videoMode ? 'bg-accent/15 text-accent' : 'text-fg/80 hover:bg-fg/5 hover:text-accent'
+                              }`}
+                            >
+                              <VideoIcon size={17} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(event) => {
@@ -403,6 +457,9 @@ export function NowPlayingModal({
                         onOpenSleep={onOpenSleep}
                         onOpenSpeed={onOpenSpeed}
                         hideLyricsOffset={lyricsUnavailable}
+                        hasVideo={hasVideo}
+                        videoMode={videoMode}
+                        onToggleVideo={toggleVideoMode}
                       />
                     </div>
                   </div>
@@ -466,9 +523,6 @@ export function NowPlayingModal({
                       lyricsOpen={lyricsOpen}
                       onToggleLyrics={toggleLyrics}
                       lyricsDisabled={lyricsUnavailable}
-                      hasVideo={hasVideo}
-                      videoMode={videoMode}
-                      onToggleVideo={toggleVideoMode}
                       section="primary"
                     />
                   </div>
@@ -522,9 +576,6 @@ export function NowPlayingModal({
                       lyricsOpen={lyricsOpen}
                       onToggleLyrics={toggleLyrics}
                       lyricsDisabled={lyricsUnavailable}
-                      hasVideo={hasVideo}
-                      videoMode={videoMode}
-                      onToggleVideo={toggleVideoMode}
                       section="secondary"
                     />
                   </div>
@@ -571,8 +622,15 @@ export function NowPlayingModal({
           aria-label={t('lyrics.title')}
           onTouchStart={(event) => event.stopPropagation()}
           onTouchEnd={(event) => event.stopPropagation()}
-          className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-base text-fg md:hidden"
+          className="lyrics-sheet-enter fixed inset-0 z-40 flex flex-col overflow-hidden bg-base text-fg md:hidden"
         >
+          {videoEnabled && videoMode && (
+            <AmbientVideoBackdrop
+              key={`expanded-${current.id}`}
+              track={current}
+              onUnavailable={handleVideoUnavailable}
+            />
+          )}
           {/* Persistent top header, identical to the compact player header: dismiss chevron,
               context pill and queue button all stay intact while lyrics are expanded. */}
           <div className="relative z-10 shrink-0 pt-[env(safe-area-inset-top)]">
@@ -589,19 +647,7 @@ export function NowPlayingModal({
             </div>
           </div>
 
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {/* Collapse control sits at the top edge of the lyrics section, above the lines. */}
-            <div className="lyrics-control-row flex shrink-0 items-center justify-end px-4 pb-1">
-              <button
-                type="button"
-                onClick={() => setLyricsExpanded(false)}
-                aria-label={t('lyrics.collapse')}
-                title={t('lyrics.collapse')}
-                className="relative z-10 grid h-9 w-9 shrink-0 place-items-center rounded-full text-fg/80 transition-colors hover:bg-fg/5 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
-              >
-                <CollapseIcon size={18} />
-              </button>
-            </div>
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="relative min-h-0 flex-1 overflow-hidden">
               <Suspense fallback={<LyricsFallback />}>
                 <LyricsView
@@ -610,11 +656,35 @@ export function NowPlayingModal({
                   appearance="large"
                 />
               </Suspense>
+              {/* Controls float over the lyrics surface; no full-width layout rows or backing bars.
+                  Video sits opposite the collapse control on the left edge. */}
+              {hasVideo && (
+                <button
+                  type="button"
+                  onClick={toggleVideoMode}
+                  aria-label={t('player.video')}
+                  aria-pressed={videoMode}
+                  title={t('player.video')}
+                  className={`absolute left-3 top-1 z-20 grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+                    videoMode ? 'bg-accent/15 text-accent' : 'text-fg/80 hover:bg-fg/5 hover:text-fg'
+                  }`}
+                >
+                  <VideoIcon size={18} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLyricsExpanded(false)}
+                aria-label={t('lyrics.collapse')}
+                title={t('lyrics.collapse')}
+                className="absolute right-3 top-1 z-20 grid h-9 w-9 shrink-0 place-items-center rounded-full text-fg/80 transition-colors hover:bg-fg/5 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
+              >
+                <CollapseIcon size={18} />
+              </button>
+              <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center px-3">
+                <LyricsOffsetControl placement="up" className="pointer-events-auto" />
+              </div>
             </div>
-          </div>
-
-          <div className="lyrics-control-row flex shrink-0 flex-col items-center px-3 pb-2">
-            <LyricsOffsetControl placement="up" className="relative z-10" />
           </div>
 
           <div className="relative z-10 shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">

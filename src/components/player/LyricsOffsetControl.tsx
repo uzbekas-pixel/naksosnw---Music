@@ -96,7 +96,7 @@ export function LyricsOffsetControl({
           <div
             role="toolbar"
             aria-label={t('lyrics.offsetLabel')}
-            className="flex max-w-full items-center gap-1 rounded-full bg-base/60 p-1 text-xs text-fg/90"
+            className="flex max-w-full items-center gap-1 text-xs text-fg/90"
           >
             <button
               type="button"

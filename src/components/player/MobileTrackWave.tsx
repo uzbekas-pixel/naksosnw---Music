@@ -8,6 +8,7 @@ import { fetchArtistFans } from '@/services/artistStats'
 import { useArtistImage } from '@/hooks/useArtistImage'
 import { imageSrc, isProxyFailure } from '@/services/imageProxy'
 import { artistCreditMatches, artistHref, parseArtists } from '@/lib/artists'
+import { ArtistLikeButton } from '@/components/artist/ArtistLikeButton'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import { startMyWave, stopMyWave } from '@/services/myWave'
@@ -78,16 +79,19 @@ function WaveArtistCard({ name, track, single }: { name: string; track: Track; s
   const fans = audience && audience.name === name ? audience.fans : null
 
   return (
+    <div
+      className={`group relative shrink-0 snap-start ${
+        single
+          ? 'aspect-[4/5] min-h-[320px] w-full'
+          : 'aspect-[4/5] min-h-[300px] w-[82%] min-w-[260px] max-w-[300px]'
+      }`}
+    >
     <Link
       to={artistHref(name)}
       onClick={() => useUi.getState().closeNowPlaying()}
       aria-label={`${t('trackWave.artist')}: ${name}`}
       title={name}
-      className={`group relative block shrink-0 snap-start overflow-hidden rounded-2xl border border-line bg-raised-2 text-left shadow-[0_18px_40px_-22px_rgba(0,0,0,0.9)] transition-colors hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
-        single
-          ? 'aspect-[4/5] min-h-[320px] w-full'
-          : 'aspect-[4/5] min-h-[300px] w-[82%] min-w-[260px] max-w-[300px]'
-      }`}
+      className="absolute inset-0 block overflow-hidden rounded-2xl border border-line bg-raised-2 text-left shadow-[0_18px_40px_-22px_rgba(0,0,0,0.9)] transition-colors hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none"
     >
       {showPhoto ? (
         <img
@@ -143,6 +147,8 @@ function WaveArtistCard({ name, track, single }: { name: string; track: Track; s
         </span>
       </span>
     </Link>
+    <ArtistLikeButton name={name} className="absolute right-3 top-3 z-20" />
+    </div>
   )
 }
 

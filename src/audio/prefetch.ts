@@ -3,6 +3,7 @@ import { audioGraphAllowed } from '@/audio/graph'
 import { youtubeAudio } from '@/audio/youtube'
 import { nextPosition, prevPosition } from '@/audio/queue'
 import { isPreviewTrack, resolveFullLength, resolveStreamSrc, youtubeIdOf } from '@/services/discovery'
+import { isTrackUnavailable } from '@/services/offlineCache'
 import { usePlayer } from '@/store/player'
 import type { Track } from '@/data/types'
 
@@ -47,6 +48,8 @@ const RETRY_WINDOW = 15
 function clearSlot(slot: WarmSlot): void {
   slot.id = null
   try {
+    slot.el.onerror = null
+    slot.el.onloadedmetadata = null
     slot.el.pause()
     slot.el.removeAttribute('src')
     slot.el.crossOrigin = null
@@ -55,8 +58,28 @@ function clearSlot(slot: WarmSlot): void {
 }
 
 /** Point a warm element at a URL (best-effort: a failure just means a colder track). */
-function armSlot(slot: WarmSlot, src: string, cors: boolean): void {
+function armSlot(slot: WarmSlot, src: string, cors: boolean, expectedDuration?: number): void {
   try {
+    // A failed warm-up drops the slot id so the near-end retry can re-arm it instead of staying
+    // stuck on a dead source. Never touches the active playback engine.
+    slot.el.onerror = () => {
+      if (slot.el.getAttribute('src') === src) {
+        clearSlot(slot)
+      }
+    }
+    slot.el.onloadedmetadata = () => {
+      // Do not keep a wrong-length (extended/compilation) source warm: its tail can carry another
+      // song, and playback applies the same duration guard before it accepts a stream.
+      const actual = slot.el.duration
+      if (
+        expectedDuration &&
+        expectedDuration >= 45 &&
+        Number.isFinite(actual) &&
+        actual > expectedDuration + Math.max(15, expectedDuration * 0.08)
+      ) {
+        clearSlot(slot)
+      }
+    }
     slot.el.crossOrigin = cors ? 'anonymous' : null
     slot.el.src = src
     slot.el.load()
@@ -65,6 +88,7 @@ function armSlot(slot: WarmSlot, src: string, cors: boolean): void {
 
 /** The playable URL for a track, using the same rules as the player (no 30s preview in queues). */
 async function resolvePlayable(track: Track, signal?: AbortSignal): Promise<string | null> {
+  if (isTrackUnavailable(track)) return null
   if (isPreviewTrack(track) && !track.isShortPreview) {
     const full = await resolveFullLength(track, signal).catch(() => null)
     return full?.url ?? null
@@ -79,11 +103,13 @@ async function warmSlot(slot: WarmSlot, track: Track, signal: AbortSignal, token
   const url = await resolvePlayable(track, signal)
   if (token !== slot.seq || signal.aborted) return
   if (!url) {
-    // No full-length source: never warm a 30-second preview URL in normal playback.
+    // No full-length source: never warm a 30-second preview URL in normal playback. Forget the
+    // failed id so the near-end retry can try the same track again instead of staying stuck.
     if (isPreviewTrack(track) && !track.isShortPreview) clearSlot(slot)
+    if (slot.id === track.id) slot.id = null
     return
   }
-  armSlot(slot, url, track.online === true && audioGraphAllowed())
+  armSlot(slot, url, track.online === true && audioGraphAllowed(), track.duration)
 }
 
 function requestWarm(slot: WarmSlot, track: Track | null): void {
@@ -118,20 +144,24 @@ function upcomingTracks(): { next: Track | null; afterNext: Track | null; previo
   return { next, afterNext, previous: prev && prev.id !== next?.id ? prev : null }
 }
 
-/** In-flight look-ahead lookups; aborted whenever the queue position moves on. */
-let lookControllers: AbortController[] = []
+/** In-flight look-ahead lookups keyed by track id; a repeat prefetchNext for the same track is ignored. */
+const lookControllers = new Map<string, AbortController>()
 
 function cancelLookahead(): void {
-  for (const controller of lookControllers) controller.abort()
-  lookControllers = []
+  for (const controller of lookControllers.values()) controller.abort()
+  lookControllers.clear()
 }
 
 /** Pre-resolve a track's URL without loading its bytes (fills the shared cache for a fast jump). */
 function lookaheadResolve(track: Track | null): void {
-  if (!track) return
+  if (!track || lookControllers.has(track.id)) return
   const controller = new AbortController()
-  lookControllers.push(controller)
-  void resolvePlayable(track, controller.signal).catch(() => null)
+  lookControllers.set(track.id, controller)
+  void resolvePlayable(track, controller.signal)
+    .catch(() => null)
+    .finally(() => {
+      if (lookControllers.get(track.id) === controller) lookControllers.delete(track.id)
+    })
 }
 
 /** Warm the upcoming tracks for the current queue position. */

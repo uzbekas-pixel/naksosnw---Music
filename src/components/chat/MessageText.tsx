@@ -1,5 +1,8 @@
-import { Fragment, type ReactNode } from 'react'
-import { EmojiText } from '@/components/chat/AppleEmoji'
+import { Fragment, memo, type ReactNode } from 'react'
+import { AppleEmoji, EmojiText } from '@/components/chat/AppleEmoji'
+import { splitEmojiParts } from '@/components/chat/emojiText'
+import { SharedLinkCard } from '@/components/chat/SharedLinkCard'
+import { parseSharedLink } from '@/components/chat/sharedLink'
 
 /** Inline tokens: `code spans` and http(s) links. */
 const INLINE_PATTERN = /(`[^`\n]+`|https?:\/\/[^\s<>"']+)/g
@@ -18,7 +21,7 @@ function safeHttpUrl(raw: string): string | null {
 }
 
 /** Wrap every case-insensitive match of `query` in a highlight mark. */
-function withHighlight(text: string, query: string, keyPrefix: string): ReactNode[] {
+function highlightPlain(text: string, query: string, keyPrefix: string): ReactNode[] {
   const term = query.trim()
   if (!term) return [text]
   const lower = text.toLowerCase()
@@ -41,6 +44,17 @@ function withHighlight(text: string, query: string, keyPrefix: string): ReactNod
     index = lower.indexOf(needle, from)
   }
   if (from < text.length) out.push(text.slice(from))
+  return out
+}
+
+/** Render plain text with both search highlights and Apple-style emoji images. */
+function withHighlight(text: string, query: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = []
+  let n = 0
+  for (const part of splitEmojiParts(text)) {
+    if (part.emoji) out.push(<AppleEmoji key={`${keyPrefix}-e-${n++}`} emoji={part.text} />)
+    else out.push(...highlightPlain(part.text, query, `${keyPrefix}-t-${n++}`))
+  }
   return out
 }
 
@@ -98,13 +112,16 @@ function renderInline(line: string, query: string, keyPrefix: string): ReactNode
  * bullet / numbered list lines. Every line wraps with `overflow-wrap: anywhere`, so long words
  * and URLs never overflow narrow phones. `highlight` marks search matches inside plain text.
  */
-export function MessageText({
+export const MessageText = memo(function MessageText({
   text,
   highlight = '',
 }: {
   text: string
   highlight?: string
 }) {
+  if (!highlight && parseSharedLink(text)) {
+    return <SharedLinkCard url={text.trim()} />
+  }
   const lines = text.split('\n')
   return (
     <span className="block min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -135,9 +152,9 @@ export function MessageText({
       })}
     </span>
   )
-}
+})
 
 /** Formatting for short previews (reply quotes, pinned bar) with Apple emoji only. */
-export function PreviewText({ text }: { text: string }) {
+export const PreviewText = memo(function PreviewText({ text }: { text: string }) {
   return <EmojiText text={text} />
-}
+})

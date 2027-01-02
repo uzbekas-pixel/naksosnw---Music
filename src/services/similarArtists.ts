@@ -4,7 +4,7 @@ import { searchOnline } from '@/services/discovery'
 import { isShortTrack } from '@/services/shortTracks'
 import { detectLanguage } from '@/services/trackLanguage'
 import { parseArtists } from '@/lib/artists'
-import { isNonArtistName, looksLikeTrackTitle } from '@/services/trackMetadata'
+import { isNonArtistName, isUploaderLikeArtist, looksLikeTrackTitle } from '@/services/trackMetadata'
 
 /**
  * Style-matched artist recommendations.
@@ -71,7 +71,15 @@ export async function fetchSimilarArtists(
   const scores = new Map<string, { name: string; score: number }>()
   const add = (rawName: string, weight: number, title = '') => {
     const display = rawName.trim()
-    if (!display || /_/.test(display) || isNonArtistName(display) || sameArtist(display, target, targetKey)) return
+    if (
+      !display ||
+      /_/.test(display) ||
+      isNonArtistName(display) ||
+      isUploaderLikeArtist(display) ||
+      sameArtist(display, target, targetKey)
+    ) {
+      return
+    }
     if (title && looksLikeTrackTitle(display, title)) return
     const key = artistKey(display)
     if (!key) return

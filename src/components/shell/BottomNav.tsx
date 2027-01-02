@@ -72,8 +72,10 @@ export function BottomNav() {
             opacity: activeIndex >= 0 ? 1 : 0,
           }}
         >
-          {/* Subtle top rail only: no large halo disc, so the glow never bleeds above the bar. */}
-          <span className="absolute left-1/2 top-0 h-[2px] w-8 -translate-x-1/2 rounded-b-full bg-accent shadow-[0_0_8px_color-mix(in_srgb,var(--color-accent)_45%,transparent)]" />
+          {/* Soft diffusing glow: a radial wash that emanates from the top edge and spreads
+              downward/outward like soft light rays, plus a thin bright core line on top. */}
+          <span className="bottom-nav-glow absolute left-1/2 top-0 h-14 w-16 -translate-x-1/2 -translate-y-1 bg-[radial-gradient(ellipse_55%_100%_at_50%_0%,color-mix(in_srgb,var(--color-accent)_34%,transparent),transparent_74%)] opacity-90 transition-opacity duration-300 motion-reduce:transition-none" />
+          <span className="bottom-nav-rail absolute left-1/2 top-0 h-[1.5px] w-10 -translate-x-1/2 rounded-full bg-accent/85 shadow-[0_0_10px_color-mix(in_srgb,var(--color-accent)_55%,transparent)]" />
         </span>
       </span>
 

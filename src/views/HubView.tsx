@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useState, type ComponentType, type CSSProperties } from 'react'
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, NextIcon, PauseIcon, PlayIcon, SearchIcon } from '@/components/icons'
-import { BookIcon, CartoonIcon, PodcastIcon, PlusIcon } from '@/components/icons-extra'
+import { BookIcon, CartoonIcon, PodcastIcon, PlusIcon, SparkleIcon } from '@/components/icons-extra'
 import { HubArtwork } from '@/components/hub/HubArtwork'
+import { Artwork } from '@/components/player/Artwork'
+import { getSeasonalSelection } from '@/lib/seasonal'
+import { searchTracks } from '@/services/discovery'
+import { useLibrary } from '@/store/library'
 import { EmptyState } from '@/components/tracklist/EmptyState'
 import type { Track } from '@/data/types'
 import { formatTime } from '@/lib/format'
@@ -353,6 +357,114 @@ function HubSeriesCard({
 }
 
 /**
+ * Calendar-driven mood card: a compact seasonal pick rail with a subtle badge that follows the
+ * chosen accent colour. Falls back to the local library when online results are unavailable.
+ */
+function SeasonalMoodCard() {
+  const t = useT()
+  const language = useSettings((s) => s.language)
+  const [referenceDate] = useState(() => new Date())
+  const seasonal = useMemo(() => getSeasonalSelection(referenceDate, language), [referenceDate, language])
+  const libraryTracks = useLibrary((s) => s.tracks)
+  const [result, setResult] = useState<{ query: string; tracks: Track[] } | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const query = seasonal.query
+    searchTracks(query, 6, controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setResult({ query, tracks: list.slice(0, 6) })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setResult({ query, tracks: [] })
+      })
+    return () => controller.abort()
+  }, [seasonal.query])
+
+  const loading = result?.query !== seasonal.query
+  const online = result?.query === seasonal.query ? result.tracks : []
+  const tracks = online.length > 0 ? online : libraryTracks.slice(0, 6)
+  const usingFallback = online.length === 0 && tracks.length > 0
+  const playAt = (index: number) => {
+    if (tracks.length === 0) return
+    usePlayer.getState().playQueue(tracks, index, {
+      type: 'search',
+      query: seasonal.query,
+      mixId: `season:${seasonal.id}`,
+    })
+  }
+
+  return (
+    <section
+      aria-label={t('hub.moodTitle')}
+      className="relative mt-4 min-w-0 overflow-hidden rounded-2xl border border-line/70 bg-raised/55 p-3.5 backdrop-blur-md sm:p-4"
+      style={{ '--mood-accent': seasonal.accent } as CSSProperties}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
+        <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-accent">
+          <SparkleIcon size={11} className="shrink-0" />
+          <span className="truncate">{t(seasonal.badgeKey)}</span>
+        </span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-dim">
+          {t('hub.moodTitle')}
+        </span>
+        {usingFallback && (
+          <span className="truncate text-[10px] text-dim/80">{t('hub.moodFallback')}</span>
+        )}
+        {tracks.length > 0 && (
+          <button
+            type="button"
+            onClick={() => playAt(0)}
+            className="ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 text-[11px] font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            <PlayIcon size={12} className="shrink-0" />
+            <span>{t('hub.moodPlay')}</span>
+          </button>
+        )}
+      </div>
+      <p className="mt-1.5 min-w-0 break-words text-sm font-medium text-fg">{t(seasonal.titleKey)}</p>
+      <p className="mt-0.5 min-w-0 break-words text-xs leading-relaxed text-dim">{t(seasonal.hintKey)}</p>
+
+      {loading && tracks.length === 0 ? (
+        <div aria-hidden="true" className="mt-3 flex gap-2.5 overflow-hidden">
+          {[0, 1, 2, 3].map((key) => (
+            <span key={key} className="h-28 w-24 shrink-0 animate-pulse rounded-xl bg-raised-2 motion-reduce:animate-none" />
+          ))}
+        </div>
+      ) : tracks.length === 0 ? (
+        <p className="mt-3 text-xs text-dim">{t('hub.moodEmpty')}</p>
+      ) : (
+        <div
+          data-no-swipe
+          className="-mx-1 mt-3 flex min-w-0 snap-x gap-2.5 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {tracks.map((track, index) => (
+            <button
+              key={track.id}
+              type="button"
+              onClick={() => playAt(index)}
+              aria-label={`${t('action.play')} — ${track.title}`}
+              className="group w-24 min-w-0 shrink-0 snap-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 sm:w-28"
+            >
+              <span className="relative block aspect-square w-full overflow-hidden rounded-xl bg-raised">
+                <Artwork track={track} className="h-full w-full" />
+                <span className="absolute inset-0 grid place-items-center bg-black/35 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+                  <span className="grid h-8 w-8 place-items-center rounded-full bg-accent text-on-accent">
+                    <PlayIcon size={14} />
+                  </span>
+                </span>
+              </span>
+              <span className="mt-1.5 block truncate text-xs font-medium text-fg">{track.title}</span>
+              <span className="mt-0.5 block truncate text-[11px] text-dim">{track.artist}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
  * The unified "Podcasts, Audiobooks & Cartoon Songs" hub. Content comes from live online providers
  * through `services/hub` (category-scoped queries per tab and language, cached for instant repeats,
  * with local library / saved-track fallback when offline or when providers fail). Multi-part shows
@@ -465,6 +577,8 @@ export function HubView() {
         <h1 className="text-balance text-2xl font-semibold tracking-tight text-fg sm:text-3xl">{t('hub.title')}</h1>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-dim">{t('hub.subtitle')}</p>
       </header>
+
+      {!trimmedQuery && <SeasonalMoodCard />}
 
       {/* Category tabs: horizontally scrollable on narrow screens, no page overflow. */}
       <div

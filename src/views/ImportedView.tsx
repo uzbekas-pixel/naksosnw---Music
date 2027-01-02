@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { BackIcon, DownloadIcon } from '@/components/icons-extra'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
@@ -54,12 +54,14 @@ export function ImportedView() {
             title={t('imported.empty.title')}
             body={t('imported.empty.body')}
             action={
-              <Link
-                to="/"
-                className="inline-flex h-10 items-center rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+              <button
+                type="button"
+                onClick={() => navigate('/search', { state: { highlightImport: true } })}
+                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-accent px-5 text-sm font-medium text-on-accent transition-transform duration-150 hover:brightness-110 active:scale-[0.98] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
               >
-                {t('empty.explore')}
-              </Link>
+                <DownloadIcon size={15} />
+                {t('imported.empty.action')}
+              </button>
             }
           />
         ) : (

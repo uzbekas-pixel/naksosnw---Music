@@ -4,6 +4,7 @@ import { createScopedStorage, onScopeChange } from '@/lib/accountScope'
 import { EQ_MAX_DB, EQ_MIN_DB, activateAudioGraph, setEqGains, setReverbMix } from '@/audio/graph'
 import { engine } from '@/audio/engine'
 import type { TKey } from '@/lib/i18n'
+import { applySeasonEffect } from '@/lib/seasonal'
 
 export type ThemeKey = 'obsidian' | 'carbon' | 'midnight' | 'light'
 export type AudioQuality = 'normal' | 'high' | 'lossless'
@@ -165,6 +166,7 @@ const DEFAULT_SETTINGS = {
   backdropImage: null as string | null,
   backdropVideo: null as string | null,
   seasonalSnow: true,
+  holidayEffects: true,
 }
 
 interface SettingsState {
@@ -193,8 +195,10 @@ interface SettingsState {
   backdropImage: string | null
   /** Custom background video as a URL or a stored data URL; null when unset. */
   backdropVideo: string | null
-  /** Subtle seasonal light snow across the whole app (winter / New Year). */
+  /** Base calendar seasons: winter snow, spring petals, summer rays, autumn leaves. */
   seasonalSnow: boolean
+  /** Calendar holiday overlays: New Year, Valentine's Day, Women's Day, Navruz, Halloween. */
+  holidayEffects: boolean
   setTheme: (theme: ThemeKey) => void
   setAccent: (accent: string) => void
   setQuality: (quality: AudioQuality) => void
@@ -216,6 +220,7 @@ interface SettingsState {
   /** Drop both custom backdrops and return to the plain theme background. */
   resetBackdrop: () => void
   setSeasonalSnow: (seasonalSnow: boolean) => void
+  setHolidayEffects: (holidayEffects: boolean) => void
 }
 
 /** Push the curve into the Web Audio graph, building it on first use. */
@@ -367,6 +372,7 @@ export const useSettings = create<SettingsState>()(
       backdropImage: null,
       backdropVideo: null,
       seasonalSnow: true,
+      holidayEffects: true,
 
       setTheme: (theme) => {
         set({ theme })
@@ -440,12 +446,34 @@ export const useSettings = create<SettingsState>()(
         set({ backdropImage: null, backdropVideo: null, backdropKind: 'none' })
         syncAppearance(get())
       },
-      setSeasonalSnow: (seasonalSnow) => set({ seasonalSnow }),
+      setSeasonalSnow: (seasonalSnow) => {
+        set({ seasonalSnow })
+        applySeasonEffect(seasonalSnow, get().holidayEffects)
+      },
+      setHolidayEffects: (holidayEffects) => {
+        set({ holidayEffects })
+        applySeasonEffect(get().seasonalSnow, holidayEffects)
+      },
     }),
     {
       name: STORAGE_KEY,
       storage: createScopedStorage(() => localStorage),
-      version: 1,
+      version: 2,
+      // Existing saved settings only had `seasonalSnow`; keep its value for base seasons and
+      // default holiday overlays to on so the upgrade never silently drops effects.
+      migrate: (persisted) => {
+        const old = (persisted ?? {}) as Partial<SettingsState>
+        return {
+          ...old,
+          seasonalSnow: typeof old.seasonalSnow === 'boolean' ? old.seasonalSnow : true,
+          holidayEffects:
+            typeof old.holidayEffects === 'boolean'
+              ? old.holidayEffects
+              : typeof old.seasonalSnow === 'boolean'
+                ? old.seasonalSnow
+                : true,
+        } as SettingsState
+      },
       onRehydrateStorage: () => (state) => {
         // A restored custom backdrop makes the surfaces translucent again from the very first paint.
         applyAppearance(
@@ -455,6 +483,7 @@ export const useSettings = create<SettingsState>()(
         )
         applyLanguage(state?.language ?? DEFAULT_LANGUAGE)
         applyFont(state?.fontFamily ?? DEFAULT_FONT)
+        applySeasonEffect(state?.seasonalSnow ?? true, state?.holidayEffects ?? true)
         // Seed the saved curve; the graph itself is built on the first playback gesture.
         setEqGains(state?.eqGains ?? DEFAULT_EQ_GAINS)
         // Restore the saved speed / pitch / reverb on the audio element and the graph.
@@ -469,6 +498,7 @@ export const useSettings = create<SettingsState>()(
 if (typeof document !== 'undefined') {
   const initial = useSettings.getState()
   applyAppearance(initial.theme, initial.accent, hasCustomBackdrop(initial))
+  applySeasonEffect(initial.seasonalSnow, initial.holidayEffects)
 }
 
 // Preferences are per account: reset to defaults and load the new account's own settings on a switch.

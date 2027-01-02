@@ -154,9 +154,6 @@ export function PlayerToolRow({
   onToggleLyrics,
   hideLyrics = false,
   lyricsDisabled = false,
-  hasVideo = false,
-  videoMode = false,
-  onToggleVideo,
   section = 'all',
 }: {
   onOpenEq: () => void
@@ -169,10 +166,6 @@ export function PlayerToolRow({
   hideLyrics?: boolean
   /** Short / preview and Hub tracks keep the mobile lyrics pill visible but dimmed and disabled. */
   lyricsDisabled?: boolean
-  /** True when the current track has a verified clip, so the video action is shown. */
-  hasVideo?: boolean
-  videoMode?: boolean
-  onToggleVideo?: () => void
   /** Render both rows, only the top primary row, or only the bottom quality/sleep row. */
   section?: 'all' | 'primary' | 'secondary'
 }) {
@@ -180,10 +173,9 @@ export function PlayerToolRow({
   const showPrimary = section !== 'secondary'
   const showSecondary = section !== 'primary'
   const showLyrics = !hideLyrics
-  const withVideo = Boolean(hasVideo && onToggleVideo)
-  // 4 pills fill the row; 3 use the standard centred width; 2 sit in a narrower centred group so
-  // the remaining controls stay balanced with no empty gap where the lyrics pill was.
-  const pillCount = 1 + (withVideo ? 1 : 0) + (showLyrics ? 1 : 0) + 1
+  // 3 pills fill the row; 2 use a narrower centred group so the remaining controls stay balanced
+  // with no empty gap where a missing control was.
+  const pillCount = 1 + (showLyrics ? 1 : 0) + 1
   const rowClass =
     pillCount >= 4
       ? 'flex min-w-0 items-stretch gap-1.5'
@@ -194,8 +186,7 @@ export function PlayerToolRow({
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-2 px-2 py-1">
       {/* Row 1 — each primary control has its own individual pill border; no shared outer frame.
-          With a clip and lyrics the row spans the full width (4 pills); fewer pills use a
-          narrower, centred layout so it never looks empty or unbalanced. */}
+          Fewer pills use a narrower, centred layout so it never looks empty or unbalanced. */}
       {showPrimary && (
       <div className={rowClass}>
         <ToolButton
@@ -205,15 +196,6 @@ export function PlayerToolRow({
           pressed={eqPreset !== 'flat'}
           onClick={onOpenEq}
         />
-        {withVideo && onToggleVideo && (
-          <ToolButton
-            icon={<VideoIcon size={22} />}
-            ariaLabel={t('player.video')}
-            active={videoMode}
-            pressed={videoMode}
-            onClick={onToggleVideo}
-          />
-        )}
         {showLyrics && (
           <ToolButton
             icon={<LyricsIcon size={22} />}
@@ -265,6 +247,9 @@ export function PlayerCoverTools({
   onOpenSleep,
   onOpenSpeed,
   hideLyricsOffset = false,
+  hasVideo = false,
+  videoMode = false,
+  onToggleVideo,
 }: {
   onOpenEq: () => void
   onOpenQuality: () => void
@@ -272,10 +257,17 @@ export function PlayerCoverTools({
   onOpenSpeed: () => void
   /** Hub audio has no synced lyrics, so the timing-offset control is skipped. */
   hideLyricsOffset?: boolean
+  /** True when the current track has a verified clip, so the video action is shown on hover. */
+  hasVideo?: boolean
+  videoMode?: boolean
+  onToggleVideo?: () => void
 }) {
   const { t, eqPreset, vibePreset, sleepPreset, qualityBadge } = useToolState()
 
   const tools = [
+    ...(hasVideo && onToggleVideo
+      ? [{ icon: <VideoIcon size={20} />, label: t('player.video'), active: videoMode, pressed: true, onClick: onToggleVideo }]
+      : []),
     { icon: <EqualizerIcon size={20} />, label: t('eq.title'), active: eqPreset !== 'flat', pressed: false, onClick: onOpenEq },
     { icon: <GaugeIcon size={20} />, label: t('speed.open'), active: vibePreset !== 'normal', pressed: false, onClick: onOpenSpeed },
     { icon: <QualityIcon size={20} />, label: `${t('quality.title')}: ${qualityBadge}`, active: false, pressed: false, onClick: onOpenQuality },

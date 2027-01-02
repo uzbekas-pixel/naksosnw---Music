@@ -34,6 +34,8 @@ class AudioEngine {
   private pendingSeek = 0
   /** Bumped on every load/play/pause, so a late play() promise can never restart a stopped source. */
   private playSeq = 0
+  /** Bumped on every source load; lets event handlers ignore stale events from an older source. */
+  private generation = 0
   /** True while the element is meant to be playing. */
   private wantPlaying = false
 
@@ -82,10 +84,16 @@ class AudioEngine {
 
   load(src: string, cors = false, startAt = 0) {
     this.ensureAttached()
+    // Bump the playback token and stop the outgoing media before swapping the source, so a stale
+    // play() promise or a lingering previous stream can never make sound under the new track.
     this.playSeq++
     this.wantPlaying = false
     this.switching = true
+    this.generation++
     this.pendingSeek = Number.isFinite(startAt) && startAt > 0 ? startAt : 0
+    try {
+      this.el.pause()
+    } catch { /* the element may have no source yet */ }
     // Upgrade an insecure plain-HTTP source before it reaches the element (see `secureSrc`).
     const next = secureSrc(src)
     if (this.currentSrc !== next) {
@@ -131,6 +139,12 @@ class AudioEngine {
    * `isSwitching`). Used while a new source is being resolved asynchronously, before `load()` runs.
    */
   hold() { this.switching = true }
+
+  /**
+   * Clear a held switch state. Used when the pending load is handed to another source (the hidden
+   * YouTube iframe) or cancelled, so the element is never left permanently marked mid-switch.
+   */
+  releaseHold() { this.switching = false }
 
   seek(seconds: number) {
     const max = this.duration || Number.MAX_SAFE_INTEGER
@@ -181,6 +195,8 @@ class AudioEngine {
     const value = this.el.playbackRate
     return Number.isFinite(value) && value > 0 ? value : this.rate
   }
+  /** Monotonic source generation: increases on every `load()` so callers can drop stale events. */
+  get loadGeneration() { return this.generation }
   get paused() { return this.el.paused }
   get ended() { return this.el.ended }
   get isSwitching() { return this.switching }

@@ -8,16 +8,42 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { audioStreamUrl, CORS_HEADERS, forgetStream, preflight, requestUrl, sendJson, type AudioStream } from './_providers.ts'
+import {
+  audioStreamUrl,
+  clearStreamFailure,
+  CORS_HEADERS,
+  forgetStream,
+  isStreamGone,
+  markStreamGone,
+  noteStreamFailure,
+  preflight,
+  requestUrl,
+  sendJson,
+  streamCooldownRemaining,
+  type AudioStream,
+} from './_providers.ts'
 import { VIDEO_ID } from '../../src/services/youtubeFilter.ts'
 
-/** A hung upstream socket must not leave the audio element "playing" forever with no sound. */
-const UPSTREAM_TIMEOUT_MS = 20_000
+/** Fail fast so a dead upstream never hangs the audio element near 30 seconds. */
+const UPSTREAM_TIMEOUT_MS = 7_000
 /** A stream body that stops sending chunks for this long is treated as dead. */
-const IDLE_BODY_TIMEOUT_MS = 15_000
+const IDLE_BODY_TIMEOUT_MS = 8_000
 /** A cached googlevideo URL rejects requests that don't look like they come from a browser. */
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+
+/** Structured stream error: a stable code and retryable flag let the client fail fast when final. */
+function sendStreamError(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  error: string,
+  retryable: boolean,
+): void {
+  res.setHeader('X-Stream-Error-Code', code)
+  res.setHeader('X-Stream-Retryable', retryable ? '1' : '0')
+  sendJson(res, status, { error, code, retryable })
+}
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // Seeking away or closing the tab aborts the response mid-stream; swallow the socket error so it
@@ -27,14 +53,29 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   if (preflight(req, res)) return
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    sendJson(res, 405, { error: 'Method not allowed' })
+    sendStreamError(res, 405, 'method_not_allowed', 'Method not allowed', false)
     return
   }
 
-  const id = requestUrl(req).searchParams.get('id') ?? ''
+  const params = requestUrl(req).searchParams
+  const id = params.get('id') ?? ''
   if (!VIDEO_ID.test(id)) {
-    sendJson(res, 400, { error: 'Invalid video id' })
+    sendStreamError(res, 400, 'invalid_video_id', 'Invalid video id', false)
     return
+  }
+  // A retry request forces a fresh upstream extraction instead of reusing a stale cached URL.
+  const forcedRetry = params.has('retry')
+  if (forcedRetry) forgetStream(id)
+  // Cooldown: a failing video gets a fast, non-blocking 503 (with Retry-After) for a short window
+  // instead of re-running the whole extraction race on every rapid retry. An explicit `retry`
+  // request bypasses the cooldown once so the listener can still ask for a clean attempt.
+  if (!forcedRetry) {
+    const cooldown = streamCooldownRemaining(id)
+    if (cooldown > 0) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(cooldown / 1000))))
+      sendStreamError(res, 503, 'stream_cooldown', 'Stream source is cooling down', true)
+      return
+    }
   }
 
   let stream: AudioStream | null = null
@@ -45,7 +86,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
   if (res.writableEnded || res.destroyed) return
   if (!stream) {
-    sendJson(res, 502, { error: 'No audio stream for this video' })
+    if (isStreamGone(id)) {
+      res.setHeader('Cache-Control', 'no-store')
+      sendStreamError(res, 410, 'video_unavailable', 'Video is unavailable', false)
+    } else {
+      noteStreamFailure(id)
+      sendStreamError(res, 502, 'stream_unavailable', 'No audio stream for this video', false)
+    }
     return
   }
 
@@ -54,9 +101,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   } catch {
     // A stale cached URL is the usual cause: drop it so the next attempt re-resolves a fresh one.
     forgetStream(id)
-    // The client may already be receiving bytes; only fall back to JSON when nothing was sent.
-    if (!res.headersSent) sendJson(res, 502, { error: 'Stream failed' })
-    else if (!res.writableEnded) res.end()
+    noteStreamFailure(id)
+    // The client may already be receiving bytes; never end a broken body as if it were complete.
+    if (!res.headersSent) {
+      sendStreamError(res, 502, 'stream_failed', 'Stream failed', true)
+    } else if (!res.destroyed) {
+      res.destroy()
+    }
   }
 }
 
@@ -117,18 +168,38 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
   if (clientClosed || res.writableEnded || res.destroyed) return
 
   if (!upstream.ok && upstream.status !== 206) {
+    // A stale / IP-locked googlevideo URL answers 403 or 404 all the time while the video itself
+    // is fine. Treat only 410 (Gone) as permanent; everything else drops the cached URL and stays
+    // retryable so a fresh extraction can recover without blocking playback for 30 minutes.
     forgetStream(id)
-    sendJson(res, 502, { error: `Upstream responded ${upstream.status}` })
+    const gone = upstream.status === 410
+    if (gone) markStreamGone(id)
+    else noteStreamFailure(id)
+    sendStreamError(
+      res,
+      gone ? 410 : 503,
+      gone ? 'video_unavailable' : 'upstream_error',
+      `Upstream responded ${upstream.status}`,
+      !gone,
+    )
     return
   }
+  clearStreamFailure(id)
+
+  // Only trust `Content-Length` when the body is sent verbatim: a decoded/encoded body (gzip,
+  // br, …) has a different byte count than the header, which would surface as a length mismatch.
+  const encoding = upstream.headers.get('content-encoding')
+  const verbatim = !encoding || encoding.toLowerCase() === 'identity'
+  const rawLength = upstream.headers.get('content-length')
+  const parsedLength = rawLength !== null ? Number(rawLength) : Number.NaN
+  const expectedBytes = verbatim && Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null
 
   const headers: Record<string, string> = {
     'Content-Type': contentType(stream, upstream.headers.get('content-type')),
     'Accept-Ranges': 'bytes',
     ...CORS_HEADERS,
   }
-  const length = upstream.headers.get('content-length')
-  if (length) headers['Content-Length'] = length
+  if (expectedBytes !== null) headers['Content-Length'] = String(expectedBytes)
   const contentRange = upstream.headers.get('content-range')
   if (contentRange) headers['Content-Range'] = contentRange
 
@@ -165,6 +236,8 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
     })
   }
 
+  let sentBytes = 0
+  let upstreamFailed = false
   try {
     for (;;) {
       if (clientClosed || res.writableEnded || res.destroyed) break
@@ -172,11 +245,15 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
       try {
         result = await readWithIdleTimeout()
       } catch {
-        // Idle timeout, upstream failure or client disconnect: stop reading and finish the response.
+        // Idle timeout, upstream failure or client disconnect: stop reading and mark the body
+        // incomplete so a truncated transfer is never passed off as a complete one.
+        upstreamFailed = true
         break
       }
-      if (result.done || !result.value) break
+      if (result.done) break
+      if (!result.value || result.value.byteLength === 0) continue
       if (clientClosed || res.writableEnded || res.destroyed) break
+      sentBytes += result.value.byteLength
       // Respect backpressure so a slow client doesn't balloon the function's memory. The wait also
       // resolves on client close, so a disconnected client can never leave the handler hanging.
       if (!res.write(result.value)) {
@@ -191,7 +268,10 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
           res.once('drain', onDrain)
           res.once('close', onClose)
         })
-        if (!drained || clientClosed) break
+        if (!drained || clientClosed) {
+          upstreamFailed = true
+          break
+        }
       }
     }
   } finally {
@@ -199,7 +279,15 @@ async function proxy(req: IncomingMessage, res: ServerResponse, stream: AudioStr
     void reader.cancel().catch(() => undefined)
     if (!clientClosed) controller.abort()
     res.off('close', closeClient)
-    if (!res.writableEnded) {
+    const incomplete = expectedBytes !== null && sentBytes !== expectedBytes
+    const broken = !clientClosed && (upstreamFailed || incomplete)
+    if (broken) {
+      // The upstream body stopped early or was cut off mid-transfer. Aborting the socket lets the
+      // browser see a real network error instead of a "successful" response with a wrong length.
+      forgetStream(id)
+      noteStreamFailure(id)
+      if (!res.destroyed) res.destroy()
+    } else if (!res.writableEnded && !res.destroyed) {
       try {
         res.end()
       } catch {

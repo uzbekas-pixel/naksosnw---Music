@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { useT } from '@/lib/i18n'
+import { getEffectSelection, type SeasonalMotif } from '@/lib/seasonal'
 import { useSettings } from '@/store/settings'
 
 /**
@@ -44,24 +45,56 @@ const FADE_MS = 350
 /** How long a finished splash waits for `hold` to clear before closing anyway. */
 const HOLD_LIMIT_MS = 8000
 const BRAND = 'NAKSOSNW'
-/** Remembers that the full first-entry story already played on this browser. */
-const STORY_SEEN_KEY = 'monolith:story-splash-seen'
+/** Marks that this tab already loaded once, so a reload can show the compact splash. */
+const SESSION_ENTRY_KEY = 'monolith:session-entered'
 
-function readStorySeen(): boolean {
+/** Read the browser navigation type safely. `null` means the API is unavailable. */
+function navigationType(): string | null {
   try {
-    return typeof window !== 'undefined' && window.localStorage.getItem(STORY_SEEN_KEY) === '1'
+    if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return null
+    const entry = performance.getEntriesByType('navigation')[0] as { type?: string } | undefined
+    return entry && typeof entry.type === 'string' ? entry.type : null
   } catch {
-    // Private mode / blocked storage: treat it as a first visit, and never throw.
+    return null
+  }
+}
+
+function hasSessionEntry(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(SESSION_ENTRY_KEY) === '1'
+  } catch {
     return false
   }
 }
 
-function markStorySeen(): void {
+function markSessionEntry(): void {
   try {
-    if (typeof window !== 'undefined') window.localStorage.setItem(STORY_SEEN_KEY, '1')
+    if (typeof window !== 'undefined') window.sessionStorage.setItem(SESSION_ENTRY_KEY, '1')
   } catch {
-    // Storage unavailable: the story may replay, but nothing breaks.
+    // Storage unavailable: navigation type still decides, and nothing breaks.
   }
+}
+
+/**
+ * Link / initial entry and in-tab navigations play the full story. A refresh (`reload`) shows the
+ * compact splash. When the Navigation Timing API is missing, a per-tab session marker tells a
+ * first load apart from a reload. Never throws, and runs once before the first paint.
+ */
+function resolveSplashMode(): SplashMode {
+  const type = navigationType()
+  if (type) return type === 'reload' ? 'mini' : 'story'
+  return hasSessionEntry() ? 'mini' : 'story'
+}
+
+/** Soft seasonal particles on the splash, matching the active calendar season. */
+function SplashSeasonLayer({ motif }: { motif: SeasonalMotif }) {
+  return (
+    <div aria-hidden="true" className="splash-season" data-motif={motif}>
+      {[0, 1, 2, 3, 4, 5, 6, 7].map((item) => (
+        <span key={item} className="splash-season-item" style={{ '--i': item } as CSSProperties} />
+      ))}
+    </div>
+  )
 }
 
 function prefersReducedMotion(): boolean {
@@ -360,8 +393,13 @@ function FriendFigure() {
 export function SplashScreen({ hold = false }: { hold?: boolean }) {
   const t = useT()
   const accent = useSettings((s) => s.accent)
-  // Decide first-entry vs. reload once, before any story clock starts, so the first paint is final.
-  const [mode] = useState<SplashMode>(() => (readStorySeen() ? 'mini' : 'story'))
+  const seasonalEnabled = useSettings((s) => s.seasonalSnow)
+  const holidayEnabled = useSettings((s) => s.holidayEffects)
+  // Decide entry vs. reload once, before any story clock starts, so the first paint is final.
+  const [mode] = useState<SplashMode>(resolveSplashMode)
+  const [season] = useState(() =>
+    getEffectSelection(new Date(), seasonalEnabled, holidayEnabled, 'en'),
+  )
   const [reduced, setReduced] = useState(prefersReducedMotion)
   const [step, setStep] = useState(0)
   const [phase, setPhase] = useState<Phase>('shown')
@@ -416,6 +454,11 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
       '--cam-y': `${-y * k}px`,
       '--cam-k': k,
     } as CSSProperties
+  }, [])
+
+  // Remember this load only after mount, so React's double render can never flip the mode.
+  useEffect(() => {
+    markSessionEntry()
   }, [])
 
   useEffect(() => {
@@ -501,11 +544,6 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
     return () => window.clearTimeout(timer)
   }, [mode, phase, hold])
 
-  // Mark the full story as seen only after it finished and starts closing.
-  useEffect(() => {
-    if (mode === 'story' && phase === 'closing') markStorySeen()
-  }, [mode, phase])
-
   useEffect(() => {
     if (phase !== 'closing') return
     const timer = window.setTimeout(() => setPhase('gone'), FADE_MS)
@@ -520,14 +558,42 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
       aria-hidden="true"
       data-beat={beat}
       data-mode={mode}
+      data-season={season?.id ?? 'none'}
       data-paused={hidden}
-      style={{ ...zoomVars, '--color-accent': accent, backgroundColor: 'var(--color-canvas, #0E0E10)' } as CSSProperties}
+      style={{ ...zoomVars, '--color-accent': accent, '--season-accent': season?.accent ?? accent, backgroundColor: 'var(--color-canvas, #0E0E10)' } as CSSProperties}
       className={`splash-root pointer-events-none fixed inset-0 z-[100] overflow-hidden transition-opacity duration-[350ms] ease-out motion-reduce:transition-none ${
         phase === 'closing' ? 'opacity-0' : 'opacity-100'
       }`}
     >
+      {season && <SplashSeasonLayer motif={season.motif} />}
       {mode === 'mini' ? (
         <div className="splash-mini relative flex h-full w-full flex-col items-center justify-center overflow-hidden px-6">
+          <div aria-hidden="true" className="splash-ambient">
+            <span className="splash-glow splash-glow-mini" />
+            <span className="splash-mini-orbit splash-mini-orbit-1" />
+            <span className="splash-mini-orbit splash-mini-orbit-2" />
+            <span className="splash-mini-wave" />
+          </div>
+          <div className="splash-mini-card relative z-10 flex min-w-0 flex-col items-center">
+            <span aria-hidden="true" className="splash-mini-stage">
+              <span aria-hidden="true" className="splash-mini-mark">
+                <span className="splash-mini-bars">
+                  {[0, 1, 2, 3].map((bar) => (
+                    <span
+                      key={bar}
+                      className="splash-mini-bar"
+                      style={{ animationDelay: `${-bar * 130}ms` }}
+                    />
+                  ))}
+                </span>
+              </span>
+            </span>
+            <span className="splash-mini-word">{BRAND}</span>
+            <span aria-hidden="true" className="splash-mini-line" />
+          </div>
+        </div>
+      ) : reduced ? (
+        <div className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6">
           <div aria-hidden="true" className="splash-ambient">
             <span className="splash-glow splash-glow-mini" />
           </div>
@@ -543,14 +609,9 @@ export function SplashScreen({ hold = false }: { hold?: boolean }) {
                 ))}
               </span>
             </span>
-            <span className="splash-mini-word">{BRAND}</span>
-            <span aria-hidden="true" className="splash-mini-line" />
+            <p className="mt-4 font-mono text-sm font-semibold uppercase tracking-[0.42em] text-fg">{BRAND}</p>
+            <span className="mt-4 block h-[2px] w-16 rounded-full bg-accent/80" />
           </div>
-        </div>
-      ) : reduced ? (
-        <div className="relative flex h-full flex-col items-center justify-center px-6">
-          <p className="font-mono text-sm font-semibold uppercase tracking-[0.42em] text-fg">{BRAND}</p>
-          <span className="mt-4 block h-[2px] w-16 rounded-full bg-accent/80" />
         </div>
       ) : (
         <>

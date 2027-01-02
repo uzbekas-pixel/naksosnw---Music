@@ -37,13 +37,17 @@ export function ProfileAvatar({ name, avatarUrl, className = '', iconSize = 20 }
   // Remember which URL failed, so a new URL (for example after an admin uploads a new photo) is retried.
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
 
-  const url = avatarUrl?.trim()
+  const rawUrl = avatarUrl?.trim() ?? ''
+  // Accept only image-capable URLs; malformed or unsupported values fall back to the initials.
+  const url = /^(https?:|data:image\/|blob:)/i.test(rawUrl) ? rawUrl : ''
   if (url && failedUrl !== url) {
     // `no-referrer` keeps Google-hosted avatars loading when the app sends a referrer.
     return (
       <img
         src={url}
         alt=""
+        decoding="async"
+        draggable={false}
         referrerPolicy="no-referrer"
         onError={() => setFailedUrl(url)}
         className={`object-cover ${className}`}

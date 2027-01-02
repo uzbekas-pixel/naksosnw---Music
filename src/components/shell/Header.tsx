@@ -1,7 +1,6 @@
 import { Link } from 'react-router-dom'
 import { CONTAINER } from './layout'
 import { SearchIcon } from '@/components/icons'
-import { PanelLeftOpenIcon } from '@/components/icons-extra'
 import { BrandMark } from '@/components/ui/BrandMark'
 import { useT } from '@/lib/i18n'
 
@@ -11,13 +10,7 @@ import { useT } from '@/lib/i18n'
  * first-class destination at `/profile`, and Game mode lives beside the short tracks section on
  * Home so the top bar never gets crowded on narrow screens.
  */
-export function Header({
-  sidebarCollapsed = false,
-  onReopenSidebar,
-}: {
-  sidebarCollapsed?: boolean
-  onReopenSidebar?: () => void
-} = {}) {
+export function Header() {
   const t = useT()
 
   return (
@@ -33,31 +26,12 @@ export function Header({
             <span className="truncate">naksosnw</span>
           </Link>
 
-          {/* Desktop: when the sidebar is collapsed, the reopen control sits at the start of the top
-              bar so the rail is always easy to restore without overlapping page content. */}
-          {sidebarCollapsed && onReopenSidebar && (
-            <button
-              type="button"
-              onClick={onReopenSidebar}
-              aria-expanded={!sidebarCollapsed}
-              aria-controls="app-sidebar"
-              aria-label={t('nav.openSidebar')}
-              title={t('nav.openSidebar')}
-              className="hidden h-9 w-9 shrink-0 place-items-center rounded-lg border border-line/80 bg-raised/60 text-dim transition-colors duration-150 hover:border-accent/40 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none md:grid"
-            >
-              <PanelLeftOpenIcon size={17} />
-            </button>
-          )}
-
-          {/* Search: icon button on mobile, and on desktop only when the sidebar (which owns the
-              Search item) is collapsed. Tapping it opens the search screen. */}
+          {/* Search: mobile icon button only; the desktop sidebar (expanded or rail) owns Search. */}
           <Link
             to="/search"
             aria-label={t('search.title')}
             title={t('search.title')}
-            className={`hairline ml-auto h-9 w-9 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors duration-150 hover:border-accent/45 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
-              sidebarCollapsed ? 'grid' : 'grid md:hidden'
-            }`}
+            className="hairline ml-auto grid h-9 w-9 shrink-0 touch-manipulation select-none place-items-center rounded-full text-dim transition-colors duration-150 hover:border-accent/45 hover:bg-raised-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none md:hidden"
           >
             <SearchIcon size={17} />
           </Link>

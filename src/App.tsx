@@ -9,7 +9,6 @@ import { ChatSyncBridge } from '@/components/chat/ChatSyncBridge'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { NameOnboarding } from '@/components/auth/NameOnboarding'
 import { useAuth } from '@/store/auth'
-import { HomeView } from '@/views/HomeView'
 import { LikedView } from '@/views/LikedView'
 import { HistoryView } from '@/views/HistoryView'
 import { AlbumsView } from '@/views/AlbumsView'
@@ -21,7 +20,8 @@ import { MyPlaylistView } from '@/views/MyPlaylistView'
 import { ImportedView } from '@/views/ImportedView'
 import { SavedTracksView } from '@/views/SavedTracksView'
 import { SmartPlaylistView } from '@/views/SmartPlaylistView'
-// Secondary views load on demand, keeping the entry chunk below the 500 kB build limit.
+// Views load on demand, keeping the entry chunk below the 500 kB build limit.
+const HomeView = lazy(() => import('@/views/HomeView').then((m) => ({ default: m.HomeView })))
 const SettingsView = lazy(() => import('@/views/SettingsView').then((m) => ({ default: m.SettingsView })))
 const StatsView = lazy(() => import('@/views/StatsView').then((m) => ({ default: m.StatsView })))
 const HubView = lazy(() => import('@/views/HubView').then((m) => ({ default: m.HubView })))

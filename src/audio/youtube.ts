@@ -39,7 +39,7 @@ interface YTPlayerOptions {
   events?: {
     onReady?: () => void
     onStateChange?: (event: YTPlayerEvent) => void
-    onError?: () => void
+    onError?: (event: YTPlayerEvent) => void
   }
 }
 
@@ -71,7 +71,20 @@ const API_SRC = 'https://www.youtube.com/iframe_api'
 /** How often the wrapper samples `getCurrentTime()` for progress; matches a typical `timeupdate`. */
 const TICK_MS = 250
 /** Give up on the API script if `onYouTubeIframeAPIReady` never fires (blocked / offline). */
-const READY_TIMEOUT_MS = 12_000
+const READY_TIMEOUT_MS = 5_000
+
+/** Structured playback diagnostics stay off unless the user enables them. */
+const traceEnabled = (): boolean => {
+  try {
+    return import.meta.env.VITE_PLAYBACK_TRACE === '1' || localStorage.getItem('monolith:debug-playback') === '1'
+  } catch {
+    return false
+  }
+}
+const trace = (event: string, data: Record<string, unknown>): void => {
+  if (!traceEnabled()) return
+  console.warn(`[playback-trace] ${event}`, { at: new Date().toISOString(), ...data })
+}
 
 /** IFrame player states (see the YouTube IFrame API reference). */
 const PLAYING = 1
@@ -127,6 +140,8 @@ class YouTubeAudio {
   private tick = 0
   private lastDuration = 0
   private failed = false
+  /** True when the last iframe error means the video itself is unplayable (not an init hiccup). */
+  private errorPermanent = false
   /** Hidden silent-loop element that holds the page's audio session open while the iframe plays. */
   private keepAlive: HTMLAudioElement | null = null
   private readonly listeners = new Map<YouTubeEvent, Set<() => void>>()
@@ -164,6 +179,11 @@ class YouTubeAudio {
 
   get hasFailed(): boolean {
     return this.failed
+  }
+
+  /** True when the last iframe error is permanent (video unavailable / embedding disabled). */
+  get errorIsPermanent(): boolean {
+    return this.errorPermanent
   }
 
   /** Load the shared IFrame API script on demand (used by the custom clip player). */
@@ -205,9 +225,13 @@ class YouTubeAudio {
   async play(videoId: string, autoplay = true, startAt = 0): Promise<void> {
     const token = ++this.seq
     this.failed = false
+    this.errorPermanent = false
     if (!(await this.ensurePlayer())) {
       if (token !== this.seq) return
+      // An API / widget init timeout (common on localhost) is transient: the next play() retries.
+      trace('iframe:init-failed', { videoId, reason: 'iframe API or player did not initialize in time' })
       this.failed = true
+      this.errorPermanent = false
       this.emit('error')
       return
     }
@@ -228,7 +252,9 @@ class YouTubeAudio {
       }
     } catch {
       if (token !== this.seq) return
+      trace('iframe:play-failed', { videoId, reason: 'loadVideoById / playVideo threw' })
       this.failed = true
+      this.errorPermanent = false
       this.emit('error')
     }
   }
@@ -322,7 +348,12 @@ class YouTubeAudio {
     if (this.readyPromise) return this.readyPromise
     this.readyPromise = (async () => {
       const yt = await this.loadApi()
-      if (!yt) return false
+      if (!yt) {
+        // Transient script failure: allow a later play() to retry instead of staying dead for the
+        // whole session.
+        this.readyPromise = null
+        return false
+      }
       return await new Promise<boolean>((resolve) => {
         const host = document.createElement('div')
         // 1x1 pixels, fully transparent, off-screen: rendered (so playback is allowed) but invisible.
@@ -330,44 +361,105 @@ class YouTubeAudio {
           'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;border:0;'
         document.body.appendChild(host)
         let settled = false
+        let player: YTPlayerLike | null = null
+        const teardown = () => {
+          window.clearTimeout(timer)
+          try {
+            player?.destroy()
+          } catch { /* the widget may never have finished creating */ }
+          try {
+            host.remove()
+          } catch { /* already detached */ }
+          if (this.player === player) this.player = null
+          player = null
+          this.readyPromise = null
+        }
         const done = (value: boolean) => {
           if (settled) return
           settled = true
+          window.clearTimeout(timer)
+          if (!value) teardown()
           resolve(value)
         }
-        const timer = window.setTimeout(() => done(false), READY_TIMEOUT_MS)
-        this.player = new yt.Player(host, {
-          // The nocookie host avoids setting tracking cookies before playback.
-          host: 'https://www.youtube-nocookie.com',
-          playerVars: {
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            modestbranding: 1,
-            rel: 0,
-            playsinline: 1,
-            iv_load_policy: 3,
-            origin: location.origin,
-          },
-          events: {
-            onReady: () => {
-              window.clearTimeout(timer)
-              this.emit('ready')
-              done(true)
+        const timer = window.setTimeout(() => {
+          // A slow / blocked IFrame API (or a widget that never answers postMessage on localhost)
+          // must not permanently disable the fallback: tear down so the next play() can retry.
+          trace('iframe:ready-timeout', { videoId: this.videoId, timeoutMs: READY_TIMEOUT_MS })
+          done(false)
+        }, READY_TIMEOUT_MS)
+        try {
+          const instance = new yt.Player(host, {
+            // Do not set `host`: the IFrame API then uses its own matching embed host. Setting it
+            // made www-widgetapi.js postMessage to the parent page with the wrong target origin.
+            playerVars: {
+              controls: 0,
+              disablekb: 1,
+              fs: 0,
+              modestbranding: 1,
+              rel: 0,
+              playsinline: 1,
+              iv_load_policy: 3,
+              enablejsapi: 1,
+              origin: window.location.origin,
             },
-            onStateChange: (event) => this.onStateChange(event.data),
-            onError: () => {
-              this.failed = true
-              this.emit('error')
+            events: {
+              onReady: () => {
+                if (settled || this.player !== instance) return
+                this.emit('ready')
+                done(true)
+              },
+              onStateChange: (event) => {
+                // Ignore late messages from a torn-down or replaced widget.
+                if (this.player !== instance) return
+                this.onStateChange(event.data)
+              },
+              onError: (event) => {
+                // Emit a single terminal error per play attempt so the player cannot loop on a dead
+                // embed; the next explicit play() resets the guard. Never leave the widget pending.
+                if (this.player !== instance) return
+                if (!settled) done(false)
+                if (this.failed) return
+                const code = typeof event?.data === 'number' ? event.data : 0
+                // 100 = video not found, 101 / 150 = embedding disabled: the video is genuinely
+                // unplayable. 2 / 5 are player errors that a later retry can recover from.
+                this.errorPermanent = code === 100 || code === 101 || code === 150
+                trace('iframe:widget-error', {
+                  videoId: this.videoId,
+                  code,
+                  permanent: this.errorPermanent,
+                })
+                this.failed = true
+                this.videoId = null
+                this.stopTick()
+                this.stopKeepAlive()
+                this.emit('error')
+              },
             },
-          },
-        })
+          })
+          player = instance
+          // A newer play()/stop() during construction must not keep a stale widget attached.
+          if (settled) {
+            try {
+              instance.destroy()
+            } catch { /* already gone */ }
+          } else {
+            this.player = instance
+          }
+        } catch {
+          // A constructor that throws (blocked script / bad embed on localhost) resolves false
+          // instead of leaving the fallback promise hanging forever.
+          trace('iframe:constructor-threw', { videoId: this.videoId })
+          done(false)
+        }
       })
     })()
     return this.readyPromise
   }
 
   private onStateChange(state: number): void {
+    // Events from a stopped / detached player (stopVideo fires PAUSED / ENDED) must never reach the
+    // store: they would flip the new track's status or advance the queue.
+    if (!this.videoId) return
     switch (state) {
       case PLAYING:
         // Keep the page's audio session (and the lock-screen controls) alive while the embed plays.
@@ -420,19 +512,53 @@ class YouTubeAudio {
         resolve(window.YT)
         return
       }
+      let settled = false
+      let poll = 0
+      const finish = (value: YTNamespace | null) => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        if (poll) window.clearInterval(poll)
+        if (!value) this.apiPromise = null
+        resolve(value)
+      }
+      const ready = (): boolean => {
+        const yt = window.YT
+        if (!yt?.Player) return false
+        finish(yt)
+        return true
+      }
+      // The API script can load but never fire its callback (blocked widget script / slow CDN):
+      // time out and clear the cached promise so a later play() can retry. Keep the total wait
+      // (API + player ready) below the player's startup watchdog.
+      const timer = window.setTimeout(() => {
+        trace('iframe:api-timeout', { timeoutMs: READY_TIMEOUT_MS })
+        finish(null)
+      }, READY_TIMEOUT_MS)
       // The API calls this global once it has finished loading; chain any existing handler.
       const previous = window.onYouTubeIframeAPIReady
       window.onYouTubeIframeAPIReady = () => {
         previous?.()
-        resolve(window.YT?.Player ? window.YT : null)
+        ready()
       }
       if (!document.querySelector(`script[src="${API_SRC}"]`)) {
         const script = document.createElement('script')
         script.src = API_SRC
         script.async = true
-        script.onerror = () => resolve(null)
+        script.onerror = () => {
+          // Let a later play() load the script again instead of caching a permanent miss.
+          trace('iframe:api-script-error', { src: API_SRC })
+          script.remove()
+          finish(null)
+        }
         document.head.appendChild(script)
       }
+      // The script may already be present (hot reload / earlier attempt) or `YT` may appear before
+      // our callback: poll briefly so the fallback never hangs waiting on a callback that already
+      // fired, especially on localhost where the widget script loads from a different origin.
+      poll = window.setInterval(() => {
+        if (ready()) window.clearInterval(poll)
+      }, 150)
     })
     return this.apiPromise
   }

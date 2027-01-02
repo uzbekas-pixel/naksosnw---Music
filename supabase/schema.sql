@@ -52,10 +52,26 @@ create index if not exists user_playlists_user_updated_idx
   on public.user_playlists (user_id, updated_at desc);
 
 -- ---------------------------------------------------------------------------
+-- user_artist_likes
+-- ---------------------------------------------------------------------------
+create table if not exists public.user_artist_likes (
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  artist_key text not null,
+  name       text not null,
+  liked_at   bigint not null,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, artist_key)
+);
+
+create index if not exists user_artist_likes_user_liked_idx
+  on public.user_artist_likes (user_id, liked_at desc);
+
+-- ---------------------------------------------------------------------------
 -- Row Level Security
 -- ---------------------------------------------------------------------------
-alter table public.user_tracks    enable row level security;
-alter table public.user_playlists enable row level security;
+alter table public.user_tracks       enable row level security;
+alter table public.user_playlists    enable row level security;
+alter table public.user_artist_likes enable row level security;
 
 drop policy if exists "user_tracks — owner access" on public.user_tracks;
 create policy "user_tracks — owner access"
@@ -67,6 +83,13 @@ create policy "user_tracks — owner access"
 drop policy if exists "user_playlists — owner access" on public.user_playlists;
 create policy "user_playlists — owner access"
   on public.user_playlists
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "user_artist_likes — owner access" on public.user_artist_likes;
+create policy "user_artist_likes — owner access"
+  on public.user_artist_likes
   for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
@@ -324,6 +347,8 @@ create table if not exists public.profiles (
   avatar_url   text,
   role         text not null default 'user' check (role in ('user', 'admin')),
   premium_until bigint,
+  badge_id     text,
+  badge_custom text,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
@@ -334,6 +359,8 @@ alter table public.profiles add column if not exists bio text;
 alter table public.profiles add column if not exists avatar_url text;
 alter table public.profiles add column if not exists role text not null default 'user';
 alter table public.profiles add column if not exists premium_until bigint;
+alter table public.profiles add column if not exists badge_id text;
+alter table public.profiles add column if not exists badge_custom text;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
 alter table public.profiles add column if not exists updated_at timestamptz not null default now();
 

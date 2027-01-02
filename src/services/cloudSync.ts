@@ -3,6 +3,7 @@ import { currentScope, onScopeChange } from '@/lib/accountScope'
 import { supabase } from '@/lib/supabase'
 import { logActivity } from '@/services/auditLog'
 import type { Track } from '@/data/types'
+import { useArtistLikes } from '@/store/artistLikes'
 import { useAuth } from '@/store/auth'
 import { useLibrary } from '@/store/library'
 import { useLikes } from '@/store/likes'
@@ -34,6 +35,15 @@ interface TrackRow {
   liked: boolean
   liked_at: number | null
   added_at: number | null
+  updated_at: string
+}
+
+/** A row of `public.user_artist_likes`. */
+interface ArtistLikeRow {
+  user_id: string
+  artist_key: string
+  name: string
+  liked_at: number
   updated_at: string
 }
 
@@ -93,8 +103,19 @@ const storeUnsubs: Array<() => void> = []
 
 const trackUpserts = new Set<string>()
 const trackDeletes = new Set<string>()
+const artistUpserts = new Set<string>()
+const artistDeletes = new Set<string>()
 const playlistUpserts = new Set<string>()
 const playlistDeletes = new Set<string>()
+/** False for the session when the optional artist-likes table has not been migrated yet. */
+let artistCloudAvailable = true
+
+function missingArtistTable(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false
+  const code = error.code ?? ''
+  if (code === '42P01' || code === 'PGRST205') return true
+  return /user_artist_likes/i.test(error.message ?? '') && /does not exist|schema cache/i.test(error.message ?? '')
+}
 
 // ---------------------------------------------------------------------------
 // Row builders (read the current store state, so the latest values always win)
@@ -118,6 +139,18 @@ function buildTrackRow(id: string, uid: string): TrackRow | null {
     liked: likedAt !== null,
     liked_at: likedAt,
     added_at: track?.addedAt ?? null,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+function buildArtistLikeRow(key: string, uid: string): ArtistLikeRow | null {
+  const entry = useArtistLikes.getState().liked[key]
+  if (!entry) return null
+  return {
+    user_id: uid,
+    artist_key: key,
+    name: entry.name,
+    liked_at: entry.at,
     updated_at: new Date().toISOString(),
   }
 }
@@ -199,10 +232,14 @@ async function flush(): Promise<void> {
 
   const trackIds = [...trackUpserts]
   const trackRemove = [...trackDeletes]
+  const artistIds = [...artistUpserts]
+  const artistRemove = [...artistDeletes]
   const playlistIds = [...playlistUpserts]
   const playlistRemove = [...playlistDeletes]
   trackUpserts.clear()
   trackDeletes.clear()
+  artistUpserts.clear()
+  artistDeletes.clear()
   playlistUpserts.clear()
   playlistDeletes.clear()
 
@@ -237,6 +274,29 @@ async function flush(): Promise<void> {
         requeue(trackRemove, trackDeletes, trackUpserts)
       }
     }
+    if (artistCloudAvailable && artistIds.length > 0) {
+      const rows = artistIds.map((id) => buildArtistLikeRow(id, uid)).filter((r): r is ArtistLikeRow => r !== null)
+      if (rows.length > 0 && stillCurrent()) {
+        const { error } = await client.from('user_artist_likes').upsert(rows, { onConflict: 'user_id,artist_key' })
+        if (error) {
+          if (missingArtistTable(error)) artistCloudAvailable = false
+          else {
+            console.warn('[cloud] save artists failed', error.message)
+            requeue(artistIds, artistUpserts, artistDeletes)
+          }
+        }
+      }
+    }
+    if (artistCloudAvailable && artistRemove.length > 0 && stillCurrent()) {
+      const { error } = await client.from('user_artist_likes').delete().eq('user_id', uid).in('artist_key', artistRemove)
+      if (error) {
+        if (missingArtistTable(error)) artistCloudAvailable = false
+        else {
+          console.warn('[cloud] delete artists failed', error.message)
+          requeue(artistRemove, artistDeletes, artistUpserts)
+        }
+      }
+    }
     if (playlistIds.length > 0) {
       const rows = playlistIds.map((id) => buildPlaylistRow(id, uid)).filter((r): r is PlaylistRow => r !== null)
       if (rows.length > 0 && stillCurrent()) {
@@ -266,6 +326,8 @@ async function flush(): Promise<void> {
     // A thrown request fails every batch in this flush; keep all of them queued for the retry.
     requeue(trackIds, trackUpserts, trackDeletes)
     requeue(trackRemove, trackDeletes, trackUpserts)
+    requeue(artistIds, artistUpserts, artistDeletes)
+    requeue(artistRemove, artistDeletes, artistUpserts)
     requeue(playlistIds, playlistUpserts, playlistDeletes)
     requeue(playlistRemove, playlistDeletes, playlistUpserts)
   }
@@ -278,7 +340,13 @@ async function flush(): Promise<void> {
     retryAttempt = 0
     if (useCloudSyncStatus.getState().error) useCloudSyncStatus.setState({ error: false })
     // Edits that arrived while this flush was in flight are still queued; send them next.
-    if (trackUpserts.size > 0 || trackDeletes.size > 0 || playlistUpserts.size > 0 || playlistDeletes.size > 0) {
+    if (
+      trackUpserts.size > 0 ||
+      trackDeletes.size > 0 ||
+      (artistCloudAvailable && (artistUpserts.size > 0 || artistDeletes.size > 0)) ||
+      playlistUpserts.size > 0 ||
+      playlistDeletes.size > 0
+    ) {
       schedule()
     }
     return
@@ -298,6 +366,9 @@ function pushAll(): void {
   if (!syncActive()) return
   for (const track of useOnlineTracks.getState().tracks) trackUpserts.add(track.id)
   for (const id of Object.keys(useLikes.getState().likedAt)) trackUpserts.add(id)
+  if (artistCloudAvailable) {
+    for (const key of Object.keys(useArtistLikes.getState().liked)) artistUpserts.add(key)
+  }
   for (const playlist of useUserPlaylists.getState().playlists) playlistUpserts.add(playlist.id)
   // Never queue an upsert for a playlist that already has a delete tombstone.
   const { deletedIds } = useUserPlaylists.getState()
@@ -475,6 +546,30 @@ function diffLikes(prev: Record<string, number>, next: Record<string, number>): 
   if (changed) schedule()
 }
 
+function diffArtistLikes(
+  prev: Record<string, { name: string; at: number }>,
+  next: Record<string, { name: string; at: number }>,
+): void {
+  if (!syncActive() || !artistCloudAvailable) return
+  if (prev === next) return
+  const keys = new Set([...Object.keys(prev), ...Object.keys(next)])
+  let changed = false
+  for (const key of keys) {
+    const before = prev[key]
+    const after = next[key]
+    if (before?.at === after?.at && before?.name === after?.name) continue
+    changed = true
+    if (!after) {
+      artistUpserts.delete(key)
+      artistDeletes.add(key)
+    } else {
+      artistUpserts.add(key)
+      artistDeletes.delete(key)
+    }
+  }
+  if (changed) schedule()
+}
+
 function diffPlaylists(prev: UserPlaylist[], next: UserPlaylist[]): void {
   if (!syncActive()) return
   if (prev === next) return
@@ -562,6 +657,17 @@ function mergeTracks(rows: TrackRow[]): void {
   if (portable.length > 0) useOnlineTracks.getState().mergeFromCloud(portable)
 }
 
+function mergeArtistLikes(rows: ArtistLikeRow[]): void {
+  const incoming: Record<string, { name: string; at: number }> = {}
+  for (const row of rows) {
+    if (typeof row.artist_key !== 'string' || !row.artist_key) continue
+    if (typeof row.name !== 'string' || !row.name.trim()) continue
+    if (typeof row.liked_at !== 'number' || !Number.isFinite(row.liked_at)) continue
+    incoming[row.artist_key] = { name: row.name, at: row.liked_at }
+  }
+  if (Object.keys(incoming).length > 0) useArtistLikes.getState().merge(incoming)
+}
+
 function mergePlaylists(rows: PlaylistRow[]): void {
   const playlists: UserPlaylist[] = rows.map((row) => {
     // A missing timestamp must never default to "now": that would make a stale row look newer than
@@ -600,6 +706,7 @@ function attachListeners(): void {
   attached = true
   storeUnsubs.push(useOnlineTracks.subscribe((s, p) => diffTracks(p.tracks, s.tracks)))
   storeUnsubs.push(useLikes.subscribe((s, p) => diffLikes(p.likedAt, s.likedAt)))
+  storeUnsubs.push(useArtistLikes.subscribe((s, p) => diffArtistLikes(p.liked, s.liked)))
   storeUnsubs.push(useUserPlaylists.subscribe((s, p) => diffPlaylists(p.playlists, s.playlists)))
 }
 
@@ -618,6 +725,9 @@ function stop(): void {
   // Drop every queued mutation so work from the previous account can never be sent for the next.
   trackUpserts.clear()
   trackDeletes.clear()
+  artistUpserts.clear()
+  artistDeletes.clear()
+  artistCloudAvailable = true
   playlistUpserts.clear()
   playlistDeletes.clear()
   clearTimers()
@@ -641,9 +751,11 @@ async function begin(uid: string): Promise<void> {
   try {
     const client = supabase
     if (!client) return
-    const [tracksRes, playlistsRes] = await Promise.all([
+    artistCloudAvailable = true
+    const [tracksRes, playlistsRes, artistsRes] = await Promise.all([
       client.from('user_tracks').select('*').eq('user_id', uid),
       client.from('user_playlists').select('*').eq('user_id', uid),
+      client.from('user_artist_likes').select('*').eq('user_id', uid),
     ])
     // Signed out, switched account, or paused while the request was in flight.
     if (userId !== uid || session !== sessionSeq || activeScope !== currentScope()) return
@@ -654,6 +766,10 @@ async function begin(uid: string): Promise<void> {
       else mergeTracks((tracksRes.data ?? []) as TrackRow[])
       if (playlistsRes.error) console.warn('[cloud] load playlists failed', playlistsRes.error.message)
       else mergePlaylists((playlistsRes.data ?? []) as PlaylistRow[])
+      if (artistsRes.error) {
+        if (missingArtistTable(artistsRes.error)) artistCloudAvailable = false
+        else console.warn('[cloud] load artists failed', artistsRes.error.message)
+      } else mergeArtistLikes((artistsRes.data ?? []) as ArtistLikeRow[])
     } finally {
       suppressAudit = false
     }

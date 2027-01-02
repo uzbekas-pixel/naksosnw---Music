@@ -32,9 +32,13 @@
   --shadow-float: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.08);
   --shadow-player: 0 10px 30px -14px rgba(0,0,0,0.75);
 
+  /* Automatic seasonal accent, set on the root by `applySeasonEffect`. */
+  --season-accent: var(--color-accent);
+
   --spacing-player: 84px;     /* mobile mini-bar height, used to pad scroll areas */
   --spacing-nav: 56px;        /* mobile bottom navigation height (0 on desktop) */
   --sidebar-width: 0px;       /* desktop left sidebar width (0 on mobile) */
+  --sidebar-rail-width: 4.5rem; /* collapsed desktop icon rail width */
 }
 
 /* The desktop bar stacks the compact scrubber above the transport row; keep scroll padding and
@@ -146,8 +150,26 @@
 
 @layer utilities {
   .tnum { font-variant-numeric: tabular-nums; }          /* no timestamp jitter */
+  .chat-skeleton {
+    background-color: color-mix(in srgb, var(--color-fg) 6%, transparent);
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--color-fg) 9%, transparent) 50%,
+      transparent 100%
+    );
+    background-repeat: no-repeat;
+    background-size: 200% 100%;
+    animation: chat-skeleton-shimmer 1.6s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chat-skeleton { animation: none; }
+  }
   .hairline { border: 1px solid var(--color-line); }
   .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+  /* Viewport height with a plain 100vh fallback for older Safari / WebView builds. */
+  .app-dvh { height: 100vh; height: 100dvh; }
+  .app-min-dvh { min-height: 100vh; min-height: 100dvh; }
   .glass {
     /* Solid fallback first: if `color-mix()` is unsupported the shorthand below is dropped whole,
        leaving an opaque panel instead of a transparent one (which would sit dark side of the
@@ -601,16 +623,6 @@
     }
   }
 
-  /* The collapse and ±0.5s rows in the expanded lyrics view carry layout only: no background,
-     border, shadow, blur or stacking layer. Only the interactive buttons sit above the lyrics. */
-  .lyrics-control-row {
-    background: transparent;
-    border: 0;
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
   /*
    * Word-by-word vocal sweep: the accent copy sits over the dim base copy and fills according to
    * the per-word progress (`--p`, written directly on the span from the rAF clock). A short
@@ -735,6 +747,11 @@
   .gooey-magnet.is-hot .gooey-magnet__goo { opacity: 1; }
 }
 
+@keyframes chat-skeleton-shimmer {
+  from { background-position: 100% 0; }
+  to   { background-position: -100% 0; }
+}
+
 @keyframes vibe-flow {
   from { background-position: 0% 50%; }
   50%  { background-position: 100% 50%; }
@@ -823,6 +840,13 @@
   [data-theme='light'] .shell-bottom-nav {
     background-color: var(--color-raised);
     border-top-color: var(--color-line);
+  }
+  /* Bottom nav active glow: softer and lower opacity in Light mode to keep high contrast. */
+  [data-theme='light'] .bottom-nav-glow {
+    opacity: 0.5;
+  }
+  [data-theme='light'] .bottom-nav-rail {
+    box-shadow: 0 0 8px color-mix(in srgb, var(--color-accent) 40%, transparent);
   }
   [data-theme='light'] .lyrics-dock-card {
     background-color: var(--color-raised);
@@ -915,6 +939,7 @@
 }
 .splash-glow {
   --splash-glow-max: 0.85;
+  --splash-season: color-mix(in srgb, var(--color-accent) 55%, var(--season-accent, var(--color-accent)) 45%);
   position: absolute;
   left: 50%;
   top: 50%;
@@ -924,8 +949,8 @@
   border-radius: 9999px;
   background: radial-gradient(
     closest-side,
-    color-mix(in srgb, var(--color-accent) 26%, transparent),
-    color-mix(in srgb, var(--color-accent) 10%, transparent) 45%,
+    color-mix(in srgb, var(--splash-season) 26%, transparent),
+    color-mix(in srgb, var(--splash-season) 10%, transparent) 45%,
     transparent 72%
   );
   animation: splash-glow 2.2s ease-in-out infinite alternate;
@@ -974,6 +999,111 @@
 }
 
 /* Story splash: walk -> check -> sad -> friend -> show -> focus -> zoom. 1 unit = var(--u). */
+/* Automatic seasonal motifs on the splash: soft snow, sparkles, petals, leaves or warm rays.
+   Only transform and opacity animate, and the layer ignores pointer events. */
+.splash-season {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+.splash-season-item {
+  --season-float: -22px;
+  position: absolute;
+  display: block;
+  width: 7px;
+  height: 7px;
+  opacity: 0.55;
+  left: calc(8% + var(--i) * 11.5%);
+  top: calc(6% + var(--i) * 11%);
+  animation: splash-season-drift calc(5s + var(--i) * 0.65s) ease-in-out infinite alternate;
+  animation-delay: calc(var(--i) * -0.8s);
+  will-change: transform, opacity;
+}
+.splash-season[data-motif='snow'] .splash-season-item {
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, rgba(226, 240, 255, 0.95), rgba(226, 240, 255, 0));
+  box-shadow: 0 0 6px rgba(226, 240, 255, 0.45);
+}
+[data-theme='light'] .splash-season[data-motif='snow'] .splash-season-item {
+  background: radial-gradient(closest-side, rgba(90, 96, 116, 0.7), rgba(90, 96, 116, 0));
+  box-shadow: none;
+}
+.splash-season[data-motif='sparkle'] .splash-season-item {
+  width: 10px;
+  height: 10px;
+  background: var(--season-accent, #F6C453);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.splash-season[data-motif='heart'] .splash-season-item {
+  width: 11px;
+  height: 10px;
+  --season-float: -24px;
+  background: var(--season-accent, #F472B6);
+  clip-path: polygon(50% 100%, 4% 42%, 8% 16%, 30% 8%, 50% 26%, 70% 8%, 92% 16%, 96% 42%);
+}
+.splash-season[data-motif='bloom'] .splash-season-item {
+  width: 11px;
+  height: 11px;
+  --season-float: -18px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%, #fff 0 18%, transparent 20%),
+    radial-gradient(circle at 50% 18%, var(--season-accent, #E879F9) 0 34%, transparent 36%),
+    radial-gradient(circle at 82% 42%, var(--season-accent, #E879F9) 0 34%, transparent 36%),
+    radial-gradient(circle at 68% 82%, var(--season-accent, #E879F9) 0 34%, transparent 36%),
+    radial-gradient(circle at 32% 82%, var(--season-accent, #E879F9) 0 34%, transparent 36%),
+    radial-gradient(circle at 18% 42%, var(--season-accent, #E879F9) 0 34%, transparent 36%);
+}
+.splash-season[data-motif='spooky'] .splash-season-item {
+  width: 13px;
+  height: 8px;
+  --season-float: 18px;
+  background: var(--season-accent, #C084FC);
+  clip-path: polygon(50% 92%, 38% 62%, 0 78%, 12% 34%, 38% 46%, 50% 0, 62% 46%, 88% 34%, 100% 78%, 62% 62%);
+}
+.splash-season[data-motif='heart'] .splash-season-item,
+.splash-season[data-motif='bloom'] .splash-season-item,
+.splash-season[data-motif='spooky'] .splash-season-item {
+  animation-name: splash-season-pulse;
+}
+.splash-season[data-motif='petal'] .splash-season-item {
+  width: 9px;
+  height: 7px;
+  border-radius: 60% 40% 60% 40%;
+  background: var(--season-accent, #F49AC1);
+}
+.splash-season[data-motif='leaf'] .splash-season-item {
+  width: 10px;
+  height: 6px;
+  border-radius: 70% 30% 70% 30%;
+  background: var(--season-accent, #E89A4A);
+}
+.splash-season[data-motif='rays'] .splash-season-item {
+  --season-float: 20px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--season-accent, #FBBF5A) 55%, transparent), transparent);
+}
+.splash-season[data-motif='sparkle'] .splash-season-item,
+.splash-season[data-motif='rays'] .splash-season-item {
+  animation-name: splash-season-pulse;
+}
+[data-theme='light'] .splash-season-item { opacity: 0.45; }
+@keyframes splash-season-drift {
+  from { opacity: 0.15; transform: translate3d(0, 0, 0) rotate(0deg) scale(0.85); }
+  to { opacity: 0.6; transform: translate3d(10px, var(--season-float), 0) rotate(26deg) scale(1.05); }
+}
+@keyframes splash-season-pulse {
+  from { opacity: 0.15; transform: translate3d(0, 0, 0) scale(0.7); }
+  to { opacity: 0.65; transform: translate3d(6px, var(--season-float), 0) scale(1.15); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-season-item { animation: none; opacity: 0.4; }
+}
+
 .splash-root {
   --sp-skin: #f7c8a1; --sp-skin-shade: #e0a47a; --sp-ink: #2e2636; --sp-hair: #3a2f47;
   --sp-pants: #5a5070; --sp-shoe: #8b82a3; --sp-bag: #f0b05a; --sp-case: #34333b;
@@ -987,7 +1117,10 @@
   --sp-shade: rgba(45, 32, 60, 0.22);
   --sp-shirt-2: color-mix(in srgb, var(--color-accent) 62%, #ffffff);
 }
-.splash-world { background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--color-accent) 13%, transparent), transparent 62%); }
+.splash-world {
+  z-index: 1;
+  background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, color-mix(in srgb, var(--color-accent) 60%, var(--season-accent, var(--color-accent)) 40%) 13%, transparent), transparent 62%);
+}
 .splash-stage { position: relative; width: calc(360 * var(--u)); height: calc(300 * var(--u)); }
 .splash-floor { position: absolute; bottom: 0; left: 0; right: 0; height: calc(20 * var(--u)); background: radial-gradient(closest-side, var(--sp-shade), transparent); }
 
@@ -1247,7 +1380,7 @@
   border: 1px solid color-mix(in srgb, var(--color-accent) 34%, var(--color-line, rgba(255, 255, 255, 0.12)));
   background: color-mix(in srgb, var(--color-raised, #1a1a1e) 92%, transparent);
   box-shadow:
-    0 18px 42px -22px color-mix(in srgb, var(--color-accent) 60%, transparent),
+    0 18px 42px -22px color-mix(in srgb, var(--season-accent, var(--color-accent)) 60%, transparent),
     inset 0 1px 0 color-mix(in srgb, #fff 10%, transparent);
 }
 [data-theme='light'] .splash-mini-mark {
@@ -1266,7 +1399,7 @@
   width: 4px;
   height: 100%;
   border-radius: 9999px;
-  background: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 72%, var(--season-accent, var(--color-accent)) 28%);
   transform-origin: 50% 100%;
   animation: sp-eq 460ms ease-in-out infinite alternate;
 }
@@ -1294,6 +1427,51 @@
   transform-origin: 50% 50%;
   animation: splash-mini-line 900ms ease-in-out infinite alternate;
 }
+
+/* Atmospheric mini splash accents: soft orbital rings and a wave line. */
+.splash-mini-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 5.6rem;
+  height: 5.6rem;
+}
+.splash-mini-orbit {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, transparent);
+  opacity: 0.7;
+  animation: splash-mini-orbit 3.2s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+.splash-mini-orbit-2 {
+  inset: 0.55rem;
+  border-color: color-mix(in srgb, var(--season-accent, var(--color-accent)) 28%, transparent);
+  animation-delay: -1.6s;
+  animation-direction: alternate-reverse;
+}
+.splash-mini-wave {
+  position: absolute;
+  left: 50%;
+  bottom: 0.35rem;
+  width: 4.4rem;
+  height: 1.1rem;
+  translate: -50% 0;
+  border-radius: 9999px;
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--color-accent) 18%, transparent), transparent 70%);
+  opacity: 0.9;
+  animation: splash-mini-wave 1.8s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+@keyframes splash-mini-orbit {
+  from { transform: scale(0.94) rotate(-6deg); opacity: 0.45; }
+  to { transform: scale(1.06) rotate(6deg); opacity: 0.8; }
+}
+@keyframes splash-mini-wave {
+  from { transform: translateX(-50%) scaleY(0.7); opacity: 0.5; }
+  to { transform: translateX(-50%) scaleY(1.15); opacity: 0.95; }
+}
 @keyframes splash-mini-in {
   from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.96); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
@@ -1307,6 +1485,8 @@
   .splash-mini-card { animation: none; opacity: 1; transform: none; will-change: auto; }
   .splash-mini-bar { animation: none; transform: scaleY(0.55); }
   .splash-mini-line { animation: none; opacity: 0.8; transform: none; }
+  .splash-mini-orbit { animation: none; transform: none; opacity: 0.6; }
+  .splash-mini-wave { animation: none; transform: none; opacity: 0.7; }
 }
 
 /* Depth, volume and follow-through. The stage itself is never transformed here: measureZoom relies on it. */
@@ -1314,7 +1494,7 @@
 [data-theme='light'] .splash-root { --sp-rim: rgba(255, 255, 255, 0.75); --sp-hair: #3a2f47; }
 .sp-rim { fill: none; stroke: var(--sp-rim); stroke-width: 3; stroke-linecap: round; opacity: 0.8; }
 .splash-sky { position: absolute; inset: -8%; transition: transform 1400ms ease-out; }
-.splash-mote { position: absolute; width: calc(14 * var(--u)); aspect-ratio: 1; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--color-accent) 55%, transparent), transparent); animation: sp-float 2600ms ease-in-out infinite alternate; }
+.splash-mote { position: absolute; width: calc(14 * var(--u)); aspect-ratio: 1; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, color-mix(in srgb, var(--color-accent) 45%, var(--season-accent, var(--color-accent)) 55%) 55%, transparent), transparent); animation: sp-float 2600ms ease-in-out infinite alternate; }
 .splash-mote:nth-child(1) { left: 18%; top: 28%; }
 .splash-mote:nth-child(2) { left: 78%; top: 24%; scale: 1.8; animation-delay: -900ms; }
 .splash-mote:nth-child(3) { left: 66%; top: 70%; animation-delay: -1700ms; }
@@ -1491,7 +1671,9 @@
     right: 0;
     top: var(--chat-vv-top, 0px);
     width: 100%;
+    height: 100vh;
     height: var(--chat-vv-h, 100dvh);
+    max-height: 100vh;
     max-height: var(--chat-vv-h, 100dvh);
     z-index: 55;
     display: flex;
@@ -1499,7 +1681,9 @@
     overflow: hidden;
     background: var(--color-canvas);
     padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: 0;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
   }
   .chat-thread-shell[data-kb-open='true'] {
     padding-bottom: 0;
@@ -1510,9 +1694,619 @@
   }
 }
 
+/* Per-chat wallpapers: subtle gradients behind the message list, readable in Dark and Light. */
+.chat-wallpaper {
+  background-color: transparent;
+}
+.chat-wall-aurora {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(124, 92, 255, 0.22), transparent 58%),
+    radial-gradient(85% 70% at 92% 100%, rgba(56, 189, 248, 0.16), transparent 62%),
+    linear-gradient(180deg, #0d0d14, #0a0a0f);
+}
+.chat-wall-dusk {
+  background:
+    radial-gradient(95% 70% at 14% 0%, rgba(236, 72, 153, 0.16), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(139, 92, 246, 0.18), transparent 62%),
+    linear-gradient(180deg, #100c14, #09080c);
+}
+.chat-wall-sunrise {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(251, 146, 60, 0.18), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(244, 63, 94, 0.12), transparent 62%),
+    linear-gradient(180deg, #120f0c, #0a0908);
+}
+.chat-wall-ocean {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(45, 212, 191, 0.16), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(59, 130, 246, 0.18), transparent 62%),
+    linear-gradient(180deg, #081113, #070a0d);
+}
+.chat-wall-mono {
+  background:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.12) 1px, transparent 0) 0 0 / 18px 18px,
+    linear-gradient(180deg, #101012, #0b0b0e);
+}
+[data-theme='light'] .chat-wall-aurora {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(124, 92, 255, 0.13), transparent 58%),
+    radial-gradient(85% 70% at 92% 100%, rgba(56, 189, 248, 0.12), transparent 62%),
+    linear-gradient(180deg, #f8f8fd, #f1f3fa);
+}
+[data-theme='light'] .chat-wall-dusk {
+  background:
+    radial-gradient(95% 70% at 14% 0%, rgba(236, 72, 153, 0.1), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(139, 92, 246, 0.11), transparent 62%),
+    linear-gradient(180deg, #fbf7fc, #f4f1f9);
+}
+[data-theme='light'] .chat-wall-sunrise {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(251, 146, 60, 0.14), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(244, 63, 94, 0.08), transparent 62%),
+    linear-gradient(180deg, #fffaf5, #f9f3ed);
+}
+[data-theme='light'] .chat-wall-ocean {
+  background:
+    radial-gradient(95% 70% at 12% 0%, rgba(45, 212, 191, 0.12), transparent 58%),
+    radial-gradient(85% 70% at 90% 100%, rgba(59, 130, 246, 0.1), transparent 62%),
+    linear-gradient(180deg, #f4fbfb, #eef3fa);
+}
+[data-theme='light'] .chat-wall-mono {
+  background:
+    radial-gradient(circle at 1px 1px, rgba(24, 24, 36, 0.1) 1px, transparent 0) 0 0 / 18px 18px,
+    linear-gradient(180deg, #fafafb, #f1f1f5);
+}
+.chat-wall-custom {
+  background-color: #101014;
+  background-image:
+    linear-gradient(rgba(8, 8, 12, 0.62), rgba(8, 8, 12, 0.62)),
+    var(--chat-wall-image);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+[data-theme='light'] .chat-wall-custom {
+  background-color: #f4f4f7;
+  background-image:
+    linear-gradient(rgba(250, 250, 253, 0.7), rgba(250, 250, 253, 0.7)),
+    var(--chat-wall-image);
+}
+.chat-wallpaper-preview {
+  background-size: cover;
+}
+
+/* Desktop chat empty stage: restrained surface depth with a soft accent glow on top, animated
+   with opacity/transform only and flattened for users who prefer reduced motion. */
+.chat-empty-stage {
+  background-image: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent 62%);
+  animation: chat-welcome-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Empty-chat greeting sticker: seeded variant poses, transform/opacity motion only. */
+.chat-welcome {
+  animation: chat-welcome-in 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes chat-welcome-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.chat-sticker {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 5rem;
+  height: 5rem;
+  transform-origin: 50% 60%;
+  will-change: transform;
+}
+.chat-sticker-halo {
+  position: absolute;
+  inset: 0.35rem;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--color-accent) 22%, transparent), transparent);
+  opacity: 0.8;
+  pointer-events: none;
+  animation: chat-sticker-halo 5.6s ease-in-out infinite;
+}
+@keyframes chat-sticker-halo {
+  0%, 100% { opacity: 0.55; transform: scale(0.96); }
+  50% { opacity: 0.9; transform: scale(1.04); }
+}
+.chat-sticker-body {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 4.25rem;
+  height: 4.25rem;
+  border-radius: 42% 58% 48% 52% / 48% 42% 58% 52%;
+  border: 2px solid color-mix(in srgb, var(--color-accent) 42%, var(--color-line));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--color-accent) 20%, var(--color-raised)),
+    color-mix(in srgb, var(--color-raised) 90%, #000)
+  );
+  color: var(--color-accent);
+  box-shadow:
+    0 12px 26px -14px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+[data-theme='light'] .chat-sticker-body {
+  border-color: color-mix(in srgb, var(--color-accent) 40%, rgba(24, 24, 36, 0.14));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--color-accent) 15%, #ffffff), #f4f4f8);
+  box-shadow:
+    0 12px 26px -16px rgba(20, 20, 40, 0.4),
+    inset 0 1px 0 #ffffff;
+}
+.chat-sticker-spark {
+  position: absolute;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  opacity: 0.75;
+  animation: chat-sticker-twinkle 2.4s ease-in-out infinite;
+}
+.chat-sticker-spark-a { top: 0.45rem; right: 0.35rem; }
+.chat-sticker-spark-b { bottom: 0.55rem; left: 0.2rem; width: 0.25rem; height: 0.25rem; animation-delay: 600ms; }
+@keyframes chat-sticker-twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 0.9; transform: scale(1.1); }
+}
+.chat-sticker--wave { animation: chat-sticker-wave 3.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+.chat-sticker--bob { animation: chat-sticker-bob 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+.chat-sticker--sway { animation: chat-sticker-sway 4.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+.chat-sticker--pop { animation: chat-sticker-pop 4.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+@keyframes chat-sticker-wave {
+  0%, 100% { transform: rotate(-5deg) translate3d(0, 0, 0); }
+  50% { transform: rotate(5deg) translate3d(0, -4px, 0); }
+}
+@keyframes chat-sticker-bob {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-2deg); }
+  50% { transform: translate3d(0, -7px, 0) rotate(2deg); }
+}
+@keyframes chat-sticker-sway {
+  0%, 100% { transform: translate3d(-2px, 0, 0) rotate(-4deg); }
+  50% { transform: translate3d(3px, -2px, 0) rotate(4deg); }
+}
+@keyframes chat-sticker-pop {
+  0%, 100% { opacity: 0.92; transform: scale(0.98) rotate(-2deg); }
+  50% { opacity: 1; transform: scale(1.05) rotate(2deg); }
+}
+
+/* Apple-style emoji images: keep a crisp shared look on every platform and theme. */
+.apple-emoji {
+  image-rendering: -webkit-optimize-contrast;
+}
+
+/* Compact emoji picker scrolling: momentum touch swipe, wheel scroll and hidden scrollbars. */
+.emoji-scroll,
+.emoji-tabs {
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.emoji-tabs {
+  touch-action: pan-x;
+}
+.emoji-scroll::-webkit-scrollbar,
+.emoji-tabs::-webkit-scrollbar {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .emoji-scroll,
+  .emoji-tabs {
+    scroll-behavior: auto;
+  }
+}
+
+/* Premium name badges: circular neutral disc that blends with any surface in both themes. */
+.premium-badge {
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent);
+}
+[data-theme='light'] .premium-badge {
+  background: color-mix(in srgb, #18181b 6%, transparent);
+}
+.premium-badge[data-badge='pulse'] { color: #fcd34d; }
+.premium-badge[data-badge='velvet'] { color: #f0abfc; }
+.premium-badge[data-badge='crate'] { color: #6ee7b7; }
+.premium-badge[data-badge='aura'] { color: #7dd3fc; }
+[data-theme='light'] .premium-badge[data-badge='pulse'] { color: #92400e; }
+[data-theme='light'] .premium-badge[data-badge='velvet'] { color: #86198f; }
+[data-theme='light'] .premium-badge[data-badge='crate'] { color: #065f46; }
+[data-theme='light'] .premium-badge[data-badge='aura'] { color: #075985; }
+
+/* Shared stage: layered glass surfaces, accent focus, smooth transform-only lyric centering. */
+.stage-backdrop {
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 58%),
+    rgba(5, 5, 8, 0.72);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  animation: overlay-fade-in 220ms ease-out both;
+}
+.stage-backdrop[data-closing='true'] {
+  pointer-events: none;
+  animation: overlay-fade-out 180ms ease-in both;
+}
+.stage-backdrop[data-closing='true'] .stage-shell {
+  animation: stage-shell-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes overlay-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes overlay-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes stage-shell-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.985); }
+}
+.overlay-fade {
+  animation: overlay-fade-in 200ms ease-out both;
+}
+.overlay-fade[data-closing='true'] {
+  pointer-events: none;
+  animation: overlay-fade-out 170ms ease-in both;
+}
+.chat-info-backdrop {
+  animation: overlay-fade-in 200ms ease-out both;
+}
+.chat-info-backdrop[data-closing='true'] {
+  animation: overlay-fade-out 170ms ease-in both;
+}
+.chat-info-panel {
+  animation: chat-sheet-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.chat-info-backdrop[data-closing='true'] .chat-info-panel {
+  animation: chat-sheet-out 170ms ease-in both;
+}
+@keyframes chat-sheet-in {
+  from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.99); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes chat-sheet-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.99); }
+}
+.lyrics-sheet-enter {
+  animation: lyrics-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes lyrics-sheet-in {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+/* Keep the recorded surface clean: hide the pointer on empty areas, keep controls usable. */
+.stage-backdrop[data-recording='true'] {
+  cursor: none;
+}
+.stage-backdrop[data-recording='true'] button:not(:disabled),
+.stage-backdrop[data-recording='true'] input:not(:disabled),
+.stage-backdrop[data-recording='true'] a,
+.stage-backdrop[data-recording='true'] label {
+  cursor: pointer;
+}
+.stage-backdrop[data-recording='true'] button:disabled,
+.stage-backdrop[data-recording='true'] input:disabled {
+  cursor: not-allowed;
+}
+.stage-shell {
+  background:
+    radial-gradient(115% 75% at 0% 0%, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent 55%),
+    linear-gradient(160deg, color-mix(in srgb, var(--color-raised) 90%, #000), var(--color-base) 72%);
+  border: 1px solid color-mix(in srgb, var(--color-fg) 13%, transparent);
+  box-shadow:
+    0 32px 90px -32px rgba(0, 0, 0, 0.92),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  animation: stage-shell-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes stage-shell-in {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.985); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.stage-card {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--color-raised) 78%, transparent),
+    color-mix(in srgb, var(--color-base) 72%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--color-fg) 10%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 16px 36px -28px rgba(0, 0, 0, 0.85);
+}
+.stage-mark {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 38%, transparent);
+  box-shadow: 0 0 26px -10px color-mix(in srgb, var(--color-accent) 75%, transparent);
+}
+.stage-art {
+  box-shadow:
+    0 16px 34px -20px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px color-mix(in srgb, var(--color-fg) 12%, transparent);
+}
+.stage-icon-btn {
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-fg) 10%, transparent);
+  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.stage-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 9%, transparent);
+}
+.stage-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.stage-play-btn {
+  box-shadow:
+    0 16px 38px -14px color-mix(in srgb, var(--color-accent) 80%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+.stage-guide {
+  border-left: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+}
+.stage-range {
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 14%, transparent);
+  outline: none;
+}
+.stage-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  border: 2px solid var(--color-base);
+  box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--color-accent) 80%, transparent);
+  cursor: pointer;
+}
+.stage-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  border: 2px solid var(--color-base);
+  box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--color-accent) 80%, transparent);
+  cursor: pointer;
+}
+.stage-range::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 14%, transparent);
+}
+.stage-lyrics-viewport {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+.stage-lyrics-track {
+  transition: transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.stage-lyric-line {
+  color: color-mix(in srgb, var(--color-fg) 88%, transparent);
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 360ms ease;
+  will-change: transform, opacity;
+}
+.stage-lyric-line[data-active='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+[data-theme='light'] .stage-backdrop {
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--color-accent) 18%, transparent), transparent 58%),
+    rgba(18, 18, 26, 0.42);
+}
+[data-theme='light'] .stage-shell {
+  background:
+    radial-gradient(115% 75% at 0% 0%, color-mix(in srgb, var(--color-accent) 15%, transparent), transparent 55%),
+    linear-gradient(160deg, #ffffff, #f2f2f6 76%);
+  border-color: rgba(24, 24, 36, 0.12);
+  box-shadow:
+    0 30px 80px -34px rgba(20, 20, 40, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+[data-theme='light'] .stage-card {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.9), rgba(243, 243, 247, 0.78));
+  border-color: rgba(24, 24, 36, 0.1);
+  box-shadow:
+    0 14px 32px -26px rgba(20, 20, 40, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+[data-theme='light'] .stage-guide {
+  background: color-mix(in srgb, var(--color-accent) 11%, transparent);
+}
+[data-theme='light'] .stage-lyric-line {
+  color: #262630;
+}
+[data-theme='light'] .stage-lyric-line[data-active='true'] {
+  color: #14110c;
+  background: color-mix(in srgb, var(--color-accent) 16%, #ffffff);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-shell,
+  .stage-lyrics-track,
+  .stage-lyric-line,
+  .chat-welcome,
+  .chat-empty-stage,
+  .chat-sticker,
+  .chat-sticker-spark,
+  .chat-sticker-halo,
+  .stage-backdrop,
+  .overlay-fade,
+  .chat-info-backdrop,
+  .chat-info-panel,
+  .lyrics-sheet-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+  .stage-icon-btn:active:not(:disabled),
+  .stage-play-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Global reduced-motion safety net: state changes stay instant and decorative loops stop. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Unified toast surface: compact glass card with theme-aware border/shadow and tone icon. */
+.toast-shell {
+  border: 1px solid color-mix(in srgb, var(--color-fg) 12%, transparent);
+  background: color-mix(in srgb, var(--color-raised) 92%, transparent);
+  box-shadow:
+    0 18px 42px -18px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+}
+[data-theme='light'] .toast-shell {
+  border-color: rgba(24, 24, 40, 0.1);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 16px 36px -18px rgba(20, 20, 50, 0.28),
+    inset 0 1px 0 #ffffff;
+}
+.toast-shell[data-closing='true'] {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+  pointer-events: none;
+}
+.toast-enter {
+  animation: toast-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.toast-tone-success .toast-icon {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+.toast-tone-error .toast-icon {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+.toast-tone-warning .toast-icon {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+.toast-tone-info .toast-icon {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
+}
+[data-theme='light'] .toast-tone-success .toast-icon {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+[data-theme='light'] .toast-tone-error .toast-icon {
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+}
+[data-theme='light'] .toast-tone-warning .toast-icon {
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+.toast-tone-error {
+  border-color: color-mix(in srgb, #ef4444 26%, var(--color-line));
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-shell {
+    transition: none !important;
+  }
+  .toast-enter {
+    animation: none !important;
+  }
+  .toast-shell[data-closing='true'] {
+    transform: none !important;
+  }
+}
+
+/* Sidebar profile avatar frame: framed squircle that adapts to Light and Dark themes. */
+.sidebar-avatar-frame {
+  border: 1px solid color-mix(in srgb, var(--color-fg) 14%, transparent);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--color-accent) 24%, var(--color-raised)),
+    color-mix(in srgb, var(--color-raised) 90%, #000)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 8px 18px -12px rgba(0, 0, 0, 0.8);
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+}
+[data-theme='light'] .sidebar-avatar-frame {
+  border-color: rgba(24, 24, 36, 0.14);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--color-accent) 18%, #ffffff),
+    #f4f4f8
+  );
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 8px 18px -14px rgba(20, 20, 40, 0.35);
+}
+.group:hover .sidebar-avatar-frame,
+.group:focus-visible .sidebar-avatar-frame {
+  transform: scale(1.04);
+  border-color: color-mix(in srgb, var(--color-accent) 48%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 10px 22px -12px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+.group:active .sidebar-avatar-frame {
+  transform: scale(0.96);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-avatar-frame {
+    transition: none !important;
+  }
+  .group:hover .sidebar-avatar-frame,
+  .group:focus-visible .sidebar-avatar-frame,
+  .group:active .sidebar-avatar-frame {
+    transform: none !important;
+  }
+}
+
 /* Hub card thumbnail + branded NAKOSNW fallback art card (accent-tinted, no clipped text). */
 .hub-art {
   isolation: isolate;
+  container-type: size;
 }
 .hub-art-fallback {
   position: absolute;
@@ -1575,6 +2369,48 @@
   from { transform: scaleY(0.45); }
   to { transform: scaleY(1); }
 }
+.hub-art-glyph {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 18%;
+  color: var(--color-accent);
+  z-index: 1;
+}
+.hub-glyph-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.hub-glyph-solid {
+  fill: currentColor;
+}
+.hub-art-fallback-podcasts .hub-art-glyph {
+  padding: 14% 16% 20%;
+}
+.hub-art-fallback-audiobooks .hub-art-glyph {
+  padding: 20% 18%;
+}
+.hub-art-fallback-cartoons .hub-art-glyph {
+  padding: 16%;
+}
+.hub-art-mark {
+  position: absolute;
+  top: 7%;
+  right: 7%;
+  z-index: 2;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: clamp(4px, 8cqw, 10px);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: color-mix(in srgb, var(--color-accent) 85%, var(--color-fg));
+  opacity: 0.85;
+  white-space: nowrap;
+}
 [data-theme='light'] .hub-art-fallback {
   background:
     radial-gradient(120% 95% at 16% 10%, color-mix(in srgb, var(--color-accent) 36%, transparent), transparent 58%),
@@ -1592,4 +2428,26 @@
     animation: none;
     transform: scaleY(0.7);
   }
+}
+
+/* Import highlight: the Search + button pulses softly after the Imported empty-state CTA. */
+.add-menu-pulse {
+  animation: add-menu-pulse 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+@keyframes add-menu-pulse {
+  0% { transform: scale(1); opacity: 0.65; }
+  70% { transform: scale(1.65); opacity: 0; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .add-menu-pulse { animation: none; opacity: 0.5; transform: none; will-change: auto; }
+}
+
+/* Mini-player Bluetooth indicator: refined green that stays readable in Dark and Light themes. */
+.audio-bt-glyph {
+  color: #34d399;
+}
+[data-theme='light'] .audio-bt-glyph {
+  color: #047857;
 }

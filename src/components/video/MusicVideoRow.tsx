@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { CloseIcon, PauseIcon, PlayIcon, VolumeIcon, VolumeMuteIcon } from '@/components/icons'
 import { formatTime } from '@/lib/format'
 import { useT } from '@/lib/i18n'
@@ -106,6 +107,8 @@ function VideoModal({ video, onClose }: { video: MusicVideo | null; onClose: () 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [ended, setEnded] = useState(false)
   const [activeAt, setActiveAt] = useState(0)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(Boolean(video), dialogRef)
 
   const showControls = useCallback(() => {
     setControlsVisible(true)
@@ -277,7 +280,10 @@ function VideoModal({ video, onClose }: { video: MusicVideo | null; onClose: () 
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-6">
+    <div
+      ref={dialogRef}
+      className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-6"
+    >
       <div className="absolute inset-0 bg-black/85" onClick={onClose} aria-hidden="true" />
       <div
         role="dialog"

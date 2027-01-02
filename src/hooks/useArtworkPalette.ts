@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { extractPalette, seedPalette } from '@/lib/dominantColors'
+import { imageSrc } from '@/services/imageProxy'
 
 /**
  * Dominant colours of an artwork URL, with a stable track-specific fallback so the player and
@@ -13,7 +14,9 @@ export function useArtworkPalette(src: string | undefined, seed: string, accent:
   useEffect(() => {
     if (!src) return
     let alive = true
-    void extractPalette(src).then((colors) => {
+    // Load through the same-origin relay: a timed-out Audius/CDN cover never shows up as a raw
+    // browser timeout, and the relay's placeholder simply yields no colours for the fallback.
+    void extractPalette(imageSrc(src) ?? src).then((colors) => {
       if (alive && colors.length > 0) setLoaded({ src, colors })
     })
     return () => {

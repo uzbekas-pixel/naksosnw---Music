@@ -5,7 +5,7 @@ import { usePlayer } from '@/store/player'
 import { Header } from '@/components/shell/Header'
 import { Sidebar } from '@/components/shell/Sidebar'
 import { BottomNav } from '@/components/shell/BottomNav'
-import { CONTAINER } from '@/components/shell/layout'
+import { CHAT_CONTAINER, CONTAINER } from '@/components/shell/layout'
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts'
 import { useSwipe } from '@/hooks/useSwipe'
 import { navigateBack } from '@/lib/nav'
@@ -27,7 +27,7 @@ import { KeyboardShortcuts } from '@/components/shell/KeyboardShortcuts'
 import { useLocalTracks } from '@/store/localTracks'
 import { useOnlineTracks } from '@/store/onlineTracks'
 import { useSettings } from '@/store/settings'
-import { getSeasonalSelection } from '@/lib/seasonal'
+import { getEffectSelection } from '@/lib/seasonal'
 
 // Horizontal swipe order for the two music tabs (Home ↔ Library). The Hub and Profile
 // destinations are reached from the sidebar or the bottom navigation bar.
@@ -66,13 +66,14 @@ export function AppShell() {
   const scrollMemory = useRef(new Map<string, number>())
   useGlobalShortcuts()
 
-  // Seasonal light snow: one global layer for every screen, gated by the calendar window and the
-  // Settings toggle. The date is fixed at mount; only month/day are compared, so it never goes stale.
-  const seasonalSnow = useSettings((s) => s.seasonalSnow)
+  // Automatic seasonal effects: one global layer for every screen, gated by the calendar date and
+  // the Settings toggle. The date is fixed at mount; only month/day are compared, so it never goes stale.
+  const seasonalEnabled = useSettings((s) => s.seasonalSnow)
+  const holidayEnabled = useSettings((s) => s.holidayEffects)
   const [snowDate] = useState(() => new Date())
-  const snowActive = useMemo(
-    () => seasonalSnow && getSeasonalSelection(snowDate, 'en').snow,
-    [snowDate, seasonalSnow],
+  const seasonal = useMemo(
+    () => getEffectSelection(snowDate, seasonalEnabled, holidayEnabled, 'en'),
+    [snowDate, seasonalEnabled, holidayEnabled],
   )
 
   // The player bar stays visible on every view, including Home, so playback controls and progress
@@ -135,13 +136,21 @@ export function AppShell() {
 
   return (
     <div
-      className="flex h-dvh animate-fade flex-col overflow-x-hidden md:flex-row"
-      style={sidebarCollapsed ? ({ '--sidebar-width': '0rem' } as CSSProperties) : undefined}
+      className="app-dvh flex animate-fade flex-col overflow-x-hidden md:flex-row"
+      style={
+        sidebarCollapsed
+          ? ({ '--sidebar-width': 'var(--sidebar-rail-width)' } as CSSProperties)
+          : undefined
+      }
     >
-      {/* Seasonal light snow: fixed, pointer-events-none layer that drifts across every screen. */}
-      <SeasonalSnow active={snowActive} />
-      {/* Desktop (md+): compact left navigation rail. Hidden on mobile. */}
-      <Sidebar collapsed={sidebarCollapsed} onCollapse={() => updateSidebar(true)} />
+      {/* Seasonal effects: fixed, pointer-events-none layer that drifts across every screen. */}
+      {seasonal && <SeasonalSnow active motif={seasonal.motif} />}
+      {/* Desktop (md+): navigation sidebar that collapses into a compact icon rail. Hidden on mobile. */}
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        onCollapse={() => updateSidebar(true)}
+        onExpand={() => updateSidebar(false)}
+      />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* The top bar lives inside the scroller, so it scrolls away with the page instead of
             staying fixed. Only navigation and the player stay put. The bottom padding clears the
@@ -157,10 +166,8 @@ export function AppShell() {
               : 'pb-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-14'
           }`}
         >
-          {!onArtistRoute && (
-            <Header sidebarCollapsed={sidebarCollapsed} onReopenSidebar={() => updateSidebar(false)} />
-          )}
-          <div className={CONTAINER}>
+          {!onArtistRoute && <Header />}
+          <div className={pathname.startsWith('/chat') ? CHAT_CONTAINER : CONTAINER}>
             {/* A view crash shows a localized fallback; navigating elsewhere clears it. Each route
                 re-mounts this wrapper, so the new view plays one short fade and settle. */}
             <div key={pathname} className="animate-view min-w-0 motion-reduce:animate-none">

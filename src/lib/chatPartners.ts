@@ -1,4 +1,4 @@
-import type { BadgeId } from '@/lib/badges'
+import type { ActiveBadge } from '@/lib/badges'
 import type { UserProfile } from '@/services/profiles'
 
 /** A chat contact built from a public profile row. */
@@ -10,7 +10,7 @@ export interface ChatPartner {
   /** True while the profile's synced Premium expiry is still in the future. */
   premium: boolean
   /** Badge shown beside the contact's name while Premium is active. */
-  badge: BadgeId | null
+  badge: ActiveBadge | null
 }
 
 /** Convert a public profile row into the shape the chat UI renders. */
@@ -23,6 +23,6 @@ export function profileToChatPartner(profile: UserProfile): ChatPartner {
     handle,
     avatarUrl: profile.avatarUrl,
     premium: profile.premiumUntil != null && profile.premiumUntil > Date.now(),
-    badge: null,
+    badge: profile.badge ?? null,
   }
 }

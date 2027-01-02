@@ -1,3 +1,4 @@
+import { isBadgeId, type ActiveBadge, type BadgeId } from '@/lib/badges'
 import { supabase } from '@/lib/supabase'
 
 /**
@@ -17,6 +18,8 @@ export interface UserProfile {
   role: 'user' | 'admin' | string
   /** Premium expiry in epoch ms; mirrored from the account's Premium state so chat can list Premium users. */
   premiumUntil?: number | null
+  /** Public badge shown beside the name while Premium is active. */
+  badge?: ActiveBadge | null
   updatedAt?: string | null
 }
 
@@ -28,6 +31,8 @@ interface ProfileRow {
   avatar_url: string | null
   role: string | null
   premium_until?: number | string | null
+  badge_id?: string | null
+  badge_custom?: string | null
   updated_at?: string | null
 }
 
@@ -36,6 +41,19 @@ export interface ProfilePatch {
   displayName?: string | null
   bio?: string | null
   avatarUrl?: string | null
+}
+
+function toProfileBadge(row: ProfileRow): ActiveBadge | null {
+  const custom = typeof row.badge_custom === 'string' ? row.badge_custom : null
+  if (custom && custom.startsWith('data:image/') && custom.length <= 250_000) {
+    return { kind: 'custom', url: custom }
+  }
+  return isBadgeId(row.badge_id) ? { kind: 'preset', id: row.badge_id } : null
+}
+
+/** Map a raw `profiles` row (any shape from select('*')) to the public UserProfile. */
+export function profileFromRow(row: unknown): UserProfile {
+  return toProfile(row as ProfileRow)
 }
 
 function toProfile(row: ProfileRow): UserProfile {
@@ -47,6 +65,7 @@ function toProfile(row: ProfileRow): UserProfile {
     avatarUrl: row.avatar_url ?? null,
     role: row.role ?? 'user',
     premiumUntil: row.premium_until != null ? Number(row.premium_until) : null,
+    badge: toProfileBadge(row),
     updatedAt: row.updated_at ?? null,
   }
 }
@@ -94,6 +113,16 @@ export async function fetchProfile(userId: string): Promise<UserProfile | null> 
   return data ? toProfile(data as ProfileRow) : null
 }
 
+/** Load several public profiles in one query (friends, group members). Missing rows are skipped. */
+export async function fetchProfilesByIds(userIds: string[]): Promise<UserProfile[]> {
+  if (!supabase) return []
+  const ids = [...new Set(userIds.filter(Boolean))]
+  if (ids.length === 0) return []
+  const { data, error } = await supabase.from('profiles').select('*').in('id', ids)
+  if (error) throw error
+  return ((data ?? []) as ProfileRow[]).map(toProfile)
+}
+
 /**
  * Premium-only public-profile directory search for the chat people list. It searches both display
  * name and username, is case-insensitive, ignores leading `@`, and returns only profiles whose
@@ -110,7 +139,7 @@ export async function searchPublicProfiles(
   const q = query.trim().replace(/^@+/, '').trim()
   let request = supabase
     .from('profiles')
-    .select('id, username, display_name, bio, avatar_url, role, premium_until, updated_at')
+    .select('*')
     .gt('premium_until', Date.now())
     .order('username', { ascending: true })
     .limit(limit)
@@ -143,6 +172,28 @@ export async function syncProfilePremium(
     if (error) console.warn('[profile] could not sync Premium status', error.message)
   } catch (err) {
     console.warn('[profile] could not sync Premium status', err)
+  }
+}
+
+/**
+ * Mirror the active Premium badge (preset id or custom mini image) into the public profile row so
+ * chat partners and other users see the same badge. Clears the badge when Premium is inactive.
+ */
+export async function syncProfileBadge(
+  userId: string | null | undefined,
+  badge: { badgeId: BadgeId | null; customBadge: string | null },
+): Promise<void> {
+  if (!supabase || !userId) return
+  try {
+    const custom = badge.customBadge && badge.customBadge.startsWith('data:image/') ? badge.customBadge : null
+    const preset = custom ? null : isBadgeId(badge.badgeId) ? badge.badgeId : null
+    const { error } = await supabase
+      .from('profiles')
+      .update({ badge_id: preset, badge_custom: custom, updated_at: new Date().toISOString() })
+      .eq('id', userId)
+    if (error) console.warn('[profile] could not sync badge', error.message)
+  } catch (err) {
+    console.warn('[profile] could not sync badge', err)
   }
 }
 

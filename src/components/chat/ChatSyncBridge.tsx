@@ -12,6 +12,7 @@ import {
 } from '@/services/chat'
 import { useAuth } from '@/store/auth'
 import { useChat } from '@/store/chat'
+import { usePlayer } from '@/store/player'
 
 /**
  * App-wide chat transport: real heartbeat presence plus one realtime channel for direct messages
@@ -42,12 +43,14 @@ export function ChatSyncBridge() {
       }
     }
 
+    const isListening = () => usePlayer.getState().status === 'playing'
+
     const goOnline = () => {
       if (disposed || document.visibilityState === 'hidden') return
       clearHeartbeat()
-      void setMyPresence(userId, true)
+      void setMyPresence(userId, true, isListening())
       heartbeat = window.setInterval(() => {
-        if (document.visibilityState !== 'hidden') void setMyPresence(userId, true)
+        if (document.visibilityState !== 'hidden') void setMyPresence(userId, true, isListening())
       }, CHAT_PRESENCE_HEARTBEAT_MS)
     }
 
@@ -72,6 +75,13 @@ export function ChatSyncBridge() {
     window.addEventListener('beforeunload', onBeforeUnload)
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
+
+    // Share the "listening now" hint with friends whenever playback starts or stops.
+    const unsubscribePlayer = usePlayer.subscribe((state, prev) => {
+      if (disposed || state.status === prev.status) return
+      if (document.visibilityState === 'hidden') return
+      void setMyPresence(userId, true, state.status === 'playing')
+    })
 
     const channel = client
       .channel(`chat-sync:${userId}`)
@@ -108,6 +118,7 @@ export function ChatSyncBridge() {
       window.removeEventListener('beforeunload', onBeforeUnload)
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
+      unsubscribePlayer()
       authSub.subscription.unsubscribe()
       setChatAccessToken(null)
       markPresenceOfflineKeepalive(userId)

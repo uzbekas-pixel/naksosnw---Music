@@ -15,12 +15,37 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-const TIMEOUT_MS = 5000
+const TIMEOUT_MS = 3500
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+/** A dead artwork host is skipped for ten minutes instead of retried on every card render. */
+const FAILED_TTL_MS = 10 * 60 * 1000
+const FAILED_MAX = 300
+const failedImages = new Map<string, number>()
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 /** 1×1 transparent GIF: a successful image load that callers recognise as "no picture". */
 const TRANSPARENT_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+
+function imageHostFailed(url: string): boolean {
+  const until = failedImages.get(url)
+  if (until === undefined) return false
+  if (until > Date.now()) return true
+  failedImages.delete(url)
+  return false
+}
+
+function rememberImageFailure(url: string): void {
+  failedImages.set(url, Date.now() + FAILED_TTL_MS)
+  if (failedImages.size <= FAILED_MAX) return
+  const now = Date.now()
+  for (const [key, until] of failedImages) {
+    if (until <= now) failedImages.delete(key)
+  }
+  if (failedImages.size > FAILED_MAX) {
+    const oldest = [...failedImages.entries()].sort((a, b) => a[1] - b[1]).slice(0, failedImages.size - FAILED_MAX)
+    for (const [key] of oldest) failedImages.delete(key)
+  }
+}
 
 function sendPlaceholder(res: ServerResponse): void {
   res.writeHead(200, {
@@ -76,6 +101,11 @@ export async function handleImageRequest(req: IncomingMessage, res: ServerRespon
     sendPlaceholder(res)
     return
   }
+  const targetKey = target.toString()
+  if (imageHostFailed(targetKey)) {
+    sendPlaceholder(res)
+    return
+  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
@@ -94,24 +124,29 @@ export async function handleImageRequest(req: IncomingMessage, res: ServerRespon
       return
     }
     if (!isPublicHttpUrl(finalUrl)) {
+      rememberImageFailure(targetKey)
       sendPlaceholder(res)
       return
     }
     const type = (upstream.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
     if (!upstream.ok || !type.startsWith('image/')) {
+      rememberImageFailure(targetKey)
       sendPlaceholder(res)
       return
     }
     const declared = Number(upstream.headers.get('content-length') ?? '0')
     if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
+      rememberImageFailure(targetKey)
       sendPlaceholder(res)
       return
     }
     const bytes = Buffer.from(await upstream.arrayBuffer())
     if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+      rememberImageFailure(targetKey)
       sendPlaceholder(res)
       return
     }
+    failedImages.delete(targetKey)
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': String(bytes.length),
@@ -119,6 +154,7 @@ export async function handleImageRequest(req: IncomingMessage, res: ServerRespon
     })
     res.end(req.method === 'HEAD' ? undefined : bytes)
   } catch {
+    rememberImageFailure(targetKey)
     sendPlaceholder(res)
   } finally {
     clearTimeout(timer)

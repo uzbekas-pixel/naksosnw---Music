@@ -20,6 +20,7 @@ import {
 import { Flag } from '@/components/ui/Flag'
 import { IconButton } from '@/components/ui/IconButton'
 import { Switch } from '@/components/ui/Switch'
+import { Toast, ToastViewport } from '@/components/ui/Toast'
 import {
   AcousticProfileControls,
   AudioBalanceControls,
@@ -30,9 +31,9 @@ import {
 import { LANGUAGES, useT } from '@/lib/i18n'
 import { audioGraphAllowed } from '@/audio/graph'
 import { imageFileToDataUrl, isUsableBackdropUrl, videoFileToDataUrl, type BackdropFileError } from '@/services/backdropFiles'
-import { usePlayer } from '@/store/player'
 import { ACCENTS, FONTS, THEMES, useSettings, type BackdropKind, type ThemeKey } from '@/store/settings'
 import { useArtistOnboarding } from '@/store/artistOnboarding'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 
 /** Which setting the pop-up picker sheet is currently editing. */
 type PickerKind = 'language' | 'theme' | 'accent' | 'font' | 'backdrop'
@@ -175,12 +176,14 @@ function OptionRow({ label, active, leading, onClick }: { label: ReactNode; acti
  */
 function PickerSheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
   const t = useT()
+  const sheetRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, sheetRef)
   // Portal to <body> like the other overlays (ShareSheet / ArtistLink). Rendering it inside the
   // route's scroll container is what let an ancestor re-anchor the `fixed` panel; mounting it at the
   // document root guarantees it is positioned against the viewport, so its bottom edge can never be
   // pushed away from the screen bottom leaving dead space underneath.
   return createPortal(
-    <div className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    <div ref={sheetRef} className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
           open ? 'opacity-100' : 'opacity-0'
@@ -231,6 +234,8 @@ function BackdropSheet({ open, onClose }: { open: boolean; onClose: () => void }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(open, sheetRef)
 
   // Every open starts fresh from the saved backdrop, with an empty field and no stale error.
   // Adjusted during render (not in an effect) so no extra commit is triggered.
@@ -278,7 +283,7 @@ function BackdropSheet({ open, onClose }: { open: boolean; onClose: () => void }
   const isVideo = mode === 'video'
 
   return createPortal(
-    <div className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
+    <div ref={sheetRef} className={`fixed inset-0 z-[90] overflow-hidden ${open ? '' : 'pointer-events-none'}`} inert={!open}>
       <div
         className={`absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out motion-reduce:transition-none ${
           open ? 'opacity-100' : 'opacity-0'
@@ -425,8 +430,9 @@ export function SettingsView() {
   const setFontFamily = useSettings((s) => s.setFontFamily)
   const seasonalSnow = useSettings((s) => s.seasonalSnow)
   const setSeasonalSnow = useSettings((s) => s.setSeasonalSnow)
+  const holidayEffects = useSettings((s) => s.holidayEffects)
+  const setHolidayEffects = useSettings((s) => s.setHolidayEffects)
 
-  const hasTrack = usePlayer((s) => s.current !== null)
   const selectedArtists = useArtistOnboarding((s) => s.selected)
   const artistsLabel =
     selectedArtists.length > 0
@@ -434,7 +440,8 @@ export function SettingsView() {
       : t('settings.favoriteArtistsNone')
   const [picker, setPicker] = useState<PickerKind | null>(null)
   const [cleaning, setCleaning] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ id: number; text: string; tone: 'success' | 'error' } | null>(null)
+  const toastSeq = useRef(0)
   const [reducedMotion, setReducedMotion] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
@@ -458,12 +465,6 @@ export function SettingsView() {
 
   const closePicker = () => setPicker(null)
 
-  useEffect(() => {
-    if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 3500)
-    return () => window.clearTimeout(timer)
-  }, [toast])
-
   // Escape closes the open picker sheet, matching the backdrop tap.
   useEffect(() => {
     if (!picker) return
@@ -479,17 +480,19 @@ export function SettingsView() {
     setCleaning(true)
     try {
       const cleared = await cleanCache()
-      setToast(cleared > 0 ? t('settings.cacheCleared', { n: cleared }) : t('settings.cacheClearedPlain'))
+      toastSeq.current += 1
+      setToast({
+        id: toastSeq.current,
+        tone: 'success',
+        text: cleared > 0 ? t('settings.cacheCleared', { n: cleared }) : t('settings.cacheClearedPlain'),
+      })
     } catch {
-      setToast(t('settings.cacheFailed'))
+      toastSeq.current += 1
+      setToast({ id: toastSeq.current, tone: 'error', text: t('settings.cacheFailed') })
     } finally {
       setCleaning(false)
     }
   }
-
-  const bottom = hasTrack
-    ? 'bottom-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
-    : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+0.75rem)]'
 
   return (
     <section className="mx-auto max-w-2xl space-y-6 pb-6 pt-4">
@@ -573,7 +576,6 @@ export function SettingsView() {
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-2">
-              {/* Nudge the small caps down half a pixel so the label's optical centre matches the switch centre. */}
               <span className="translate-y-[0.5px] text-xs leading-none text-dim">
                 {seasonalSnow ? t('settings.on') : t('common.off')}
               </span>
@@ -581,6 +583,25 @@ export function SettingsView() {
                 checked={seasonalSnow}
                 onChange={setSeasonalSnow}
                 label={t('settings.seasonalSnow')}
+                className="focus-visible:ring-offset-transparent"
+              />
+            </span>
+          </div>
+          <div className="flex w-full items-center gap-3 px-4 py-3.5 text-left">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-fg">{t('settings.holidayEffects')}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-dim">
+                {reducedMotion ? t('settings.seasonalSnowReduced') : t('settings.holidayEffectsHint')}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="translate-y-[0.5px] text-xs leading-none text-dim">
+                {holidayEffects ? t('settings.on') : t('common.off')}
+              </span>
+              <Switch
+                checked={holidayEffects}
+                onChange={setHolidayEffects}
+                label={t('settings.holidayEffects')}
                 className="focus-visible:ring-offset-transparent"
               />
             </span>
@@ -774,15 +795,11 @@ export function SettingsView() {
       <BackdropSheet open={picker === 'backdrop'} onClose={closePicker} />
 
       {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`animate-fade fixed inset-x-3 z-40 md:inset-x-auto md:right-6 md:w-80 ${bottom}`}
-        >
-          <div className="hairline rounded-md bg-raised p-3 md:shadow-float">
-            <p className="text-sm text-accent">{toast}</p>
-          </div>
-        </div>
+        <ToastViewport>
+          <Toast key={toast.id} tone={toast.tone} duration={3500} onDismiss={() => setToast(null)}>
+            {toast.text}
+          </Toast>
+        </ToastViewport>
       )}
     </section>
   )

@@ -1,9 +1,11 @@
 import type { Track } from '@/data/types'
 import {
   artistCreditMatches,
+  hasDerivativeEdit,
   normalizeArtist,
   splitArtistNames,
   trackIdentityKey,
+  variantNoise,
 } from '@/services/trackMetadata'
 import { detectLanguage, type TrackLanguage } from '@/services/trackLanguage'
 
@@ -62,8 +64,32 @@ export function trackBelongsToArtist(track: Track, ctx: ArtistContext): boolean 
 }
 
 /**
- * Filter and dedupe a candidate discography (local or online) for the opened artist. Results keep
- * their order, are checked for ownership, and are deduped by id and canonical song identity.
+ * Intrinsic quality of one candidate row, used only to pick the best copy inside a duplicate
+ * group: official / canonical sources and clean studio metadata score higher; derivative edits
+ * (remix, cover, slowed, karaoke…) and noisy re-upload tags score lower.
+ */
+function rowQuality(track: Track): number {
+  let score = 0
+  if (/^(?:dz|it|au)-/.test(track.id)) score += 30
+  if (track.local) score += 15
+  if (/\bofficial\s+(?:audio|music\s+audio)\b/i.test(`${track.title} ${track.artist}`)) score += 25
+  if (track.duration && track.duration >= 90 && track.duration <= 480) score += 20
+  if (hasDerivativeEdit(track.title)) score -= 100
+  score -= Math.min(240, variantNoise(track.title, track.artist))
+  return score
+}
+
+/** True for a low-quality variant (derivative edit or noisy upload) that should sort after clean rows. */
+function isLowQualityVariant(track: Track): boolean {
+  return hasDerivativeEdit(track.title) || variantNoise(track.title, track.artist) >= 15
+}
+
+/**
+ * Filter and dedupe a candidate discography (local or online) for the opened artist. Every row is
+ * checked for strict ownership. Duplicates are grouped by version-aware identity (normalized artist
+ * + core title, with derivative markers kept distinct) and the cleanest / most official copy wins.
+ * Genuine / official rows are ordered ahead of derivative or noisy variants, while provider order is
+ * preserved inside each group.
  */
 export function filterArtistDiscography(
   name: string,
@@ -73,15 +99,25 @@ export function filterArtistDiscography(
 ): Track[] {
   const ctx = buildArtistContext(name, knownTracks, explicitArtistId)
   const seenIds = new Set<string>()
-  const seenSongs = new Set<string>()
+  const groupIndex = new Map<string, number>()
   const out: Track[] = []
   for (const track of candidates) {
-    if (!trackBelongsToArtist(track, ctx)) continue
-    const song = trackIdentityKey(track.artist, track.title)
-    if (seenIds.has(track.id) || seenSongs.has(song)) continue
+    if (!track || !trackBelongsToArtist(track, ctx)) continue
+    if (seenIds.has(track.id)) continue
     seenIds.add(track.id)
-    seenSongs.add(song)
+    // Version-aware key: "Song (Remix)" and "Song" stay distinct songs; noisy uploads of the
+    // same recording still share a key and collapse onto the best copy.
+    const song = trackIdentityKey(track.artist, track.title, true)
+    const existing = groupIndex.get(song)
+    if (existing !== undefined) {
+      const kept = out[existing]
+      if (rowQuality(track) > rowQuality(kept)) out[existing] = track
+      continue
+    }
+    groupIndex.set(song, out.length)
     out.push(track)
   }
-  return out
+  // Stable partition: official / clean rows keep their provider order first; derivative or noisy
+  // variants are deprioritized below them instead of disappearing.
+  return [...out.filter((track) => !isLowQualityVariant(track)), ...out.filter(isLowQualityVariant)]
 }

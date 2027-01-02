@@ -37,6 +37,9 @@ import {
   foldText,
   hasDerivativeEdit,
   isGenericTrackTitle,
+  isNonArtistName,
+  isUploaderLikeArtist,
+  looksLikeTrackTitle,
   normalizeArtist,
   normalizeCoreTitle,
   trackIdentityKey,
@@ -94,17 +97,18 @@ const PROXY_ENDPOINT = '/api/proxy'
 const PROXY_DOWN_MS = 5 * 60 * 1000
 let proxyDownUntil = 0
 /** A single mirror may take this long before the race drops it, so no one host can stall a lookup. */
-const MIRROR_TIMEOUT_MS = 2800
-/** The local yt-dlp backend is slower than the JSON APIs, so it gets a longer budget. */
-const BACKEND_TIMEOUT_MS = 28_000
+const MIRROR_TIMEOUT_MS = 2_000
+/** Tight backend budget so a dead extractor fails fast instead of hanging playback near 30s. */
+const BACKEND_TIMEOUT_MS = 6_000
 /** Local audio backend (Vite middleware): same-origin, non-expiring stream URLs. See `server/musicApi.ts`. */
 export const API_BASE = '/api/music'
 /** How many tracks a chart or search pull returns by default. */
 const PAGE_LIMIT = 25
 /** Rows requested from each artist-focused query when widening a profile lookup. */
-const ARTIST_QUERY_LIMIT = 30
-/** Deduplicated songs an artist profile returns at most (three widened queries). */
-const ARTIST_PAGE_LIMIT = 80
+const ARTIST_QUERY_LIMIT = 40
+
+/** Deduplicated songs an artist profile returns at most (widened queries). */
+const ARTIST_PAGE_LIMIT = 120
 /** When a provider is unreachable it is skipped for this long instead of stalling every search. */
 const PROVIDER_COOLDOWN_MS = 60_000
 /**
@@ -145,8 +149,17 @@ function uiLanguageTag(): string {
     return 'en'
   }
 }
+/** Verbose diagnostics stay off unless explicitly enabled for debugging. */
+const traceEnabled = (): boolean => {
+  try {
+    return import.meta.env.VITE_PLAYBACK_TRACE === '1' || localStorage.getItem('monolith:debug-playback') === '1'
+  } catch {
+    return false
+  }
+}
 /** Structured playback diagnostics shared by stream resolution and provider calls. */
 const trace = (event: string, data: Record<string, unknown>): void => {
+  if (!traceEnabled()) return
   console.warn(`[playback-trace] ${event}`, { at: new Date().toISOString(), ...data })
 }
 
@@ -278,6 +291,12 @@ if (typeof window !== 'undefined') void backendAvailable()
  * short-lived because public Invidious / Piped URLs can expire; an excluded URL is never reused.
  */
 const STREAM_CACHE_TTL_MS = 8 * 60 * 1000
+/** After the backend proxy fails for a video, skip it briefly so retries do not flood it. */
+const BACKEND_STREAM_FAIL_TTL_MS = 45 * 1000
+/** A 410 from the backend proxy means the video itself is gone: skip it for the session window. */
+const VIDEO_GONE_TTL_MS = 30 * 60 * 1000
+const backendStreamFailedUntil = new Map<string, number>()
+const goneVideoIds = new Map<string, number>()
 const streamCache = new Map<string, { url: string; at: number }>()
 /** Concurrent resolutions of one video (prefetch + play) share a single provider race. */
 const resolvingStreams = new Map<string, Promise<string | null>>()
@@ -292,6 +311,65 @@ function cachedStream(videoId: string, exclude: ReadonlySet<string>): string | n
     return null
   }
   return exclude.has(hit.url) ? null : hit.url
+}
+
+/** Extract the YouTube id from a same-origin `/api/music/stream?id=…` URL. */
+export function videoIdFromStreamUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    const parsed = new URL(url, base)
+    if (!parsed.pathname.endsWith('/stream')) return null
+    const id = parsed.searchParams.get('id')
+    return id && /^[\w-]{11}$/.test(id) ? id : null
+  } catch {
+    return null
+  }
+}
+
+/** Mark a video as permanently gone (410): no backend, prefetch, cache or mirror request is made. */
+export function markVideoGone(videoId: string): void {
+  const until = Date.now() + VIDEO_GONE_TTL_MS
+  goneVideoIds.set(videoId, until)
+  backendStreamFailedUntil.set(videoId, until)
+  streamCache.delete(videoId)
+}
+
+/** True while a video is in its 410 Gone skip window. */
+export function isVideoGone(videoId: string): boolean {
+  const until = goneVideoIds.get(videoId)
+  if (until === undefined) return false
+  if (until > Date.now()) return true
+  goneVideoIds.delete(videoId)
+  return false
+}
+
+/** Remember that the same-origin backend returned a final stream failure for this video. */
+export function markBackendStreamFailed(videoId: string): void {
+  if (isVideoGone(videoId)) return
+  const cached = streamCache.get(videoId)
+  if (cached && cached.url.startsWith(`${API_BASE}/stream`)) streamCache.delete(videoId)
+  const now = Date.now()
+  backendStreamFailedUntil.set(videoId, now + BACKEND_STREAM_FAIL_TTL_MS)
+  if (backendStreamFailedUntil.size > 200) {
+    for (const [key, until] of backendStreamFailedUntil) {
+      if (until <= now) backendStreamFailedUntil.delete(key)
+    }
+    if (backendStreamFailedUntil.size > 200) {
+      const oldest = [...backendStreamFailedUntil.entries()]
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, backendStreamFailedUntil.size - 200)
+      for (const [key] of oldest) backendStreamFailedUntil.delete(key)
+    }
+  }
+}
+
+function backendStreamRecentlyFailed(videoId: string): boolean {
+  const until = backendStreamFailedUntil.get(videoId)
+  if (until === undefined) return false
+  if (until > Date.now()) return true
+  backendStreamFailedUntil.delete(videoId)
+  return false
 }
 
 function rememberStream(videoId: string, url: string): void {
@@ -344,6 +422,7 @@ export async function resolveStreamSrc(
   exclude: ReadonlySet<string> = new Set(),
   signal?: AbortSignal,
 ): Promise<string | null> {
+  if (isVideoGone(videoId)) return null
   const cached = cachedStream(videoId, exclude)
   if (cached) return cached
   if (exclude.size > 0) return raceAbort(resolveStreamSrcFresh(videoId, exclude, signal), signal)
@@ -366,10 +445,17 @@ async function resolveStreamSrcFresh(
   signal?: AbortSignal,
 ): Promise<string | null> {
   if (signal?.aborted) return null
+  if (isVideoGone(videoId)) return null
   // Offline: only a cached URL can play; a network race would stall on dead hosts.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null
-  if (await backendAvailable()) {
-    if (signal?.aborted) return null
+  const backendOk = await backendAvailable()
+  if (signal?.aborted) return null
+  if (backendOk && backendStreamRecentlyFailed(videoId)) {
+    trace('stream:backend-excluded', {
+      videoId,
+      reason: 'backend stream failed recently for this video; using public mirrors',
+    })
+  } else if (backendOk) {
     const url = backendStreamUrl(videoId)
     if (!exclude.has(url)) {
       rememberStream(videoId, url)
@@ -499,7 +585,7 @@ function durationMatchesOfficial(candidateDuration: number | undefined, official
 
 /** Non-studio wording that disqualifies a full-length match unless the canonical title asks for it. */
 const CLIP_NOISE =
-  /\b(loop|1\s*hour|10\s*hours?|hour|mashup|medley|teaser|snippet|shorts?|karaoke|instrumental|nightcore|slowed|reverb|sped\s*up|speed\s*up|bass\s*boosted|reaction|cover|live)\b|#\w+/i
+  /\b(loop|1\s*hour|10\s*hours?|hours?|mashup|medley|megamix|extended|full\s+album|compilation|nonstop|non-stop|dj\s*mix|mixtape|hour|teaser|snippet|shorts?|karaoke|instrumental|nightcore|slowed|reverb|sped\s*up|speed\s*up|bass\s*boosted|reaction|cover|live)\b|#\w+/i
 
 function isNoisyUploadTitle(candidateTitle: string, canonicalTitle: string): boolean {
   if (CLIP_NOISE.test(canonicalTitle)) return false
@@ -616,25 +702,23 @@ export async function resolveFullLengthDetailed(
   force = false,
   excludeVideoIds: ReadonlySet<string> = new Set(),
 ): Promise<FullLengthResolution> {
-  // Prefetch and playback (and repeated calls for the same track) share one plain lookup, so
-  // overlapping lookups never race each other or issue duplicate provider searches. A forced
-  // retry or an exclude-set retry stays independent because it asks for a different candidate.
-  if (!force && excludeVideoIds.size === 0) {
-    let shared = resolvingFullLength.get(track.id)
-    if (!shared) {
-      const task = resolveFullLengthUncached(track, undefined, false, excludeVideoIds).catch(
-        () => ({ stream: null, transient: true }),
-      )
-      shared = task
-      resolvingFullLength.set(track.id, task)
-      void task.finally(() => {
-        if (resolvingFullLength.get(track.id) === task) resolvingFullLength.delete(track.id)
-      })
-    }
-    const result = await raceAbort(shared, signal)
-    return result ?? { stream: null, transient: false }
+  // Prefetch and playback (and repeated calls for the same track) share one lookup with the same
+  // options, so overlapping lookups never race each other or flood failing providers. A forced
+  // retry or an exclude-set retry still shares with an identical in-flight retry.
+  const key = `${track.id}|${force ? 'force' : 'plain'}|${[...excludeVideoIds].sort().join(',')}`
+  let shared = resolvingFullLength.get(key)
+  if (!shared) {
+    const task = resolveFullLengthUncached(track, undefined, force, excludeVideoIds).catch(
+      () => ({ stream: null, transient: true }),
+    )
+    shared = task
+    resolvingFullLength.set(key, task)
+    void task.finally(() => {
+      if (resolvingFullLength.get(key) === task) resolvingFullLength.delete(key)
+    })
   }
-  return resolveFullLengthUncached(track, signal, force, excludeVideoIds)
+  const result = await raceAbort(shared, signal)
+  return result ?? { stream: null, transient: false }
 }
 
 /** Deduplicates plain full-length lookups per track id while they are in flight. */
@@ -678,7 +762,7 @@ async function resolveFullLengthUncached(
   // direct URL fails, keep the video id as an IFrame fallback instead of treating the song as lost.
   if (!force) {
     const mapped = peek<{ videoId: string }>(mappingKey, FULL_LENGTH_MAPPING_TTL_MS)
-    if (mapped && !mapped.stale && !excluded.has(mapped.value.videoId)) {
+    if (mapped && !mapped.stale && !excluded.has(mapped.value.videoId) && !isVideoGone(mapped.value.videoId)) {
       const url = await resolveStreamSrc(mapped.value.videoId, undefined, signal)
       if (url) {
         const result: FullLengthStream = { url, videoId: mapped.value.videoId }
@@ -690,11 +774,21 @@ async function resolveFullLengthUncached(
   }
 
   const failuresBefore = networkFailures
+  /** Known duration within a sane bound of the expected song length (rejects longer edits / mixes). */
+  const durationWithinBounds = (duration: number | undefined): boolean => {
+    if (targetDuration <= 0) return true
+    if (!duration || duration <= 0) return true
+    return Math.abs(duration - targetDuration) <= MAX_DURATION_TOLERANCE_SECONDS * 2
+  }
   const baseEligible = (row: Track): boolean => {
     if (isPreviewTrack(row) || row.isShortPreview === true || isShortTrack(row)) return false
     if (isNoisyUploadTitle(row.title, title)) return false
+    // Reject a clearly overlong upload (a compilation / hour mix / extended video that would run
+    // into other songs at the end) when the expected song length is known.
+    if (row.duration && row.duration > 8 * 60) return false
+    if (!durationWithinBounds(row.duration)) return false
     const videoId = youtubeIdOf(row.id)
-    return !(videoId && excluded.has(videoId))
+    return !(videoId && (excluded.has(videoId) || isVideoGone(videoId)))
   }
   const isEligible = (row: Track): boolean =>
     baseEligible(row) && songMatchesCanonical(row, canonical)
@@ -722,7 +816,12 @@ async function resolveFullLengthUncached(
     // Same song, known full length, but a different edit length (album vs official video). Still a
     // valid full-length source, so keep it behind exact-length matches instead of skipping.
     const otherLengths = targetDuration > 0
-      ? eligible.filter((row) => Boolean(row.duration && row.duration > 0) && !verified.includes(row))
+      ? eligible.filter(
+          (row) =>
+            Boolean(row.duration && row.duration > 0) &&
+            !verified.includes(row) &&
+            durationWithinBounds(row.duration),
+        )
       : []
     const youtubeVerified = byGap(verified.filter((row) => youtubeIdOf(row.id)))
     const otherVerified = byGap(verified.filter((row) => !youtubeIdOf(row.id)))
@@ -781,7 +880,7 @@ async function resolveFullLengthUncached(
 
   let result: FullLengthStream | null = null
   let fallbackVideoId: string | null =
-    mappedVideoId && !excluded.has(mappedVideoId) ? mappedVideoId : null
+    mappedVideoId && !excluded.has(mappedVideoId) && !isVideoGone(mappedVideoId) ? mappedVideoId : null
   for (const candidate of pool) {
     if (signal?.aborted) return { stream: null, transient: false }
     const videoId = youtubeIdOf(candidate.id)
@@ -2473,13 +2572,34 @@ export function peekOnlineSearch(query: string, limit = PAGE_LIMIT, targetDurati
 
 /** The widened queries an artist profile runs: the name itself plus clean-audio and catalogue terms. */
 function artistQueries(name: string): string[] {
-  // Clean-audio results come first so their studio uploads win the cross-query duplicate merge.
-  return [`${name} official audio`, name, `${name} songs`]
+  // Clean-audio / Topic results come first so their studio uploads win the duplicate merge.
+  return [`${name} official audio`, `${name} topic`, name, `${name} songs`]
 }
 
-/** Cache key for a widened artist-profile lookup. */
+/** Cache key for a widened artist-profile lookup, normalized so spelling/casing variants share one entry. */
 function artistCacheKey(name: string, limit: number): string {
-  return `artist:${limit}:${name.trim().toLowerCase()}`
+  return `artist:${limit}:${normalizeArtist(name) || name.trim().toLowerCase()}`
+}
+
+/**
+ * Strict ownership filter for an artist profile. Only rows whose clean artist credit is exactly the
+ * opened artist survive; repost / uploader channels, track-title fragments, generic compilation
+ * junk and noisy uploads are dropped, so a cached or shared result set can never leak another
+ * artist's tracks into this profile.
+ */
+function artistOwnedRows(name: string, rows: readonly Track[]): Track[] {
+  const out: Track[] = []
+  for (const row of rows) {
+    const track = sanitizeTrack(row)
+    if (!track) continue
+    if (!artistMatchesExpected(track.artist, name)) continue
+    if (isNonArtistName(track.artist) || isUploaderLikeArtist(track.artist)) continue
+    if (!track.title || isGenericTrackTitle(track.title)) continue
+    if (looksLikeTrackTitle(track.artist, track.title)) continue
+    if (isNoisyUploadTitle(track.title, name)) continue
+    out.push(track)
+  }
+  return out
 }
 
 /**
@@ -2495,7 +2615,12 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
   const limit = ARTIST_PAGE_LIMIT
   const key = artistCacheKey(name, limit)
   const hit = peek<Track[]>(key, SEARCH_TTL_MS)
-  if (hit && !hit.stale) return hit.value.filter((track) => !isTrackArtistDeleted(track.artist))
+  // An empty cached entry is never trusted: a provider outage or timeout must not hide an artist
+  // for the whole cache window.
+  if (hit && !hit.stale && hit.value.length > 0) {
+    const owned = artistOwnedRows(name, hit.value)
+    if (owned.length > 0) return owned.filter((track) => !isTrackArtistDeleted(track.artist))
+  }
   if (!signal) {
     const shared = inflightSearches.get(key)
     if (shared) return shared
@@ -2510,21 +2635,21 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
     }
     const metadataResult = settled[settled.length - 1]
     const metadataRows = metadataResult?.status === 'fulfilled' ? metadataResult.value : []
-    // Strict artist ownership: only rows actually credited to the opened artist survive, so an
-    // unrelated upload can never ride along on an artist page.
-    const ownedProvider = providerRows
-      .map(sanitizeTrack)
-      .filter((track): track is Track => track !== null && artistMatchesExpected(track.artist, name))
-    const ownedMetadata = metadataRows
-      .map(sanitizeTrack)
-      .filter((track): track is Track => track !== null && artistMatchesExpected(track.artist, name))
-    return normalizeResults(mergeMetadataWithProvider(ownedMetadata, ownedProvider), limit, name)
+    // Strict artist attribution: only rows whose clean artist credit is exactly the opened artist
+    // survive, and rows that read as a repost/uploader channel, a track-title fragment or generic
+    // compilation junk are dropped so unrelated uploads can never ride along on the profile.
+    const ownedProvider = artistOwnedRows(name, providerRows)
+    const ownedMetadata = artistOwnedRows(name, metadataRows)
+    const mergedTracks = normalizeResults(
+      mergeMetadataWithProvider(ownedMetadata, ownedProvider),
+      limit,
+      name,
+    ).filter((track) => artistMatchesExpected(track.artist, name))
+    // Never cache an empty or partial outage result: the next visit must be able to try again.
+    if (mergedTracks.length > 0) put(key, mergedTracks)
+    return mergedTracks
   })
-
-  let request = merged.then((tracks) => {
-    put(key, tracks)
-    return tracks
-  })
+  let request = merged
   if (!signal) {
     request = request.finally(() => {
       inflightSearches.delete(key)
@@ -2532,16 +2657,19 @@ export async function searchArtistOnline(artistName: string, signal?: AbortSigna
     inflightSearches.set(key, request)
   }
   return request
-    .catch(() => hit?.value ?? [])
+    .catch(() => (hit && hit.value.length > 0 ? hit.value : []))
     .then((tracks) => tracks.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)))
 }
 
-/** The cached widened artist lookup, or null on a miss (including a stale entry). */
+/** The cached widened artist lookup, or null on a miss (including a stale or empty entry). */
 export function peekArtistOnline(artistName: string): Track[] | null {
   const name = artistName.trim()
   if (!name) return null
   const cached = peek<Track[]>(artistCacheKey(name, ARTIST_PAGE_LIMIT), SEARCH_TTL_MS)?.value
-  return cached ? cached.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist)) : null
+  if (!cached || cached.length === 0) return null
+  const owned = artistOwnedRows(name, cached)
+  if (owned.length === 0) return null
+  return owned.map(applyOverride).filter((track) => !isTrackArtistDeleted(track.artist))
 }
 
 /**
@@ -2606,7 +2734,7 @@ function raceProvider(
 }
 
 /** How long the local yt-dlp backend may take before public providers race it. */
-const BACKEND_RACE_GRACE_MS = 700
+const BACKEND_RACE_GRACE_MS = 500
 
 /**
  * The provider chain behind any search: local backend first, then public YouTube, Audius, and the

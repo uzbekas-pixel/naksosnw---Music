@@ -24,7 +24,7 @@ import { t } from '@/lib/i18n'
 import { isGeneratedCover } from '@/services/defaultCovers'
 import { useHistory } from '@/store/history'
 import { useLocalTracks } from '@/store/localTracks'
-import { capturePlaybackPosition, engineHandlers, usePlayer, youtubeHandlers } from '@/store/player'
+import { capturePlaybackPosition, engineHandlers, notePlaybackProgress, usePlayer, youtubeHandlers } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { trackMeta, useLibrary } from '@/store/library'
 import type { QueueContext, Track } from '@/data/types'
@@ -94,8 +94,8 @@ export function initAudio() {
   // background; the budget resets on the next track or the next explicit user play.
   // Cold yt-dlp / proxy extraction can take several seconds: give the first audio bytes plenty of
   // time before any stall recovery runs, so a slow start is never mistaken for a dead source.
-  const STALL_RECOVERY_MS = 15_000
-  const MAX_STALL_RECOVERIES = 4
+  const STALL_RECOVERY_MS = 5_000
+  const MAX_STALL_RECOVERIES = 2
   let recoverTimer = 0
   let stallRecoveries = 0
   const clearRecovery = () => {
@@ -113,29 +113,48 @@ export function initAudio() {
       recoverTimer = 0
       const latest = usePlayer.getState()
       if (!latest.current || latest.status !== 'playing' || !isPlaybackWanted()) return
-      if (stallRecoveries >= MAX_STALL_RECOVERIES) return
+      if (stallRecoveries >= MAX_STALL_RECOVERIES) {
+        // Give up on a source that stays stalled after every recovery: surface the normal error
+        // toast and let the player skip instead of hanging silently.
+        latest.handleError('player.error.iframe')
+        return
+      }
       stallRecoveries++
       latest.recoverStream()
+      // If the source makes no progress after a recovery, check again on the next window instead
+      // of waiting for an event that may never come.
+      scheduleRecovery()
     }, STALL_RECOVERY_MS)
   }
 
   engine.on('timeupdate', () => {
+    // Ignore events from the outgoing source while a new track is still being attached.
+    if (engine.isSwitching) return
+    notePlaybackProgress(engine.currentTime)
     progress.setTime(engine.currentTime)
     // The lock-screen scrubber needs periodic updates while playing in the background, not only on
     // state changes (some browsers pause timeupdate delivery to hidden pages).
     if (Date.now() - lastPositionSync >= 1000) syncPosition()
   })
-  engine.on('seeked', () => progress.setTime(engine.currentTime))
+  engine.on('seeked', () => {
+    if (engine.isSwitching) return
+    progress.setTime(engine.currentTime)
+  })
   engine.on('loadedmetadata', () => {
-    progress.setDuration(engine.duration)
-    // A normal stream that reports a 30-second clip is a preview, not the song: skip it.
-    usePlayer.getState().handlePlaybackDuration(engine.duration)
+    // A stale metadata event from the previous source must never be judged against the new track.
+    if (engine.isSwitching) return
+    // A normal stream that reports a 30-second clip (or an overlong wrong upload) is rejected by
+    // the duration guard; keep the expected hint instead of showing the wrong total time.
+    if (usePlayer.getState().handlePlaybackDuration(engine.duration)) progress.setDuration(engine.duration)
   })
   engine.on('durationchange', () => {
-    progress.setDuration(engine.duration)
-    usePlayer.getState().handlePlaybackDuration(engine.duration)
+    if (engine.isSwitching) return
+    if (usePlayer.getState().handlePlaybackDuration(engine.duration)) progress.setDuration(engine.duration)
   })
-  engine.on('progress', () => progress.setBuffered(engine.bufferedEnd))
+  engine.on('progress', () => {
+    if (engine.isSwitching) return
+    progress.setBuffered(engine.bufferedEnd)
+  })
 
   // 3b. Hidden IFrame fallback -> player / progress. Wired like the engine, so a track that fell
   //     back to the iframe drives the same status, loading state, seek bar and duration a direct
@@ -146,12 +165,16 @@ export function initAudio() {
   youtubeAudio.on('ended', youtubeHandlers.ended)
   youtubeAudio.on('error', youtubeHandlers.error)
   youtubeAudio.on('timeupdate', () => {
+    // A detached iframe emits nothing useful: never let a stale tick overwrite the new track's time.
+    if (youtubeAudio.activeVideoId === null) return
+    notePlaybackProgress(youtubeAudio.currentTime)
     progress.setTime(youtubeAudio.currentTime)
-    if (youtubeAudio.activeVideoId !== null) syncPosition()
+    syncPosition()
   })
   youtubeAudio.on('duration', () => {
-    progress.setDuration(youtubeAudio.duration)
-    usePlayer.getState().handlePlaybackDuration(youtubeAudio.duration)
+    if (usePlayer.getState().handlePlaybackDuration(youtubeAudio.duration)) {
+      progress.setDuration(youtubeAudio.duration)
+    }
   })
 
   // 4. Media Session: lock-screen buttons call the SAME store actions as the UI. The ±10s skip
@@ -181,6 +204,8 @@ export function initAudio() {
   // 5. Build the shared Web Audio graph (equalizer + sleep-timer fade) from the first real play,
   //    which is also a user gesture the AudioContext can resume from.
   engine.on('play', () => void activateAudioGraph())
+  engine.on('playing', () => notePlaybackProgress(engine.currentTime))
+  youtubeAudio.on('playing', () => notePlaybackProgress(youtubeAudio.currentTime))
 
   // 6. Store -> Media Session (metadata on track change, state on status change). Sync the restored
   //    track once up front so the lock screen has metadata before the next track change.

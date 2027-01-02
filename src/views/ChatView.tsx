@@ -33,15 +33,32 @@ import {
   ImageIcon,
   SendIcon,
   SparkleIcon,
+  UserIcon,
 } from '@/components/icons-extra'
-import { AppleEmoji } from '@/components/chat/AppleEmoji'
+import { AppleEmoji, EmojiText } from '@/components/chat/AppleEmoji'
+import { hasEmoji } from '@/components/chat/emojiText'
 import { EmojiPicker } from '@/components/chat/EmojiPicker'
+import { Toast, ToastViewport } from '@/components/ui/Toast'
 import { QUICK_REACTIONS } from '@/components/chat/emojiData'
 import { MessageText, PreviewText } from '@/components/chat/MessageText'
 import { PartnerInfoModal } from '@/components/chat/PartnerInfoModal'
 import { VoiceWaveform } from '@/components/chat/VoiceWaveform'
+import { SharedStage } from '@/components/chat/SharedStage'
+import { ImageLightbox } from '@/components/chat/ImageLightbox'
+import { ChatHeaderMenu } from '@/components/chat/ChatHeaderMenu'
+import { ChatWallpaperModal } from '@/components/chat/ChatWallpaperModal'
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog'
+import { ChatWelcomeSticker } from '@/components/chat/ChatWelcomeSticker'
+import { ChatTabs, type ChatTab } from '@/components/chat/ChatTabs'
+import { FriendsPanel } from '@/components/chat/FriendsPanel'
+import { GroupsPanel } from '@/components/chat/GroupsPanel'
+import { GroupChatRoom } from '@/components/chat/GroupChatRoom'
+import { fetchMyGroups, type ChatGroup } from '@/services/groups'
+import { useChatTyping } from '@/hooks/useChatTyping'
+import { useListenTogether } from '@/hooks/useListenTogether'
+import { useSharedSession } from '@/hooks/useSharedSession'
 import { Artwork } from '@/components/player/Artwork'
-import { ActiveBadgeMark, PremiumBadge } from '@/components/premium/PremiumBadge'
+import { ActiveBadgeMark } from '@/components/premium/PremiumBadge'
 import { ProfileAvatar } from '@/components/profile/ProfileAvatar'
 import { blobToDataUrl, resizeCoverImage } from '@/services/audioMeta'
 import { analyzeVoicePeaks, WAVE_BAR_COUNT } from '@/services/voiceWaveform'
@@ -49,6 +66,7 @@ import { searchPublicProfiles } from '@/services/profiles'
 import {
   CHAT_PRESENCE_TTL_MS,
   deleteChatMessages,
+  deleteConversationMessages,
   editChatMessage,
   fetchChatMessages,
   fetchPresence,
@@ -63,8 +81,17 @@ import { useT, type TKey, type Translator } from '@/lib/i18n'
 import { useAuth } from '@/store/auth'
 import { useChat, type ChatMessage, type ChatMessageStatus } from '@/store/chat'
 import { usePlayer } from '@/store/player'
-import { useActiveBadge, usePremium } from '@/store/premium'
+import { usePremium } from '@/store/premium'
 import { useUi } from '@/store/ui'
+import type { Track } from '@/data/types'
+import {
+  DEFAULT_CHAT_WALLPAPER,
+  chatWallpaperClass,
+  chatWallpaperStyle,
+  readChatWallpaper,
+  writeChatWallpaper,
+  type ChatWallpaper,
+} from '@/services/chatWallpaper'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 const MENU_WIDTH = 240
@@ -79,10 +106,41 @@ const RECORDING_BARS: readonly number[] = [
   0.9, 0.5, 0.35, 0.75, 0.6, 0.95, 0.45, 0.7, 0.55, 0.85, 0.4, 0.65,
 ]
 const DAY_MS = 24 * 60 * 60 * 1000
+const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return `m-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** Normalize a stream source for matching shared cards with the resolved player track. */
+function normalizeTrackSource(src: string | undefined): string {
+  if (!src) return ''
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    const url = new URL(src, base)
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, '')
+  } catch {
+    return src.split(/[?#]/)[0].replace(/\/+$/, '')
+  }
+}
+
+/** Match by track ID, normalized audio source, or artist/title with a close duration. */
+function samePlaybackTrack(
+  a: Track | null | undefined,
+  b: Track | null | undefined,
+): boolean {
+  if (!a || !b) return false
+  if (a.id && b.id && a.id === b.id) return true
+  const sourceA = normalizeTrackSource(a.src)
+  const sourceB = normalizeTrackSource(b.src)
+  if (sourceA && sourceB && sourceA === sourceB) return true
+  const key = (track: Track) =>
+    `${track.artist.trim().toLowerCase()}::${track.title.trim().toLowerCase()}`
+  if (key(a) !== key(b)) return false
+  const durationA = a.duration ?? 0
+  const durationB = b.duration ?? 0
+  return !durationA || !durationB || Math.abs(durationA - durationB) <= 2
 }
 
 function messageTime(at: number): string {
@@ -191,65 +249,26 @@ function UnreadDivider({ label }: { label: string }) {
   )
 }
 
-/** Dark pill toast with a countdown bar and optional Undo action. */
-function ToastPill({
-  text,
-  undoLabel,
-  onUndo,
-  onDismiss,
-  ms,
-}: {
-  text: string
-  undoLabel?: string
-  onUndo?: () => void
-  onDismiss: () => void
-  ms: number
-}) {
-  const barRef = useRef<HTMLSpanElement>(null)
-  const dismissRef = useRef(onDismiss)
-
-  useEffect(() => {
-    dismissRef.current = onDismiss
-  }, [onDismiss])
-
-  useEffect(() => {
-    const el = barRef.current
-    let raf = 0
-    const start = performance.now()
-    const tick = (now: number) => {
-      const progress = Math.min(1, Math.max(0, (now - start) / ms))
-      if (el) el.style.transform = `scaleX(${1 - progress})`
-      if (progress < 1) raf = requestAnimationFrame(tick)
-      else dismissRef.current()
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [ms])
-
-  return (
-    <div
-      role="status"
-      className="animate-fade pointer-events-auto relative min-w-0 max-w-full overflow-hidden rounded-full border border-line bg-raised/95 text-sm text-fg shadow-2xl backdrop-blur-xl"
-    >
-      <div className="flex min-w-0 items-center gap-3 px-4 py-2.5">
-        <span className="min-w-0 truncate">{text}</span>
-        {onUndo && undoLabel && (
-          <button
-            type="button"
-            onClick={onUndo}
-            className="shrink-0 rounded-full px-2 py-0.5 text-sm font-medium text-accent transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
-          >
-            {undoLabel}
-          </button>
-        )}
+/** Chat image with a clean placeholder when the browser cannot decode the source. */
+function MessageImage({ src, alt }: { src: string; alt: string }) {
+  const t = useT()
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex aspect-[4/3] w-full items-center justify-center rounded-xl bg-fg/[0.04] px-3 text-center text-xs text-dim">
+        {t('chat.imageLoadFailed')}
       </div>
-      <span
-        ref={barRef}
-        aria-hidden="true"
-        className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-accent/70"
-        style={{ transform: 'scaleX(1)' }}
-      />
-    </div>
+    )
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+      className="aspect-[4/3] w-full rounded-xl object-cover"
+    />
   )
 }
 
@@ -262,15 +281,20 @@ function ToastPill({
 export function ChatView() {
   const t = useT()
   const selfPremium = usePremium((s) => s.active)
-  const ownBadge = useActiveBadge()
   const currentTrack = usePlayer((s) => s.current)
   const playerStatus = usePlayer((s) => s.status)
   const threads = useChat((s) => s.threads)
   const presenceMap = useChat((s) => s.presence)
   const readAtMap = useChat((s) => s.readAt)
+  const clearedAtMap = useChat((s) => s.clearedAt)
 
   const userId = useAuth((s) => s.userId)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [chatTab, setChatTab] = useState<ChatTab>('direct')
+  const [selectedGroup, setSelectedGroup] = useState<ChatGroup | null>(null)
+  const [groups, setGroups] = useState<ChatGroup[]>([])
+  const [groupsReloadKey, setGroupsReloadKey] = useState(0)
+  const threadOpen = selectedId !== null || selectedGroup !== null
   const [query, setQuery] = useState('')
   const [infoOpen, setInfoOpen] = useState(false)
   const [partners, setPartners] = useState<ChatPartner[]>([])
@@ -288,8 +312,28 @@ export function ChatView() {
         p.name.toLowerCase().includes(trimmedQuery) || p.handle.toLowerCase().includes(trimmedQuery),
     )
   }, [partners, trimmedQuery])
-  const messages: ChatMessage[] = selectedId ? (threads[selectedId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES
+  const rawMessages: ChatMessage[] = selectedId ? (threads[selectedId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES
+  const messages = useMemo(() => {
+    if (!selectedId) return EMPTY_MESSAGES
+    const cutoff = clearedAtMap?.[selectedId] ?? 0
+    return cutoff > 0 ? rawMessages.filter((message) => message.createdAt > cutoff) : rawMessages
+  }, [selectedId, rawMessages, clearedAtMap])
   const canChat = selfPremium && partner !== null
+  const { partner: listenPartner } = useListenTogether(
+    userId,
+    canChat && selectedId ? selectedId : null,
+    Boolean(userId && canChat && selectedId),
+  )
+  const session = useSharedSession(
+    userId,
+    canChat && selectedId ? selectedId : null,
+    Boolean(userId && canChat && selectedId),
+  )
+  const { partnerTyping, notifyTyping, stopTyping } = useChatTyping(
+    userId,
+    canChat && selectedId ? selectedId : null,
+    Boolean(userId && canChat && selectedId),
+  )
 
   const [text, setText] = useState('')
   const [pendingImage, setPendingImage] = useState<string | null>(null)
@@ -297,6 +341,7 @@ export function ChatView() {
   const [recording, setRecording] = useState(false)
   const [recElapsed, setRecElapsed] = useState(0)
   const [emojiOpen, setEmojiOpen] = useState(false)
+  const [inputScroll, setInputScroll] = useState(0)
   const [replyTo, setReplyTo] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ msgId: string; x: number; y: number; selectedText: string } | null>(null)
@@ -326,11 +371,27 @@ export function ChatView() {
   const [voiceDur, setVoiceDur] = useState(0)
   const [voiceRate, setVoiceRate] = useState(1)
   const [voicePositions, setVoicePositions] = useState<Record<string, number>>({})
+  const [pendingVoice, setPendingVoice] = useState<{
+    dataUrl: string
+    duration: number
+    peaks?: number[]
+  } | null>(null)
+  const [previewPlaying, setPreviewPlaying] = useState(false)
+  const [previewTime, setPreviewTime] = useState(0)
+  const [listenTick, setListenTick] = useState(() => Date.now())
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null)
+  const [wallpaper, setWallpaper] = useState<ChatWallpaper>(DEFAULT_CHAT_WALLPAPER)
+  const [wallpaperOpen, setWallpaperOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'clear' | 'delete' | null>(null)
+  const [confirmDeleteForBoth, setConfirmDeleteForBoth] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [confirmError, setConfirmError] = useState<TKey | null>(null)
 
   // Refs.
   const toastSeqRef = useRef(0)
   const draftsRef = useRef<Record<string, string>>({})
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
   const voiceIdRef = useRef<string | null>(null)
   const voiceRateRef = useRef(1)
   const voicePositionsRef = useRef<Record<string, number>>({})
@@ -349,6 +410,7 @@ export function ChatView() {
   const threadRef = useRef<HTMLDivElement>(null)
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const menuRef = useRef<HTMLDivElement>(null)
+  const lastMenuMsgRef = useRef<string | null>(null)
   const pinCursorRef = useRef(0)
   const stickToBottomRef = useRef(true)
   const prevThreadRef = useRef<{ id: string | null; count: number; lastId: string | undefined }>({
@@ -433,13 +495,30 @@ export function ChatView() {
     setVoiceDur(0)
   }, [])
 
+  const stopPreview = useCallback(() => {
+    const el = previewAudioRef.current
+    if (el) {
+      el.ontimeupdate = null
+      el.onloadedmetadata = null
+      el.onplay = null
+      el.onpause = null
+      el.onended = null
+      el.onerror = null
+      el.pause()
+      previewAudioRef.current = null
+    }
+    setPreviewPlaying(false)
+    setPreviewTime(0)
+  }, [])
+
   const toggleVoice = (msg: ChatMessage) => {
     if (!msg.voice) return
+    stopPreview()
     const activeAudio = audioRef.current
     if (voiceIdRef.current === msg.id && activeAudio) {
       if (activeAudio.paused) {
         usePlayer.getState().pause()
-        void activeAudio.play().catch(() => undefined)
+        void activeAudio.play().catch(() => setError('chat.voicePlayFailed'))
       } else {
         activeAudio.pause()
       }
@@ -504,6 +583,7 @@ export function ChatView() {
         voiceIdRef.current = null
         setVoiceId(null)
         setVoicePlaying(false)
+        setError('chat.voicePlayFailed')
       }
     }
     // Pause the main music player so only the voice note is audible.
@@ -516,6 +596,7 @@ export function ChatView() {
         setVoicePlaying(false)
       }
       pendingSeekRef.current = null
+      setError('chat.voicePlayFailed')
     })
   }
 
@@ -530,7 +611,7 @@ export function ChatView() {
       setVoiceTime(audio.currentTime)
       if (audio.paused) {
         usePlayer.getState().pause()
-        void audio.play().catch(() => undefined)
+        void audio.play().catch(() => setError('chat.voicePlayFailed'))
       }
       return
     }
@@ -544,6 +625,64 @@ export function ChatView() {
     voiceRateRef.current = next
     setVoiceRate(next)
     if (audioRef.current) audioRef.current.playbackRate = next
+    if (previewAudioRef.current) previewAudioRef.current.playbackRate = next
+  }
+
+  const togglePreview = () => {
+    const pv = pendingVoice
+    if (!pv) return
+    const active = previewAudioRef.current
+    if (active) {
+      if (active.paused) {
+        usePlayer.getState().pause()
+        void active.play().catch(() => setPreviewPlaying(false))
+      } else {
+        active.pause()
+      }
+      return
+    }
+    stopVoice()
+    const el = new Audio(pv.dataUrl)
+    el.playbackRate = voiceRateRef.current
+    previewAudioRef.current = el
+    el.ontimeupdate = () => setPreviewTime(el.currentTime)
+    el.onloadedmetadata = () => {
+      if (Number.isFinite(el.duration) && el.duration > 0) setPreviewTime(Math.min(el.currentTime, el.duration))
+    }
+    el.onplay = () => {
+      setPreviewPlaying(true)
+      usePlayer.getState().pause()
+    }
+    el.onpause = () => setPreviewPlaying(false)
+    el.onended = () => {
+      setPreviewPlaying(false)
+      setPreviewTime(0)
+      if (previewAudioRef.current === el) previewAudioRef.current = null
+    }
+    el.onerror = () => {
+      setPreviewPlaying(false)
+      if (previewAudioRef.current === el) previewAudioRef.current = null
+      setError('chat.voicePlayFailed')
+    }
+    usePlayer.getState().pause()
+    void el.play().catch(() => {
+      setPreviewPlaying(false)
+      if (previewAudioRef.current === el) previewAudioRef.current = null
+      setError('chat.voicePlayFailed')
+    })
+  }
+
+  const discardPreview = () => {
+    stopPreview()
+    setPendingVoice(null)
+  }
+
+  const sendPendingVoice = () => {
+    if (!pendingVoice || !canChat) return
+    stopTyping()
+    stopPreview()
+    push({ kind: 'voice', voice: pendingVoice })
+    setPendingVoice(null)
   }
 
   const cleanupRecorder = useCallback(() => {
@@ -579,7 +718,8 @@ export function ChatView() {
     }
   }, [emojiOpen])
 
-  // Close the message action menu on Escape or resize.
+  // Close the message action menu on Escape or resize. Focus moves to the first action on open
+  // and returns to the message that opened it on close, so keyboard users never lose their place.
   useEffect(() => {
     if (!menu) return
     const onKey = (e: KeyboardEvent) => {
@@ -593,6 +733,22 @@ export function ChatView() {
       window.removeEventListener('resize', onResize)
     }
   }, [menu, closeMenu])
+
+  useEffect(() => {
+    if (menu) {
+      lastMenuMsgRef.current = menu.msgId
+      if (!menuPos || !menuRef.current) return
+      if (menuRef.current.contains(document.activeElement)) return
+      const first = menuRef.current.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
+      first?.focus({ preventScroll: true })
+      return
+    }
+    const id = lastMenuMsgRef.current
+    if (!id) return
+    lastMenuMsgRef.current = null
+    const host = messageRefs.current[id]
+    if (host?.isConnected) host.focus({ preventScroll: true })
+  }, [menu, menuPos])
 
   // Refresh the presence clock often enough to drop a stale heartbeat to Offline quickly.
   useEffect(() => {
@@ -645,7 +801,7 @@ export function ChatView() {
   // Track the visual viewport while a thread is open (mobile keyboard / browser chrome). The shell
   // follows it, and when the reader was at the bottom the thread stays pinned to the newest message.
   useEffect(() => {
-    if (!selectedId) return
+    if (!threadOpen) return
     const vv = typeof window !== 'undefined' ? window.visualViewport : null
     let raf = 0
     const apply = () => {
@@ -679,7 +835,7 @@ export function ChatView() {
       window.removeEventListener('resize', apply)
       window.removeEventListener('orientationchange', apply)
     }
-  }, [selectedId])
+  }, [threadOpen])
 
   // Load the conversation from the server when a partner is opened, then keep it reconciled while
   // the thread stays open. Polling is a safety net for missed realtime events and reconnects;
@@ -692,7 +848,9 @@ export function ChatView() {
       void fetchChatMessages(userId, selectedId)
         .then((rows) => {
           if (cancelled) return
-          useChat.getState().replaceServerMessages(selectedId, rows)
+          const cutoff = useChat.getState().clearedAt?.[selectedId] ?? 0
+          const visible = cutoff > 0 ? rows.filter((message) => message.createdAt > cutoff) : rows
+          useChat.getState().replaceServerMessages(selectedId, visible)
         })
         .catch((err) => console.warn('[chat] could not load messages', err))
     }
@@ -711,10 +869,10 @@ export function ChatView() {
     }
   }, [selectedId, userId])
 
-  // Tell the shell when a direct thread is open so the mobile bottom nav slides away.
+  // Tell the shell when a direct or group thread is open so the mobile bottom nav slides away.
   useEffect(() => {
-    useUi.getState().setChatThreadOpen(selectedId !== null)
-  }, [selectedId])
+    useUi.getState().setChatThreadOpen(threadOpen)
+  }, [threadOpen])
 
   useEffect(
     () => () => {
@@ -732,8 +890,9 @@ export function ChatView() {
       }
       cleanupRecorder()
       stopVoice()
+      stopPreview()
     },
-    [cleanupRecorder, stopVoice],
+    [cleanupRecorder, stopVoice, stopPreview],
   )
 
   // Remember the draft of the current conversation while the composer is not editing a message.
@@ -765,6 +924,30 @@ export function ChatView() {
     }
     return count
   }, [selectedId, readAtMap, messages])
+
+  // Unread incoming count per conversation for the sidebar list; clears when the thread is opened
+  // or scrolled to the bottom and updates immediately from realtime/store changes.
+  const unreadByPartner = useMemo(() => {
+    const out: Record<string, number> = {}
+    for (const [id, list] of Object.entries(threads)) {
+      const since = readAtMap?.[id] ?? 0
+      let count = 0
+      for (let i = list.length - 1; i >= 0; i--) {
+        const message = list[i]
+        if (message.from === 'them' && message.createdAt > since) count += 1
+      }
+      if (count > 0) out[id] = count
+    }
+    return out
+  }, [threads, readAtMap])
+
+  const liveUnreadId = useMemo(() => {
+    if (!selectedId || nearBottom) return null
+    const since = readAtMap?.[selectedId] ?? 0
+    const first = messages.find((message) => message.from === 'them' && message.createdAt > since)
+    return first?.id ?? null
+  }, [selectedId, nearBottom, readAtMap, messages])
+  const newMessageId = liveUnreadId ?? unreadDividerId
 
   const matches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -857,10 +1040,19 @@ export function ChatView() {
     }
   }, [selectedId, messages, lastMessageId, markReadRemote])
 
-  // When the main music player starts, stop any voice note so only one source is audible.
+  // When the main music player starts, stop any voice note or preview so only one source is audible.
   useEffect(() => {
-    if (playerStatus === 'playing' && audioRef.current) stopVoice()
-  }, [playerStatus, stopVoice])
+    if (playerStatus !== 'playing') return
+    if (audioRef.current) stopVoice()
+    if (previewAudioRef.current) stopPreview()
+  }, [playerStatus, stopVoice, stopPreview])
+
+  // Tick once a second while the partner shares a Listen Together state so progress stays live.
+  useEffect(() => {
+    if (!listenPartner) return
+    const timer = window.setInterval(() => setListenTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [listenPartner])
 
   const saveDraft = useCallback((partnerId: string) => {
     if (editingId) return
@@ -877,10 +1069,19 @@ export function ChatView() {
 
   const openPartner = (item: ChatPartner) => {
     const id = item.id
+    stopTyping()
     if (selectedId) saveDraft(selectedId)
     stopVoice()
+    stopPreview()
+    setLightbox(null)
+    setPendingVoice(null)
     setError(null)
     setInfoOpen(false)
+    setWallpaperOpen(false)
+    setConfirmAction(null)
+    setConfirmDeleteForBoth(false)
+    setConfirmError(null)
+    setWallpaper(readChatWallpaper(id))
     resetComposer()
     setPendingImage(null)
     setSelectedIds(new Set())
@@ -889,7 +1090,8 @@ export function ChatView() {
     stickToBottomRef.current = true
     // Find the first unread incoming message for the divider, then mark the thread read.
     const state = useChat.getState()
-    const list = state.threads[id] ?? []
+    const cutoff = state.clearedAt?.[id] ?? 0
+    const list = (state.threads[id] ?? []).filter((message) => message.createdAt > cutoff)
     const since = state.readAt?.[id] ?? 0
     const firstUnread = list.find((message) => message.from === 'them' && message.createdAt > since)
     setUnreadDividerId(firstUnread ? firstUnread.id : null)
@@ -902,10 +1104,19 @@ export function ChatView() {
   }
 
   const closeThread = () => {
+    stopTyping()
     if (selectedId) saveDraft(selectedId)
     stopVoice()
+    stopPreview()
+    setLightbox(null)
+    setPendingVoice(null)
     setError(null)
     setInfoOpen(false)
+    setWallpaperOpen(false)
+    setConfirmAction(null)
+    setConfirmDeleteForBoth(false)
+    setConfirmError(null)
+    setWallpaper(DEFAULT_CHAT_WALLPAPER)
     resetComposer()
     setSelectedIds(new Set())
     closeSearch()
@@ -913,6 +1124,53 @@ export function ChatView() {
     setNearBottom(true)
     setSelectedPartner(null)
     setSelectedId(null)
+  }
+
+  // Groups: keep the selected group and tab counts fresh without closing the active room.
+  useEffect(() => {
+    if (!userId) return
+    let cancelled = false
+    void fetchMyGroups(userId)
+      .then((list) => {
+        if (!cancelled) setGroups(list)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [userId, groupsReloadKey])
+
+  const handleGroupsLoaded = useCallback((list: ChatGroup[]) => {
+    setGroups(list)
+  }, [])
+
+  const handleGroupChange = useCallback((next: ChatGroup) => {
+    setSelectedGroup((prev) => (prev && prev.id === next.id ? next : prev))
+    setGroups((prev) => prev.map((item) => (item.id === next.id ? next : item)))
+  }, [])
+
+  const handleGroupRemoved = useCallback((groupId: string) => {
+    setSelectedGroup((prev) => (prev && prev.id === groupId ? null : prev))
+    setGroups((prev) => prev.filter((item) => item.id !== groupId))
+    setGroupsReloadKey((key) => key + 1)
+  }, [])
+
+  const changeChatTab = (tab: ChatTab) => {
+    setChatTab(tab)
+    setSelectedGroup(null)
+    if (tab !== 'direct' && selectedId) closeThread()
+  }
+
+  const openGroup = (group: ChatGroup) => {
+    if (selectedId) closeThread()
+    setSelectedGroup(group)
+  }
+
+  const openDirectFriend = (item: ChatPartner) => {
+    setSelectedGroup(null)
+    setChatTab('direct')
+    closeThread()
+    openPartner(item)
   }
 
   // Add a pending message locally, then persist it. A failed send stays visible as failed and can
@@ -963,6 +1221,8 @@ export function ChatView() {
 
   const startRecording = async () => {
     if (!canChat || recording) return
+    stopPreview()
+    setPendingVoice(null)
     setError(null)
     try {
       if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -1029,19 +1289,14 @@ export function ChatView() {
           setError('chat.recordFailed')
           return
         }
-        const id = newId()
         const target = partnerIdRef.current
         void blobToDataUrl(blob)
           .then(async (dataUrl) => {
             if (!target) return
             const peaks = await analyzeVoicePeaks(blob, WAVE_BAR_COUNT)
-            deliverMessage(target, {
-              id,
-              from: 'me',
-              kind: 'voice',
-              voice: { dataUrl, duration, ...(peaks ? { peaks } : {}) },
-              createdAt: Date.now(),
-            })
+            stopPreview()
+            setPreviewTime(0)
+            setPendingVoice({ dataUrl, duration, ...(peaks ? { peaks } : {}) })
           })
           .catch(() => setError('chat.recordFailed'))
       }
@@ -1077,17 +1332,34 @@ export function ChatView() {
   const onPickImage = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file || !file.type.startsWith('image/')) return
+    if (!file) return
     setError(null)
-    const resized = await resizeCoverImage(file, 900)
-    const dataUrl = resized ? await blobToDataUrl(resized) : null
-    if (dataUrl) setPendingImage(dataUrl)
-    else setError('chat.sendFailed')
+    if (!file.type.startsWith('image/')) {
+      setError('chat.imageFailed')
+      return
+    }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+      setError('chat.imageTooLarge')
+      return
+    }
+    try {
+      const resized = await resizeCoverImage(file, 900)
+      const dataUrl = resized ? await blobToDataUrl(resized) : null
+      if (dataUrl) setPendingImage(dataUrl)
+      else setError('chat.imageFailed')
+    } catch {
+      setError('chat.imageFailed')
+    }
   }
 
   const sendCurrent = () => {
     if (!canChat || !selectedId) return
+    stopTyping()
     const trimmed = text.trim()
+    if (pendingVoice && !pendingImage && !trimmed) {
+      sendPendingVoice()
+      return
+    }
     if (editingId) {
       if (!trimmed || !userId) return
       const target = messages.find((item) => item.id === editingId)
@@ -1170,10 +1442,12 @@ export function ChatView() {
   }
 
   const canSend = text.trim().length > 0 || pendingImage !== null
+  const textHasEmoji = hasEmoji(text)
 
   const shareTrack = () => {
     if (!canChat || !currentTrack) return
     stopVoice()
+    stopPreview()
     push({ kind: 'track', track: { ...currentTrack } })
     stickToBottomRef.current = true
   }
@@ -1181,7 +1455,13 @@ export function ChatView() {
   const playSharedTrack = (msg: ChatMessage) => {
     if (!msg.track) return
     stopVoice()
-    usePlayer.getState().playQueue([msg.track], 0, { type: 'library' })
+    stopPreview()
+    const player = usePlayer.getState()
+    if (samePlaybackTrack(player.current, msg.track)) {
+      player.togglePlay()
+      return
+    }
+    player.playQueue([msg.track], 0, { type: 'library' })
   }
 
   const previewOf = (msg: ChatMessage): string => {
@@ -1325,13 +1605,17 @@ export function ChatView() {
       setText(draftsRef.current[partnerId] ?? '')
     }
     closeMenu()
-    const restoreLocal = () => useChat.getState().insertMessageAt(partnerId, msg, index < 0 ? 0 : index)
+    let restored = false
+    const restoreLocal = () => {
+      if (restored) return
+      restored = true
+      useChat.getState().insertMessageAt(partnerId, msg, index < 0 ? 0 : index)
+    }
     const remote = onServer ? deleteChatMessages([msg.id]) : Promise.resolve()
     void remote.catch((err) => {
       console.warn('[chat] delete failed', err)
       restoreLocal()
       setError('chat.deleteFailed')
-      showToast(t('chat.deleteFailed'))
     })
     showToast(
       t('chat.deleted'),
@@ -1391,7 +1675,10 @@ export function ChatView() {
       .filter((item) => item.message.status !== 'pending' && item.message.status !== 'failed')
       .map((item) => item.message.id)
     const mineAll = snapshot.every((item) => item.message.from === 'me')
+    let restored = false
     const restoreLocal = () => {
+      if (restored) return
+      restored = true
       for (const item of snapshot) useChat.getState().insertMessageAt(partnerId, item.message, item.index)
     }
     const remote = serverIds.length > 0 ? deleteChatMessages(serverIds) : Promise.resolve()
@@ -1399,7 +1686,6 @@ export function ChatView() {
       console.warn('[chat] bulk delete failed', err)
       restoreLocal()
       setError('chat.deleteFailed')
-      showToast(t('chat.deleteFailed'))
     })
     showToast(
       t('chat.bulkDeleted', { n: snapshot.length }),
@@ -1464,6 +1750,7 @@ export function ChatView() {
     if (!el) return
     stickToBottomRef.current = true
     setNearBottom(true)
+    setUnreadDividerId(null)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     if (selectedId) {
       const state = useChat.getState()
@@ -1498,11 +1785,134 @@ export function ChatView() {
     return { online: false, label: t('chat.lastSeenRecently') }
   }, [partner, presenceMap, t, nowTick])
 
+  // Listen Together: derive the partner's live position from their latest broadcast and allow one-tap join.
+  const listenTrack = listenPartner?.track ?? null
+  const listenDuration =
+    listenTrack && typeof listenTrack.duration === 'number' && listenTrack.duration > 0
+      ? listenTrack.duration
+      : 0
+  const listenElapsed = listenPartner
+    ? Math.max(
+        0,
+        listenPartner.position +
+          (listenPartner.playing ? Math.max(0, (listenTick - listenPartner.receivedAt) / 1000) : 0),
+      )
+    : 0
+  const listenPos = listenDuration > 0 ? Math.min(listenDuration, listenElapsed) : listenElapsed
+  const listenSame = Boolean(listenTrack && currentTrack?.id === listenTrack.id)
+  const joinListen = () => {
+    if (!listenPartner || !listenTrack) return
+    stopVoice()
+    stopPreview()
+    const player = usePlayer.getState()
+    const wasSame = player.current?.id === listenTrack.id
+    if (!wasSame) player.playQueue([listenTrack], 0, { type: 'library' })
+    const apply = () => {
+      try {
+        const active = usePlayer.getState()
+        if (active.current?.id !== listenTrack.id) return
+        if (listenPartner.playing && active.status !== 'playing') active.play()
+        if (listenPos > 0) active.seek(listenPos)
+      } catch {
+        // Best-effort sync; playback still continues if the seek fails.
+      }
+    }
+    if (wasSame) apply()
+    else window.setTimeout(apply, 350)
+  }
+
+  const toggleStage = () => {
+    if (session.open) {
+      session.closeStage()
+      return
+    }
+    stopVoice()
+    stopPreview()
+    session.openStage()
+  }
+
+  const scrollToFirst = () => {
+    const el = threadRef.current
+    if (!el || messages.length === 0) return
+    stickToBottomRef.current = false
+    setNearBottom(false)
+    el.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const applyWallpaper = (next: ChatWallpaper): boolean => {
+    if (!selectedId) {
+      setWallpaper(next)
+      return true
+    }
+    const previous = wallpaper
+    const saved = writeChatWallpaper(selectedId, next)
+    if (!saved) {
+      // Storage quota or blocked storage: keep the previous working wallpaper instead of a
+      // session-only change the user thinks was saved.
+      setWallpaper(previous)
+      return false
+    }
+    setWallpaper(next)
+    return true
+  }
+
+  const runConfirm = async () => {
+    const action = confirmAction
+    const partnerId = selectedId
+    if (!action || !partnerId || confirmBusy) return
+    if (confirmDeleteForBoth && !userId) {
+      setConfirmError(action === 'clear' ? 'chat.clearFailed' : 'chat.deleteChatFailed')
+      return
+    }
+    const applyDone = () => {
+      const cutoff = Date.now()
+      useChat.getState().setClearedAt(partnerId, cutoff)
+      if (action === 'clear') {
+        useChat.getState().clearThread(partnerId)
+        setUnreadDividerId(null)
+        setSelectedIds(new Set())
+        resetComposer()
+        closeSearch()
+        setPendingImage(null)
+        setPendingVoice(null)
+        setText('')
+        showToast(t(confirmDeleteForBoth ? 'chat.cleared' : 'chat.clearedForMe'))
+      } else {
+        useChat.getState().deleteThread(partnerId)
+        setPartners((prev) => prev.filter((item) => item.id !== partnerId))
+        setPendingImage(null)
+        setText('')
+        closeThread()
+        delete draftsRef.current[partnerId]
+        showToast(t(confirmDeleteForBoth ? 'chat.chatDeleted' : 'chat.deletedForMe'))
+      }
+      setConfirmAction(null)
+      setConfirmDeleteForBoth(false)
+    }
+    if (!confirmDeleteForBoth) {
+      setConfirmError(null)
+      applyDone()
+      return
+    }
+    setConfirmBusy(true)
+    setConfirmError(null)
+    try {
+      if (!userId) throw new Error('Cloud is not configured')
+      await deleteConversationMessages(userId, partnerId)
+      applyDone()
+    } catch (err) {
+      console.warn('[chat] conversation delete failed', err)
+      setConfirmError(action === 'clear' ? 'chat.clearFailed' : 'chat.deleteChatFailed')
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
   const renderMessage = (
     msg: ChatMessage,
-    options: { grouped: boolean; showMeta: boolean; highlight: string; spacingClass: string },
+    options: { grouped: boolean; highlight: string; spacingClass: string },
   ) => {
-    const { showMeta, highlight, spacingClass } = options
+    const { highlight, spacingClass } = options
     const mine = msg.from === 'me'
     const selected = selectedIds.has(msg.id)
     const bubbleTone = mine
@@ -1588,16 +1998,21 @@ export function ChatView() {
 
     let body
     if (msg.kind === 'track' && msg.track) {
+      const trackActive = samePlaybackTrack(currentTrack, msg.track)
+      const trackPlaying = trackActive && playerStatus === 'playing'
+      const trackLabel = trackPlaying ? t('chat.pauseTrack') : t('chat.playTrack')
       body = (
         <button
           type="button"
           onClick={() => playSharedTrack(msg)}
-          aria-label={`${t('chat.playTrack')}: ${msg.track.title}`}
+          aria-label={`${trackLabel}: ${msg.track.title}`}
+          title={`${trackLabel}: ${msg.track.title}`}
+          aria-pressed={trackPlaying}
           className={`group flex min-w-0 max-w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 ${
             mine
               ? 'border-accent/30 bg-accent/[0.14] hover:bg-accent/20'
               : 'border-line/80 bg-raised hover:bg-raised-2'
-          } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
+          } ${trackActive ? 'ring-1 ring-accent/45' : ''} ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(18rem, 80vw)' }}
         >
           <Artwork track={msg.track} className="h-12 w-12 shrink-0" />
@@ -1611,12 +2026,18 @@ export function ChatView() {
               {msg.track.duration ? ` · ${formatTime(msg.track.duration)}` : ''}
             </span>
           </span>
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-transform duration-150 group-hover:scale-105 group-active:scale-95 motion-reduce:transition-none">
-            <PlayIcon size={15} />
+          <span
+            aria-hidden="true"
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-transform duration-150 group-hover:scale-105 group-active:scale-95 motion-reduce:transition-none ${
+              trackActive ? 'ring-2 ring-accent/25' : ''
+            }`}
+          >
+            {trackPlaying ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
           </span>
         </button>
       )
     } else if (msg.kind === 'image' && msg.image) {
+      const imageSrc = msg.image
       body = (
         <div
           className={`min-w-0 overflow-hidden rounded-2xl border p-1.5 ${
@@ -1624,13 +2045,18 @@ export function ChatView() {
           } ${flashing ? 'ring-2 ring-accent/60' : ''}`}
           style={{ width: 'min(16rem, 80vw)' }}
         >
-          <img
-            src={msg.image}
-            alt={t('chat.imageMessage')}
-            loading="lazy"
-            decoding="async"
-            className="aspect-[4/3] w-full rounded-xl object-cover"
-          />
+          <button
+            type="button"
+            onClick={() => setLightbox({ src: imageSrc, alt: t('chat.imageMessage') })}
+            aria-label={t('chat.openImage')}
+            className="group/image relative block w-full min-w-0 overflow-hidden rounded-xl bg-fg/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+          >
+            <MessageImage src={imageSrc} alt={t('chat.imageMessage')} />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-black/0 transition-colors group-hover/image:bg-black/10 motion-reduce:transition-none"
+            />
+          </button>
           {msg.text && (
             <div className="whitespace-pre-wrap break-words px-1.5 pb-1 pt-2 text-sm leading-snug [overflow-wrap:anywhere] text-fg">
               <MessageText text={msg.text} {...(highlight ? { highlight } : {})} />
@@ -1678,7 +2104,7 @@ export function ChatView() {
                     onClick={cycleVoiceRate}
                     aria-label={`${t('chat.voiceSpeed')}: ${speedLabel(voiceRate)}`}
                     title={t('chat.voiceSpeed')}
-                    className="tnum inline-flex h-5 items-center rounded-full border border-line bg-fg/[0.05] px-1.5 text-[10px] font-medium text-fg transition-colors hover:bg-fg/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                    className="tnum inline-flex h-5 items-center rounded-full border border-accent/45 bg-accent/15 px-1.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
                   >
                     {speedLabel(voiceRate)}
                   </button>
@@ -1711,6 +2137,17 @@ export function ChatView() {
           messageRefs.current[msg.id] = el
         }}
         {...messageHandlers}
+        tabIndex={selectMode ? 0 : -1}
+        onKeyDown={
+          selectMode
+            ? (e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault()
+                  toggleSelected(msg.id)
+                }
+              }
+            : undefined
+        }
         role={selectMode ? 'checkbox' : undefined}
         aria-checked={selectMode ? selected : undefined}
         aria-label={selectMode ? t('chat.selectMessage') : undefined}
@@ -1725,7 +2162,7 @@ export function ChatView() {
         }
         className={`flex min-w-0 flex-col gap-1 ${spacingClass} ${mine ? 'items-end' : 'items-start'}`}
       >
-        {showMeta && (
+        {(selectMode || msg.pinned) && (
           <div className="flex min-w-0 max-w-full items-center gap-1.5 px-0.5">
             {selectMode && (
               <span
@@ -1737,12 +2174,6 @@ export function ChatView() {
                 <CheckIcon size={10} />
               </span>
             )}
-            <span className="min-w-0 truncate text-[11px] font-medium text-dim">
-              {mine ? t('chat.you') : partner?.name}
-            </span>
-            {mine
-              ? ownBadge && <ActiveBadgeMark badge={ownBadge} />
-              : partner?.premium && partner.badge && <PremiumBadge id={partner.badge} />}
             {msg.pinned && <PinGlyph size={11} className="shrink-0 text-accent/80" />}
           </div>
         )}
@@ -1848,22 +2279,24 @@ export function ChatView() {
   const replyTarget = replyTo ? messages.find((item) => item.id === replyTo) : undefined
   const editingTarget = editingId ? messages.find((item) => item.id === editingId) : undefined
 
-  const threadShellStyle = selectedId
+  const threadShellStyle = threadOpen
     ? ({
         '--chat-vv-h': `${viewport.height}px`,
         '--chat-vv-top': `${viewport.top}px`,
       } as CSSProperties)
     : undefined
 
+  const totalDirectUnread = Object.values(unreadByPartner).reduce((sum, count) => sum + count, 0)
+
   return (
     <section
       className={`relative min-w-0 overflow-x-hidden ${
-        selectedId
-          ? 'chat-thread-shell md:static md:z-auto md:mx-auto md:block md:h-auto md:max-h-none md:max-w-4xl md:overflow-visible md:bg-transparent md:pb-10 md:pt-4'
-          : 'mx-auto max-w-4xl pb-10 pt-2 md:pt-4'
+        threadOpen
+          ? 'chat-thread-shell w-full md:static md:z-auto md:mx-auto md:block md:h-auto md:max-h-none md:overflow-visible md:bg-transparent md:pb-10 md:pt-4'
+          : 'mx-auto w-full pb-10 pt-2 md:pt-4'
       }`}
       style={threadShellStyle}
-      data-kb-open={selectedId && viewport.keyboard ? 'true' : undefined}
+      data-kb-open={threadOpen && viewport.keyboard ? 'true' : undefined}
       aria-label={t('chat.title')}
     >
       {/* Own Premium status banner, shown until Premium is active. */}
@@ -1891,35 +2324,29 @@ export function ChatView() {
 
       <div
         className={
-          selectedId
-            ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-0 md:grid md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)] md:gap-4'
-            : 'grid min-h-0 min-w-0 gap-4 md:h-[min(72dvh,660px)] md:min-h-[380px] md:grid-cols-[220px_minmax(0,1fr)]'
+          threadOpen
+            ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-0 md:grid md:h-[min(80dvh,780px)] md:min-h-[480px] md:grid-cols-[280px_minmax(0,1fr)] md:gap-5 lg:grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]'
+            : 'grid min-h-0 min-w-0 gap-4 md:h-[min(80dvh,780px)] md:min-h-[480px] md:grid-cols-[280px_minmax(0,1fr)] md:gap-5 lg:grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]'
         }
       >
-        {/* Partner list. Bounded height so many people scroll inside the card, never push the page down. */}
+        {/* Direct / Groups / Friends list. Bounded height so it scrolls inside the card. */}
         <aside
-          className={`h-[min(72dvh,660px)] min-h-[380px] min-w-0 flex-col md:h-full ${
-            selectedId ? 'hidden md:flex' : 'flex'
+          className={`h-[min(72dvh,680px)] min-h-[400px] min-w-0 flex-col md:h-full md:min-h-0 ${
+            threadOpen ? 'hidden md:flex' : 'flex'
           }`}
         >
-          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-line/70 bg-raised/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] backdrop-blur-xl">
-            <div className="flex shrink-0 items-center gap-2.5 border-b border-line/60 px-4 py-3.5">
-              <span
-                aria-hidden="true"
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent/10 text-accent"
-              >
-                <ChatIcon size={14} />
-              </span>
-              <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-[0.16em] text-dim">
-                {t('chat.partners')}
-              </span>
-              {filteredPartners.length > 0 && (
-                <span className="tnum shrink-0 rounded-full border border-line/70 bg-fg/[0.03] px-2 py-0.5 font-mono text-[10px] text-dim">
-                  {filteredPartners.length}
-                </span>
-              )}
+          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-line/60 bg-raised/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.035),0_14px_40px_-32px_rgba(0,0,0,0.75)] backdrop-blur-xl">
+            <div className="shrink-0 border-b border-line/60 px-2.5 py-2 sm:px-3 sm:py-2.5">
+              <ChatTabs active={chatTab} onChange={changeChatTab} counts={{ direct: totalDirectUnread, groups: groups.length }} />
             </div>
-            <div className="shrink-0 border-b border-line/60 p-3">
+            {chatTab === 'direct' && (
+            <div
+              role="tabpanel"
+              id="chat-tabpanel-direct"
+              aria-labelledby="chat-tab-direct"
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            >
+            <div className="shrink-0 border-b border-line/50 px-3 py-2.5">
               <div className="relative min-w-0">
                 <SearchIcon
                   size={14}
@@ -1928,35 +2355,64 @@ export function ChatView() {
                 <input
                   type="search"
                   value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value)
-                    setPeopleLoading(true)
-                  }}
+                  onChange={(e) => setQuery(e.target.value)}
                   placeholder={t('chat.searchPlaceholder')}
                   aria-label={t('chat.searchPlaceholder')}
                   maxLength={80}
-                  className="h-10 w-full min-w-0 rounded-xl border border-line/70 bg-base/60 pl-9 pr-3 text-base text-fg placeholder:text-dim transition-[border-color,box-shadow] focus:border-accent/50 focus:ring-2 focus:ring-accent/20 focus:outline-none sm:text-xs"
+                  className="h-10 w-full min-w-0 rounded-xl border border-line/60 bg-fg/[0.025] pl-9 pr-2.5 text-base text-fg placeholder:text-dim transition-[border-color,box-shadow] focus:border-accent/50 focus:ring-2 focus:ring-accent/20 focus:outline-none sm:h-9 sm:text-xs"
                 />
               </div>
             </div>
-            <div className="min-h-0 flex-1 divide-y divide-line/50 overflow-x-hidden overflow-y-auto overscroll-contain">
-              {filteredPartners.length === 0 && (
-                <div className="flex flex-col items-center gap-2 px-5 py-8 text-center">
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-2">
+              {peopleLoading && filteredPartners.length === 0 ? (
+                <div className="flex flex-col gap-1" role="status" aria-live="polite">
+                  <span className="sr-only">{t('common.loading')}</span>
+                  {[0, 1, 2, 3, 4].map((row) => (
+                    <div
+                      key={row}
+                      aria-hidden="true"
+                      className="flex min-h-14 items-center gap-3 rounded-xl px-2.5 py-2.5"
+                    >
+                      <span className="chat-skeleton h-10 w-10 shrink-0 rounded-full" />
+                      <span className="min-w-0 flex-1">
+                        <span className="chat-skeleton block h-3 w-2/5 rounded-full" />
+                        <span className="chat-skeleton mt-2 block h-2.5 w-1/4 rounded-full" />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : filteredPartners.length === 0 ? (
+                <div className="flex flex-col items-center gap-2.5 rounded-xl border border-line/50 bg-fg/[0.02] px-4 py-7 text-center">
                   <span
                     aria-hidden="true"
-                    className="grid h-10 w-10 place-items-center rounded-2xl border border-line/70 bg-fg/[0.03] text-dim"
+                    className="grid h-11 w-11 place-items-center rounded-2xl border border-line/60 bg-fg/[0.03] text-dim"
                   >
-                    {trimmedQuery ? <SearchIcon size={17} /> : <ChatIcon size={17} />}
+                    {trimmedQuery ? <SearchIcon size={18} /> : <ChatIcon size={18} />}
                   </span>
                   <p className="max-w-[15rem] text-balance text-xs leading-relaxed text-dim">
-                    {peopleLoading
-                      ? t('common.loading')
-                      : trimmedQuery
-                        ? t('chat.searchEmpty')
-                        : t('chat.emptyPeople')}
+                    {trimmedQuery ? t('chat.searchEmpty') : t('chat.emptyPeople')}
                   </p>
+                  {trimmedQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      className="inline-flex min-h-9 items-center rounded-full border border-line/70 px-3 text-[11px] font-medium text-fg transition-colors hover:bg-fg/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                    >
+                      {t('search.clear')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => changeChatTab('friends')}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-accent px-3 text-[11px] font-semibold text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                    >
+                      <UserIcon size={13} />
+                      {t('chat.emptyDirectCta')}
+                    </button>
+                  )}
                 </div>
-              )}
+              ) : (
+              <div className="flex min-w-0 flex-col gap-1">
               {filteredPartners.map((item) => {
                 const active = item.id === selectedId
                 const itemPresence = presenceMap?.[item.id]
@@ -1968,8 +2424,8 @@ export function ChatView() {
                     key={item.id}
                     type="button"
                     onClick={() => openPartner(item)}
-                    className={`group relative flex w-full min-w-0 items-center gap-3 px-3.5 py-3.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 ${
-                      active ? 'bg-accent/[0.09]' : 'hover:bg-fg/[0.04]'
+                    className={`group relative flex min-h-14 w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/80 ${
+                      active ? 'bg-accent/[0.08]' : 'hover:bg-fg/[0.04]'
                     }`}
                   >
                     {active && (
@@ -1978,58 +2434,175 @@ export function ChatView() {
                         className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-accent"
                       />
                     )}
-                    <ProfileAvatar
-                      name={item.name}
-                      avatarUrl={item.avatarUrl}
-                      className="h-10 w-10 shrink-0 rounded-full text-sm ring-1 ring-line"
-                      iconSize={16}
-                    />
+                    <span className="relative shrink-0">
+                      <ProfileAvatar
+                        name={item.name}
+                        avatarUrl={item.avatarUrl}
+                        className="h-10 w-10 rounded-full text-sm ring-1 ring-line"
+                        iconSize={16}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-raised ${
+                          itemOnline ? 'bg-emerald-400' : 'bg-dim/40'
+                        }`}
+                      />
+                    </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span className="min-w-0 truncate text-sm font-medium text-fg">{item.name}</span>
-                        {item.premium && item.badge && <PremiumBadge id={item.badge} />}
+                        {item.premium && item.badge && (
+                          <span className="shrink-0">
+                            <ActiveBadgeMark badge={item.badge} />
+                          </span>
+                        )}
                       </span>
                       {item.handle && (
-                        <span className="mt-1 flex min-w-0 items-center gap-1.5">
-                          <span
-                            aria-hidden="true"
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              itemOnline ? 'bg-emerald-400' : 'bg-dim/40'
-                            }`}
-                          />
-                          <span className="truncate font-mono text-[11px] text-dim">@{item.handle}</span>
+                        <span className="mt-0.5 block truncate font-mono text-[11px] text-dim">
+                          @{item.handle}
                         </span>
                       )}
                     </span>
+                    {(unreadByPartner[item.id] ?? 0) > 0 && (
+                      <span
+                        aria-label={t('chat.unreadCount', { n: unreadByPartner[item.id] })}
+                        className="tnum inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent"
+                      >
+                        {(unreadByPartner[item.id] ?? 0) > 99 ? '99+' : unreadByPartner[item.id]}
+                      </span>
+                    )}
                   </button>
                 )
               })}
+              </div>
+              )}
             </div>
+            </div>
+            )}
+            {chatTab === 'groups' && userId && (
+              <div
+                role="tabpanel"
+                id="chat-tabpanel-groups"
+                aria-labelledby="chat-tab-groups"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              >
+                <GroupsPanel
+                  selfId={userId}
+                  selectedGroupId={selectedGroup?.id ?? null}
+                  reloadKey={groupsReloadKey}
+                  onSelect={openGroup}
+                  onGroupsLoaded={handleGroupsLoaded}
+                />
+              </div>
+            )}
+            {chatTab === 'friends' && (
+              <div
+                role="tabpanel"
+                id="chat-tabpanel-friends"
+                aria-labelledby="chat-tab-friends"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              >
+                {userId ? (
+                  <FriendsPanel selfId={userId} onOpenDirect={openDirectFriend} />
+                ) : (
+                  <div className="flex flex-1 items-center justify-center px-4 py-8 text-center text-xs text-dim">
+                    {t('common.loading')}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </aside>
 
-        {/* Conversation panel. Full-bleed full-screen on phones once a chat opens; a card on desktop. */}
+        {/* Conversation panel. An open thread has no rectangular backing: the rounded header and
+            composer sit directly on the page surface without a boxy strip behind their corners. */}
         <div
-          className={`min-h-0 min-w-0 flex-col overflow-hidden md:rounded-2xl md:border md:border-line/70 md:bg-raised/55 md:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_18px_50px_-34px_rgba(0,0,0,0.9)] md:backdrop-blur-xl ${
-            selectedId
-              ? 'flex flex-1 bg-canvas md:h-full'
-              : 'hidden h-[min(72dvh,660px)] min-h-[380px] bg-raised/55 md:flex md:h-full'
+          className={`chat-thread-panel min-h-0 min-w-0 flex-col ${
+            selectedGroup
+              ? 'flex flex-1 md:h-full'
+              : selectedId
+                ? `flex flex-1 md:h-full ${partner ? `chat-wallpaper ${chatWallpaperClass(wallpaper)}` : ''}`
+                : 'hidden h-[min(72dvh,680px)] min-h-[400px] md:flex md:h-full md:min-h-0 md:rounded-2xl md:border md:border-line/60 md:bg-raised/50 md:shadow-[inset_0_1px_0_rgba(255,255,255,0.035),0_14px_40px_-32px_rgba(0,0,0,0.75)] md:backdrop-blur-xl'
           }`}
+          style={!selectedGroup && selectedId && partner ? chatWallpaperStyle(wallpaper) : undefined}
         >
-          {!partner ? (
-            <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-              <span
-                aria-hidden="true"
-                className="grid h-12 w-12 place-items-center rounded-2xl border border-line/70 bg-fg/[0.03] text-dim"
-              >
-                <ChatIcon size={20} />
-              </span>
-              <p className="max-w-xs text-balance text-sm leading-relaxed text-dim">{t('chat.pickPartner')}</p>
+          {selectedGroup && userId ? (
+            <GroupChatRoom
+              key={selectedGroup.id}
+              group={selectedGroup}
+              selfId={userId}
+              onClose={() => setSelectedGroup(null)}
+              onGroupChange={handleGroupChange}
+              onRemoved={handleGroupRemoved}
+            />
+          ) : !partner ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center px-4 py-6 sm:px-8 sm:py-8">
+              <div className="chat-empty-stage w-full max-w-sm rounded-2xl border border-line/40 bg-raised/70 p-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.035),0_18px_50px_-38px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-7">
+                <span
+                  aria-hidden="true"
+                  className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-accent/25 bg-accent/10 text-accent"
+                >
+                  {chatTab === 'groups' ? <NoteIcon size={20} /> : chatTab === 'friends' ? <UserIcon size={20} /> : <ChatIcon size={20} />}
+                </span>
+                <h3 className="mt-4 text-base font-semibold tracking-tight text-fg">
+                  {chatTab === 'groups'
+                    ? t('chat.tab.groups')
+                    : chatTab === 'friends'
+                      ? t('chat.tab.friends')
+                      : t('chat.tab.direct')}
+                </h3>
+                <p className="mx-auto mt-1.5 max-w-[17rem] text-balance text-xs leading-relaxed text-dim">
+                  {chatTab === 'groups'
+                    ? t('chat.groups.emptyBody')
+                    : chatTab === 'friends'
+                      ? t('chat.friends.empty')
+                      : t('chat.pickPartner')}
+                </p>
+                {chatTab === 'direct' && (
+                  <button
+                    type="button"
+                    onClick={() => changeChatTab('friends')}
+                    className="mt-4 inline-flex min-h-10 items-center gap-1.5 rounded-full bg-accent px-4 text-[11px] font-semibold text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                  >
+                    <UserIcon size={13} />
+                    {t('chat.emptyDirectCta')}
+                  </button>
+                )}
+                <div
+                  role="group"
+                  aria-label={t('chat.tabsLabel')}
+                  className="mt-5 grid grid-cols-3 gap-1.5"
+                >
+                  {([
+                    { id: 'direct' as ChatTab, label: t('chat.tab.direct'), Icon: ChatIcon },
+                    { id: 'groups' as ChatTab, label: t('chat.tab.groups'), Icon: NoteIcon },
+                    { id: 'friends' as ChatTab, label: t('chat.tab.friends'), Icon: UserIcon },
+                  ]).map(({ id, label, Icon }) => {
+                    const active = chatTab === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => changeChatTab(id)}
+                        aria-pressed={active}
+                        className={`flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[10px] font-semibold transition-[background-color,border-color,color,transform] duration-200 motion-reduce:transition-none active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 sm:text-[11px] ${
+                          active
+                            ? 'border-accent/30 bg-accent/10 text-accent'
+                            : 'border-line/60 bg-fg/[0.03] text-dim hover:border-line-strong hover:bg-fg/[0.06] hover:text-fg'
+                        }`}
+                      >
+                        <Icon size={15} className="shrink-0" />
+                        <span className="min-w-0 max-w-full truncate">{label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
           ) : (
             <>
               {/* Thread header: back on phones, partner identity with online / last seen status. */}
-              <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-line bg-canvas/95 px-3 py-2.5 backdrop-blur-xl sm:px-4 md:bg-transparent md:py-3 md:backdrop-blur-none">
+              <div className="relative z-20 mx-2 mt-2 flex min-w-0 shrink-0 items-center gap-2.5 rounded-[22px] border border-line/70 bg-raised px-3 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_10px_28px_-20px_rgba(0,0,0,0.55)] sm:mx-3 sm:px-4 sm:py-2.5">
                 <button
                   type="button"
                   onClick={closeThread}
@@ -2055,16 +2628,31 @@ export function ChatView() {
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="min-w-0 truncate text-sm font-semibold text-fg">{partner.name}</span>
-                      {partner.premium && partner.badge && <PremiumBadge id={partner.badge} />}
+                      {partner.premium && partner.badge && <ActiveBadgeMark badge={partner.badge} />}
                     </div>
-                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim">
+                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim" role="status" aria-live="polite">
                       <span
                         aria-hidden="true"
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          presence.online ? 'bg-emerald-400' : 'bg-dim/50'
+                          partnerTyping ? 'bg-accent' : presence.online ? 'bg-emerald-400' : 'bg-dim/50'
                         }`}
                       />
-                      <span className="min-w-0 truncate">{presence.label}</span>
+                      {partnerTyping ? (
+                        <span className="inline-flex min-w-0 items-center gap-1 text-accent">
+                          <span className="min-w-0 truncate">{t('chat.typing')}</span>
+                          <span aria-hidden="true" className="inline-flex shrink-0 items-end gap-0.5 pb-0.5">
+                            {[0, 1, 2].map((dot) => (
+                              <span
+                                key={dot}
+                                className="h-1 w-1 rounded-full bg-accent animate-dot motion-reduce:animate-none"
+                                style={{ animationDelay: `${dot * 160}ms` }}
+                              />
+                            ))}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="min-w-0 truncate">{presence.label}</span>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -2082,19 +2670,72 @@ export function ChatView() {
                     >
                       <SearchIcon size={16} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={shareTrack}
-                      disabled={!currentTrack}
-                      aria-label={t('chat.shareTrack')}
-                      title={currentTrack ? t('chat.shareTrack') : t('chat.shareTrackHint')}
-                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-dim transition-colors hover:bg-fg/[0.07] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
-                    >
-                      <NoteIcon size={17} />
-                    </button>
+                    <ChatHeaderMenu
+                      shareTrackDisabled={!currentTrack}
+                      stageOpen={session.open}
+                      scrollFirstDisabled={messages.length === 0}
+                      clearDisabled={messages.length === 0}
+                      onShareTrack={shareTrack}
+                      onToggleStage={toggleStage}
+                      onScrollToFirst={scrollToFirst}
+                      onChangeWallpaper={() => setWallpaperOpen(true)}
+                      onClearHistory={() => {
+                        setConfirmError(null)
+                        setConfirmDeleteForBoth(false)
+                        setConfirmAction('clear')
+                      }}
+                      onDeleteChat={() => {
+                        setConfirmError(null)
+                        setConfirmDeleteForBoth(false)
+                        setConfirmAction('delete')
+                      }}
+                    />
                   </>
                 )}
               </div>
+
+              {/* Listen Together mini-session: partner's track, play/pause state and synced progress. */}
+              {canChat && listenPartner && listenTrack && (
+                <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-line bg-accent/[0.06] px-3 py-2 sm:px-4">
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
+                    <NoteIcon size={13} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-fg">
+                      {listenSame
+                        ? t('chat.listenSame')
+                        : t('chat.listenPartner', { name: partner?.name ?? '' })}
+                    </span>
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-dim">
+                      <span className="min-w-0 truncate">{listenTrack.title}</span>
+                      <span aria-hidden="true" className="shrink-0 text-dim/50">
+                        ·
+                      </span>
+                      <span className="tnum shrink-0">
+                        {listenPartner.playing ? t('action.pause') : t('action.play')} {formatTime(listenPos)}
+                      </span>
+                    </span>
+                    <span className="mt-1 block h-0.5 w-full overflow-hidden rounded-full bg-fg/10">
+                      <span
+                        className="block h-full origin-left rounded-full bg-accent transition-transform duration-500 motion-reduce:transition-none"
+                        style={{
+                          transform: `scaleX(${
+                            listenDuration > 0 ? Math.min(100, Math.max(0, (listenPos / listenDuration) * 100)) / 100 : 0
+                          })`,
+                        }}
+                      />
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={joinListen}
+                    aria-label={`${listenSame ? t('chat.listenSync') : t('chat.listenJoin')} — ${listenTrack.title}`}
+                    className="inline-flex h-8 shrink-0 items-center rounded-full bg-accent px-3 text-[11px] font-medium text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                  >
+                    {listenSame ? t('chat.listenSync') : t('chat.listenJoin')}
+                  </button>
+                </div>
+              )}
 
               {/* In-chat search bar with match count and previous / next controls. */}
               {searchOpen && canChat && !selectMode && (
@@ -2214,9 +2855,7 @@ export function ChatView() {
                   className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-3 sm:px-4"
                 >
                   {messages.length === 0 && canChat && (
-                    <div className="flex h-full items-center justify-center px-4 text-center">
-                      <p className="text-sm text-dim">{t('chat.emptyThread')}</p>
-                    </div>
+                    <ChatWelcomeSticker seed={`${userId ?? 'guest'}:${selectedId ?? ''}`} />
                   )}
                   {messages.map((msg, index) => {
                     const prev = index > 0 ? messages[index - 1] : undefined
@@ -2228,10 +2867,9 @@ export function ChatView() {
                       prev.from === msg.from &&
                       msg.createdAt - prev.createdAt < GROUP_WINDOW_MS &&
                       !msg.replyTo
-                    const showMeta = !grouped || selectMode
-                    const dividerBefore = newDay || unreadDividerId === msg.id
+                    const dividerBefore = newDay || newMessageId === msg.id
                     const spacingClass =
-                      index === 0 || dividerBefore ? '' : grouped ? 'mt-1.5' : 'mt-3'
+                      index === 0 || dividerBefore ? '' : grouped ? 'mt-1' : 'mt-3.5'
                     const highlight =
                       searchOpen && searchQuery.trim().length > 0 && matchIds.has(msg.id)
                         ? searchQuery.trim()
@@ -2239,8 +2877,12 @@ export function ChatView() {
                     return (
                       <Fragment key={msg.id}>
                         {newDay && <DateDivider label={dateLabel(day, todayStart, t)} />}
-                        {unreadDividerId === msg.id && <UnreadDivider label={t('chat.unreadDivider')} />}
-                        {renderMessage(msg, { grouped, showMeta, highlight, spacingClass })}
+                        {newMessageId === msg.id && (
+                          <UnreadDivider
+                            label={liveUnreadId === msg.id ? t('chat.newMessage') : t('chat.unreadDivider')}
+                          />
+                        )}
+                        {renderMessage(msg, { grouped, highlight, spacingClass })}
                       </Fragment>
                     )
                   })}
@@ -2251,13 +2893,18 @@ export function ChatView() {
                     onClick={scrollToBottom}
                     aria-label={t('chat.scrollToBottom')}
                     title={t('chat.scrollToBottom')}
-                    className="absolute bottom-3 right-3 z-10 inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full border border-line bg-raised/95 px-2.5 text-fg shadow-xl backdrop-blur-xl transition-transform duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                    className="absolute bottom-3 right-3 z-10 inline-flex h-9 max-w-[calc(100%-1.5rem)] min-w-9 items-center justify-center gap-1.5 rounded-full border border-line bg-raised/95 px-2.5 text-fg shadow-xl backdrop-blur-xl transition-transform duration-150 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                   >
-                    <ChevronDownIcon size={15} />
+                    <ChevronDownIcon size={15} className="shrink-0" />
                     {unreadTail > 0 && (
-                      <span className="tnum whitespace-nowrap pr-0.5 text-[11px] font-medium text-accent">
-                        {t('chat.unreadCount', { n: unreadTail })}
-                      </span>
+                      <>
+                        <span className="min-w-0 truncate text-[11px] font-medium text-accent">
+                          {t('chat.newMessage')}
+                        </span>
+                        <span className="tnum inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[10px] font-semibold text-on-accent">
+                          {unreadTail > 99 ? '99+' : unreadTail}
+                        </span>
+                      </>
                     )}
                   </button>
                 )}
@@ -2267,7 +2914,7 @@ export function ChatView() {
               {canChat && (
                 <form
                   onSubmit={submit}
-                  className="chat-composer shrink-0 border-t border-line/80 bg-raised/40 p-3 backdrop-blur-xl sm:p-4 md:bg-transparent md:backdrop-blur-none"
+                  className="chat-composer shrink-0 bg-transparent px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pt-3 md:pb-3"
                 >
                   {replyTo && replyTarget && (
                     <div className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-base/40 px-2.5 py-2">
@@ -2314,6 +2961,7 @@ export function ChatView() {
                       <img
                         src={pendingImage}
                         alt={t('chat.imageMessage')}
+                        decoding="async"
                         className="aspect-[4/3] w-24 shrink-0 rounded-xl object-cover"
                       />
                       <div className="min-w-0 flex-1">
@@ -2325,6 +2973,64 @@ export function ChatView() {
                         >
                           <CloseIcon size={12} />
                           {t('chat.removeImage')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {pendingVoice && (
+                    <div className="mb-3 flex min-w-0 items-center gap-2.5 rounded-2xl border border-line bg-base/40 p-2.5">
+                      <button
+                        type="button"
+                        onClick={togglePreview}
+                        aria-label={previewPlaying ? t('chat.pauseVoice') : t('chat.playVoice')}
+                        title={previewPlaying ? t('chat.pauseVoice') : t('chat.playVoice')}
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-transform duration-150 hover:scale-105 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                      >
+                        {previewPlaying ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-fg">{t('chat.voicePreview')}</p>
+                        <VoiceWaveform
+                          pct={
+                            pendingVoice.duration > 0
+                              ? Math.min(100, Math.max(0, (previewTime / pendingVoice.duration) * 100))
+                              : 0
+                          }
+                          peaks={pendingVoice.peaks}
+                          seed="voice-preview"
+                          onScrub={(ratio) => {
+                            const el = previewAudioRef.current
+                            if (el && Number.isFinite(el.duration) && el.duration > 0) {
+                              el.currentTime = Math.min(el.duration, Math.max(0, ratio * el.duration))
+                              setPreviewTime(el.currentTime)
+                            }
+                          }}
+                          label={t('chat.voicePreview')}
+                          className="mt-1 h-5"
+                        />
+                        <span className="tnum mt-0.5 block text-[10px] text-dim">
+                          {formatTime(previewTime)} / {formatTime(pendingVoice.duration)}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={discardPreview}
+                          aria-label={t('chat.discardVoice')}
+                          title={t('chat.discardVoice')}
+                          className="grid h-9 w-9 place-items-center rounded-full text-dim transition-colors hover:bg-red-500/10 hover:text-red-300 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                        >
+                          <TrashIcon size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={sendPendingVoice}
+                          aria-label={t('chat.sendVoice')}
+                          title={t('chat.sendVoice')}
+                          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-on-accent shadow-[0_5px_14px_-6px_var(--color-accent)] transition-transform duration-100 hover:brightness-110 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                        >
+                          <SendIcon size={16} />
                         </button>
                       </div>
                     </div>
@@ -2347,7 +3053,7 @@ export function ChatView() {
                         <EmojiPicker onPick={insertEmoji} />
                       </div>
                     )}
-                    <div className="flex min-w-0 items-end gap-1 rounded-2xl border border-line bg-raised/80 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
+                    <div className="flex min-w-0 items-end gap-1 rounded-[26px] border border-line/70 bg-raised p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_-20px_rgba(0,0,0,0.6)] transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/25">
                       <input
                         ref={imageInputRef}
                         type="file"
@@ -2373,15 +3079,38 @@ export function ChatView() {
                             <span className="min-w-0 truncate">{t('chat.inputPlaceholder')}</span>
                           </span>
                         )}
+                        {textHasEmoji && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 overflow-hidden px-1.5 py-2 text-base leading-6 sm:text-sm"
+                          >
+                            <div
+                              className="min-w-0 whitespace-pre-wrap break-words text-fg [overflow-wrap:anywhere]"
+                              style={{ transform: `translateY(-${inputScroll}px)` }}
+                            >
+                              <EmojiText text={text} />
+                              {'\u200b'}
+                            </div>
+                          </div>
+                        )}
                         <textarea
                           ref={textInputRef}
                           value={text}
-                          onChange={(e) => setText(e.target.value)}
+                          onChange={(e) => {
+                            const value = e.target.value
+                            setText(value)
+                            if (value.trim().length > 0) notifyTyping()
+                            else stopTyping()
+                          }}
+                          onBlur={stopTyping}
+                          onScroll={(e) => setInputScroll(e.currentTarget.scrollTop)}
                           onKeyDown={onInputKeyDown}
                           maxLength={1000}
                           rows={1}
                           aria-label={t('chat.inputPlaceholder')}
-                          className="block max-h-[140px] min-h-10 w-full min-w-0 resize-none whitespace-pre-wrap break-words bg-transparent px-1.5 py-2 text-base leading-6 text-fg [overflow-wrap:anywhere] focus:outline-none sm:text-sm"
+                          className={`relative block max-h-[140px] min-h-10 w-full min-w-0 resize-none whitespace-pre-wrap break-words bg-transparent px-1.5 py-2 text-base leading-6 [overflow-wrap:anywhere] focus:outline-none sm:text-sm ${
+                            textHasEmoji ? 'text-transparent caret-[var(--color-fg)]' : 'text-fg'
+                          }`}
                         />
                       </div>
                       <button
@@ -2399,15 +3128,15 @@ export function ChatView() {
                       >
                         <EmojiIcon size={17} />
                       </button>
-                      {canSend ? (
+                      {canSend || pendingVoice ? (
                         <button
                           key="send"
                           type="submit"
                           aria-label={t('chat.send')}
                           title={t('chat.send')}
-                          className="grid h-10 w-10 shrink-0 animate-fade place-items-center rounded-full bg-accent text-on-accent transition-transform duration-100 hover:brightness-110 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
+                          className="grid h-10 w-10 shrink-0 animate-fade place-items-center rounded-full bg-accent text-on-accent shadow-[0_6px_18px_-8px_var(--color-accent)] ring-1 ring-black/10 transition-transform duration-100 hover:brightness-110 active:scale-95 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80"
                         >
-                          <SendIcon size={16} />
+                          <SendIcon size={18} />
                         </button>
                       ) : (
                         <button
@@ -2469,6 +3198,24 @@ export function ChatView() {
             role="menu"
             aria-label={t('chat.messageMenu')}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+              const items = Array.from(
+                menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? [],
+              )
+              if (items.length === 0) return
+              e.preventDefault()
+              const current = items.indexOf(document.activeElement as HTMLButtonElement)
+              const next =
+                e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                    ? items.length - 1
+                    : e.key === 'ArrowDown'
+                      ? (current + 1 + items.length) % items.length
+                      : (current - 1 + items.length) % items.length
+              items[next]?.focus()
+            }}
             style={menuStyle}
             className="fixed z-[80] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line bg-raised/95 p-1.5 text-sm shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-xl"
           >
@@ -2576,20 +3323,15 @@ export function ChatView() {
         </div>
       )}
 
-      {/* Dark pill toast with countdown bar and optional Undo. */}
       {toast && (
-        <div
-          className={`pointer-events-none fixed inset-x-0 z-[75] flex justify-center px-4 md:bottom-24 ${
-            selectedId
-              ? 'bottom-[calc(env(safe-area-inset-bottom)+5.5rem)]'
-              : 'bottom-[calc(var(--spacing-nav)+env(safe-area-inset-bottom)+5.5rem)]'
-          }`}
-        >
-          <ToastPill
+        <ToastViewport thread={selectedId !== null}>
+          <Toast
             key={toast.id}
-            text={toast.text}
-            undoLabel={toast.undo ? t('chat.undo') : undefined}
-            onUndo={
+            tone="success"
+            duration={TOAST_MS}
+            onDismiss={dismissToast}
+            actionLabel={toast.undo ? t('chat.undo') : undefined}
+            onAction={
               toast.undo
                 ? () => {
                     const undo = toast.undo
@@ -2598,10 +3340,56 @@ export function ChatView() {
                   }
                 : undefined
             }
-            onDismiss={dismissToast}
-            ms={TOAST_MS}
-          />
-        </div>
+          >
+            {toast.text}
+          </Toast>
+        </ToastViewport>
+      )}
+
+      {wallpaperOpen && partner && (
+        <ChatWallpaperModal
+          value={wallpaper}
+          onSelect={applyWallpaper}
+          onClose={() => setWallpaperOpen(false)}
+        />
+      )}
+
+      {confirmAction && (
+        <ConfirmDialog
+          title={confirmAction === 'clear' ? t('chat.confirmClearTitle') : t('chat.confirmDeleteTitle')}
+          body={
+            confirmAction === 'clear'
+              ? t(confirmDeleteForBoth ? 'chat.confirmClearBody' : 'chat.confirmClearOnlyMeBody', {
+                  n: messages.length,
+                  name: partner?.name ?? '',
+                })
+              : t(confirmDeleteForBoth ? 'chat.confirmDeleteBody' : 'chat.confirmDeleteOnlyMeBody', {
+                  name: partner?.name ?? '',
+                })
+          }
+          confirmLabel={confirmAction === 'clear' ? t('chat.clearConfirm') : t('chat.deleteConfirm')}
+          busy={confirmBusy}
+          error={confirmError ? t(confirmError) : null}
+          choiceLabel={t('chat.alsoDeleteFor', { name: partner?.name ?? '' })}
+          choiceDescription={t(
+            confirmDeleteForBoth ? 'chat.deleteForBothHint' : 'chat.deleteOnlyMeHint',
+            { name: partner?.name ?? '' },
+          )}
+          choiceChecked={confirmDeleteForBoth}
+          onChoiceChange={(checked) => {
+            setConfirmError(null)
+            setConfirmDeleteForBoth(checked)
+          }}
+          onCancel={() => {
+            if (confirmBusy) return
+            setConfirmAction(null)
+            setConfirmDeleteForBoth(false)
+            setConfirmError(null)
+          }}
+          onConfirm={() => {
+            void runConfirm()
+          }}
+        />
       )}
 
       {partner && infoOpen && (
@@ -2614,6 +3402,29 @@ export function ChatView() {
           onToggleVoice={toggleVoice}
           onSeekVoice={seekVoice}
           onClose={() => setInfoOpen(false)}
+        />
+      )}
+
+      {canChat && partner && session.open && (
+        <SharedStage
+          partnerName={partner.name}
+          partner={session.partner}
+          connected={session.connected}
+          available={session.available}
+          onClose={session.closeStage}
+          onPlayPause={session.playPause}
+          onSeek={session.seekTo}
+          onNext={session.nextTrack}
+          onPrev={session.prevTrack}
+          onSync={session.syncToPartner}
+        />
+      )}
+
+      {lightbox && (
+        <ImageLightbox
+          src={lightbox.src}
+          alt={lightbox.alt}
+          onClose={() => setLightbox(null)}
         />
       )}
     </section>

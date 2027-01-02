@@ -5,6 +5,7 @@ import { useLibrary } from '@/store/library'
 import { useOnlineSearch } from '@/store/search'
 import { useSettings, type Language } from '@/store/settings'
 import { startMyWave } from '@/services/myWave'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 
 /**
  * Minimal local mirrors of the Web Speech API. The DOM lib does not reliably ship these, so the
@@ -90,6 +91,8 @@ export function SearchField() {
   const [listening, setListening] = useState(false)
   const [identifying, setIdentifying] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const listeningRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(listening || identifying, listeningRef)
 
   // Press "/" anywhere to jump to search (desktop).
   useEffect(() => {
@@ -332,7 +335,7 @@ export function SearchField() {
 
       {/* Shazam-style listening surface: concentric rings around the mic, plus a cancel escape. */}
       {talking && (
-        <div className="fixed inset-0 z-[70] grid place-items-center p-4">
+        <div ref={listeningRef} className="fixed inset-0 z-[70] grid place-items-center p-4">
           <div className="absolute inset-0 bg-black/70 backdrop-blur-md" onClick={() => stopCapture(true)} aria-hidden="true" />
           <div
             role="dialog"

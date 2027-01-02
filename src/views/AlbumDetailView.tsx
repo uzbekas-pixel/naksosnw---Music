@@ -74,6 +74,8 @@ export function AlbumDetailView() {
                 <img
                   src={imageSrc(album.artwork)}
                   alt={album.title}
+                  loading="lazy"
+                  decoding="async"
                   className="h-full w-full object-cover object-center"
                   onLoad={(event) => {
                     if (isProxyFailure(event.currentTarget, album.artwork)) setFailedArtwork(album.artwork ?? null)
@@ -94,8 +96,8 @@ export function AlbumDetailView() {
 
           {/* Metadata & Actions */}
           <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-medium text-fg sm:text-3xl">{album.title}</h1>
-            <p className="mt-1 text-sm text-dim">{album.artist}</p>
+            <h1 className="break-words text-2xl font-medium text-fg sm:text-3xl">{album.title}</h1>
+            <p className="mt-1 break-words text-sm text-dim">{album.artist}</p>
             {album.year && <p className="mt-1 text-xs text-dim">{album.year}</p>}
             <p className="mt-2 text-xs text-dim">{tCount('count.track', tracks.length)}</p>
 

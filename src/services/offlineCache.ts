@@ -1,5 +1,6 @@
 import { currentScope, onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
 import { canAutoCache } from '@/services/dataSaver'
+import { isVideoGone, markVideoGone, videoIdFromStreamUrl } from '@/services/discovery'
 import { createEmitter, parseJson, songKeyOf } from '@/services/trackKeys'
 import { useLikes } from '@/store/likes'
 import { useLibrary } from '@/store/library'
@@ -47,6 +48,9 @@ const META_KEY = 'monolith:offline-cache-meta'
 const SETTINGS_KEY = 'monolith:offline-cache-settings'
 export const OFFLINE_MAX_BYTES = 250 * 1024 * 1024
 const MAX_META_ENTRIES = 400
+/** Session window: a track whose stream answered 410 is not cached or retried again. */
+const UNAVAILABLE_TTL_MS = 30 * 60 * 1000
+const unavailableUntil = new Map<string, number>()
 
 const emitter = createEmitter()
 let metaCache: OfflineMeta[] | null = null
@@ -202,6 +206,30 @@ export function isTrackCached(track: Pick<Track, 'id' | 'artist' | 'title'>): bo
   return findOfflineMeta(track) !== null
 }
 
+function unavailableKeys(track: Pick<Track, 'id' | 'artist' | 'title'>): string[] {
+  return [track.id, songKeyOf(track)]
+}
+
+/** True when this track answered a final 410/404 at the stream endpoint in this session. */
+export function isTrackUnavailable(track: Pick<Track, 'id' | 'artist' | 'title' | 'src'>): boolean {
+  const now = Date.now()
+  for (const key of unavailableKeys(track)) {
+    const until = unavailableUntil.get(key)
+    if (until === undefined) continue
+    if (until > now) return true
+    unavailableUntil.delete(key)
+  }
+  const videoId = videoIdFromStreamUrl(track.src)
+  return Boolean(videoId && isVideoGone(videoId))
+}
+
+function markTrackUnavailable(track: Pick<Track, 'id' | 'artist' | 'title' | 'src'>): void {
+  const until = Date.now() + UNAVAILABLE_TTL_MS
+  for (const key of unavailableKeys(track)) unavailableUntil.set(key, until)
+  const videoId = videoIdFromStreamUrl(track.src)
+  if (videoId) markVideoGone(videoId)
+}
+
 /** Only direct audio URLs can be cached; local files, blob/data URLs and iframe-only sources skip. */
 export function isCacheableTrack(track: Track): boolean {
   if (track.local) return false
@@ -261,6 +289,7 @@ export type CacheResult = { ok: true } | { ok: false; reason: string }
 /** Cache one direct audio track. Manual caching ignores the auto-cache policy but keeps the cap. */
 export async function cacheTrack(track: Track, manual = false): Promise<CacheResult> {
   if (!isCacheableTrack(track)) return { ok: false, reason: 'unsupported' }
+  if (isTrackUnavailable(track)) return { ok: false, reason: 'unavailable' }
   if (!manual) {
     if (!isOfflineAutoCacheEnabled()) return { ok: false, reason: 'disabled' }
     if (!canAutoCache()) return { ok: false, reason: 'policy' }
@@ -302,7 +331,12 @@ export async function cacheTrack(track: Track, manual = false): Promise<CacheRes
     saveMeta(filtered)
     return { ok: true }
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : 'failed' }
+    const message = err instanceof Error ? err.message : 'failed'
+    if (message === 'HTTP 410' || message === 'HTTP 404') {
+      markTrackUnavailable(track)
+      return { ok: false, reason: 'unavailable' }
+    }
+    return { ok: false, reason: message }
   } finally {
     inflight.delete(track.id)
   }

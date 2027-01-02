@@ -39,6 +39,7 @@ const inerted = new Map<Element, string | null>()
 function focusableIn(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
     if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false
+    if (el.tabIndex < 0) return false
     if (el.closest('[inert]')) return false
     return el.getClientRects().length > 0
   })

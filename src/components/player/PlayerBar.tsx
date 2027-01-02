@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { ListIcon, LyricsIcon } from '@/components/icons'
 import { EqualizerPanel } from '@/components/settings/EqualizerPanel'
 import { SpeedPanel } from '@/components/settings/SpeedPanel'
 import { IconButton } from '@/components/ui/IconButton'
 import { useSwipe } from '@/hooks/useSwipe'
 import { useT } from '@/lib/i18n'
+import {
+  classifyAudioOutput,
+  cleanOutputLabel,
+  isBluetoothOutput,
+  isExternalAudioOutput,
+  type AudioOutputKind,
+} from '@/services/audioOutput'
+import { getAudioBalance, subscribeAudioBalance } from '@/services/audioBalance'
 import { usePlayer } from '@/store/player'
 import { useProgress } from '@/store/progress'
 import { useUi } from '@/store/ui'
@@ -40,14 +48,182 @@ function CardProgressFill() {
   )
 }
 
-function TrackText({ track }: { track: Track }) {
+interface AudioOutputInfo {
+  name: string
+  kind: AudioOutputKind
+  bluetooth: boolean
+}
+
+function sameOutput(a: AudioOutputInfo | null, b: AudioOutputInfo | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.name === b.name && a.kind === b.kind && a.bluetooth === b.bluetooth
+}
+
+/** Choose the best recognized output from a fresh device list (never trusts a cached id). */
+function pickAudioOutput(devices: MediaDeviceInfo[]): AudioOutputInfo | null {
+  let best: AudioOutputInfo | null = null
+  for (const item of devices) {
+    if (item.kind !== 'audiooutput') continue
+    const label = item.label.trim()
+    if (!label || !isExternalAudioOutput(label)) continue
+    const kind = classifyAudioOutput(label)
+    const bluetooth = isBluetoothOutput(label)
+    // Only a specific headphone/earphone or Bluetooth device is recognized; an unknown or
+    // built-in output must keep the indicator hidden instead of showing a generic icon.
+    if (kind === 'unknown' && !bluetooth) continue
+    const name = cleanOutputLabel(label) || label
+    if (!name) continue
+    const candidate: AudioOutputInfo = { name, kind, bluetooth }
+    // Prefer a named headphone/earphone over a generic Bluetooth device.
+    if (!best || (best.kind === 'unknown' && kind !== 'unknown')) best = candidate
+  }
+  return best
+}
+
+/** Reads the current audio output label and stereo balance without ever prompting for permission. */
+function useAudioOutputMeta() {
+  const [output, setOutput] = useState<AudioOutputInfo | null>(null)
+  const [balance, setBalance] = useState(() => getAudioBalance())
+  const playing = usePlayer((s) => s.status === 'playing')
+  const currentId = usePlayer((s) => s.current?.id ?? null)
+  const refreshRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return
+    let alive = true
+    let seq = 0
+    const timers: number[] = []
+    const refresh = async () => {
+      const token = ++seq
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices()
+        if (!alive || token !== seq) return
+        const next = pickAudioOutput(devices)
+        // A removed / unplugged output clears the row; identical output keeps the same state object.
+        setOutput((prev) => (sameOutput(prev, next) ? prev : next))
+      } catch {
+        // Transient enumeration failure: keep the last known output instead of flickering it away.
+      }
+    }
+    const schedule = () => {
+      void refresh()
+      // Re-plugging a wired jack can settle a moment after `devicechange`; re-query a few times so
+      // the fresh label/device appears instead of a stale cached result.
+      timers.push(window.setTimeout(() => void refresh(), 250))
+      timers.push(window.setTimeout(() => void refresh(), 900))
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') schedule()
+    }
+    refreshRef.current = () => void refresh()
+    void refresh()
+    navigator.mediaDevices.addEventListener?.('devicechange', schedule)
+    window.addEventListener('focus', schedule)
+    window.addEventListener('pageshow', schedule)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      alive = false
+      for (const timer of timers) window.clearTimeout(timer)
+      refreshRef.current = () => {}
+      navigator.mediaDevices.removeEventListener?.('devicechange', schedule)
+      window.removeEventListener('focus', schedule)
+      window.removeEventListener('pageshow', schedule)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
+  // Re-query on play/track changes too: browsers may only expose a settled output label after the
+  // user gesture that starts audio, and a wired headset re-plugged mid-session must show again.
+  useEffect(() => {
+    refreshRef.current()
+  }, [playing, currentId])
+
+  useEffect(() => subscribeAudioBalance(() => setBalance(getAudioBalance())), [])
+
+  const sides = balance.monoEnabled
+    ? { left: true, right: true }
+    : balance.balance < -0.05
+      ? { left: true, right: false }
+      : balance.balance > 0.05
+        ? { left: false, right: true }
+        : { left: true, right: true }
+  return { output, sides }
+}
+
+function BluetoothGlyph({ className = '' }: { className?: string }) {
   return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="block truncate text-sm text-fg">{track.title}</span>
-      <span className="block truncate text-xs text-dim">{track.artist}</span>
-    </span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="m7 7 10 10-5 4V3l5 4L7 17" />
+    </svg>
   )
 }
+
+/** Clear over-ear/on-ear headphones silhouette, readable at 14 px. */
+function HeadphonesGlyph({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M4 14v-2a8 8 0 0 1 16 0v2" />
+      <rect x="2.5" y="13" width="5" height="8" rx="2.2" fill="currentColor" stroke="none" />
+      <rect x="16.5" y="13" width="5" height="8" rx="2.2" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** Clear pair of in-ear/TWS earbuds silhouette, readable at 14 px. */
+function EarphonesGlyph({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <circle cx="7" cy="7.5" r="4.2" />
+      <rect x="5.3" y="10.5" width="3.4" height="10.5" rx="1.7" />
+      <circle cx="17" cy="7.5" r="4.2" />
+      <rect x="15.3" y="10.5" width="3.4" height="10.5" rx="1.7" />
+    </svg>
+  )
+}
+
+const TrackText = memo(function TrackText({ track }: { track: Track }) {
+  const t = useT()
+  const { output, sides } = useAudioOutputMeta()
+  const earbudLabel = sides.left && sides.right
+    ? t('player.output.both')
+    : sides.left
+      ? t('player.output.left')
+      : t('player.output.right')
+  const kindLabel =
+    output?.kind === 'earphones'
+      ? t('player.output.earbuds')
+      : output?.kind === 'headphones'
+        ? t('player.output.headphones')
+        : t('player.output.bluetooth')
+  const showOutput = Boolean(output && (output.kind !== 'unknown' || output.bluetooth) && output.name)
+  const outputTitle = output?.kind === 'unknown' ? kindLabel : `${kindLabel}: ${earbudLabel}`
+  return (
+    <span className="flex min-w-0 flex-1 flex-col justify-center">
+      <span className="block truncate text-sm text-fg">{track.title}</span>
+      <span className="block truncate text-xs text-dim">{track.artist}</span>
+      {showOutput && output && (
+        <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[9px] leading-none text-dim">
+          {output.bluetooth && output.kind !== 'unknown' && (
+            <BluetoothGlyph className="audio-bt-glyph h-3 w-3 shrink-0" />
+          )}
+          <span className="min-w-0 truncate" title={output.name}>{output.name}</span>
+          <span aria-hidden="true" className="shrink-0 text-dim/50">·</span>
+          <span className="flex shrink-0 items-center text-fg/80" title={outputTitle}>
+            {output.kind === 'earphones' ? (
+              <EarphonesGlyph className="h-3.5 w-3.5" />
+            ) : output.kind === 'headphones' ? (
+              <HeadphonesGlyph className="h-3.5 w-3.5" />
+            ) : (
+              <BluetoothGlyph className="h-3.5 w-3.5" />
+            )}
+          </span>
+          <span className="sr-only">{outputTitle}</span>
+        </span>
+      )}
+    </span>
+  )
+})
 
 /**
  * The persistent Smart Bar. It keeps playback controls, progress, favorite, quick seek, queue and

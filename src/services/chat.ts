@@ -36,6 +36,7 @@ interface ChatPresenceRow {
   user_id: string
   is_online: boolean
   last_seen_at: string
+  is_listening?: boolean | null
 }
 
 interface DbReaction {
@@ -102,10 +103,12 @@ export function rowToChatMessage(row: ChatMessageRow, selfId: string): ChatMessa
   const reactions: ChatReaction[] = readDbReactions(row.reactions).map((reaction) => ({
     emoji: reaction.emoji,
     from: reaction.user_id === selfId ? 'me' : 'them',
+    userId: reaction.user_id,
   }))
   return {
     id: row.id,
     from: mine ? 'me' : 'them',
+    senderId: row.sender_id,
     kind: asKind(row.kind),
     ...(row.body ? { text: row.body } : {}),
     ...(row.track ? { track: asTrack(row.track) } : {}),
@@ -121,10 +124,10 @@ export function rowToChatMessage(row: ChatMessageRow, selfId: string): ChatMessa
   }
 }
 
-function toDbReactions(reactions: ChatReaction[] | undefined, selfId: string, partnerId: string): DbReaction[] {
+export function toDbReactions(reactions: ChatReaction[] | undefined, selfId: string, partnerId: string): DbReaction[] {
   return (reactions ?? []).map((reaction) => ({
     emoji: reaction.emoji,
-    user_id: reaction.from === 'me' ? selfId : partnerId,
+    user_id: reaction.from === 'me' ? selfId : (reaction.userId ?? partnerId),
   }))
 }
 
@@ -243,6 +246,25 @@ export async function deleteChatMessages(ids: string[]): Promise<void> {
   }
 }
 
+/**
+ * Delete every message between two accounts, including rows older than the loaded 200-message
+ * window. Verifies the delete actually landed so a missing RLS policy is reported instead of
+ * pretending the history is gone.
+ */
+export async function deleteConversationMessages(selfId: string, partnerId: string): Promise<void> {
+  const client = requireClient()
+  const filter = `and(sender_id.eq.${selfId},recipient_id.eq.${partnerId}),and(sender_id.eq.${partnerId},recipient_id.eq.${selfId})`
+  const { error } = await client.from('chat_messages').delete().or(filter).select('id')
+  if (error) throw error
+  const { data: remaining, error: checkError } = await client
+    .from('chat_messages')
+    .select('id')
+    .or(filter)
+    .limit(1)
+  if (checkError) throw checkError
+  if ((remaining?.length ?? 0) > 0) throw new Error('Chat clear was rejected')
+}
+
 /** Re-insert deleted outgoing messages for the short Undo window. */
 export async function restoreChatMessages(
   selfId: string,
@@ -272,9 +294,11 @@ export async function markConversationRead(selfId: string, partnerId: string): P
 
 function presenceFromRow(row: ChatPresenceRow, now = Date.now()): PartnerPresence {
   const lastSeenAt = parseTime(row.last_seen_at)
+  const online = Boolean(row.is_online) && now - lastSeenAt < CHAT_PRESENCE_TTL_MS
   return {
-    online: Boolean(row.is_online) && now - lastSeenAt < CHAT_PRESENCE_TTL_MS,
+    online,
     lastSeenAt,
+    listening: online && Boolean(row.is_listening),
   }
 }
 
@@ -285,7 +309,7 @@ export async function fetchPresence(
   if (!supabase || userIds.length === 0) return {}
   const { data, error } = await supabase
     .from('chat_presence')
-    .select('user_id, is_online, last_seen_at')
+    .select('user_id, is_online, last_seen_at, is_listening')
     .in('user_id', userIds)
   if (error) throw error
   const now = Date.now()
@@ -297,13 +321,18 @@ export async function fetchPresence(
 }
 
 /** Upsert the current account's presence heartbeat. */
-export async function setMyPresence(userId: string, online: boolean): Promise<void> {
+export async function setMyPresence(
+  userId: string,
+  online: boolean,
+  listening = false,
+): Promise<void> {
   if (!supabase || !userId) return
   const now = new Date().toISOString()
   const { error } = await supabase.from('chat_presence').upsert(
     {
       user_id: userId,
       is_online: online,
+      is_listening: online && listening,
       last_seen_at: now,
       updated_at: now,
     },
@@ -366,6 +395,8 @@ export function applyRealtimeMessage(payload: ChatRealtimePayload, selfId: strin
   if (senderId !== selfId && recipientId !== selfId) return
   const partnerId = senderId === selfId ? recipientId : senderId
   const message = rowToChatMessage(row as unknown as ChatMessageRow, selfId)
+  const cutoff = useChat.getState().clearedAt?.[partnerId] ?? 0
+  if (cutoff > 0 && message.createdAt <= cutoff) return
   useChat.getState().upsertMessage(partnerId, message)
 }
 
@@ -384,5 +415,5 @@ export function applyRealtimePresence(payload: ChatRealtimePayload, selfId: stri
   const lastSeenAt = parseTime(row.last_seen_at)
   const online =
     Boolean(row.is_online) && Date.now() - lastSeenAt < CHAT_PRESENCE_TTL_MS
-  useChat.getState().setPresence(userId, { online, lastSeenAt })
+  useChat.getState().setPresence(userId, { online, lastSeenAt, listening: online && Boolean(row.is_listening) })
 }

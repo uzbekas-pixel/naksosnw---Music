@@ -348,6 +348,8 @@ interface LyricRowItemProps {
   wordRefs: RefObject<(HTMLSpanElement | null)[]>
   registerRow: (index: number, element: HTMLButtonElement | null) => void
   onSeekRow: (row: LyricRow) => void
+  /** Compact mobile card: rows expand the lyrics instead of seeking, so the whole card is tappable. */
+  expandLabel?: string
 }
 
 /**
@@ -366,6 +368,7 @@ const LyricRowItem = memo(function LyricRowItem({
   wordRefs,
   registerRow,
   onSeekRow,
+  expandLabel,
 }: LyricRowItemProps) {
   const setRowRef = useCallback(
     (element: HTMLButtonElement | null) => registerRow(index, element),
@@ -382,6 +385,8 @@ const LyricRowItem = memo(function LyricRowItem({
       data-active={active ? 'true' : 'false'}
       data-distance={distance}
       aria-current={active ? 'true' : undefined}
+      aria-label={expandLabel ? (row.text ? `${row.text} — ${expandLabel}` : expandLabel) : undefined}
+      title={expandLabel}
       className={`lyric-row block w-full py-2 text-center font-bold md:py-2.5 ${
         active ? 'text-fg' : 'text-dim max-md:text-fg/70'
       }`}
@@ -895,34 +900,55 @@ export function LyricsView({
               wordSweep={!isMobileReading}
               wordRefs={wordRefs}
               registerRow={registerRow}
-              onSeekRow={seekRow}
+              onSeekRow={appearance === 'compact' && onSurfaceTap ? () => onSurfaceTap() : seekRow}
+              expandLabel={appearance === 'compact' ? t('lyrics.expand') : undefined}
             />
           ))}
         </div>
       </div>
     )
   } else if (playbackLyrics) {
-    // Plain (untimed) lyrics: a clean, non-interactive scroll with the same edge fade.
+    // Plain (untimed) lyrics. The expanded mobile view fills the sheet and scrolls through every
+    // line, starting right below the top controls; the compact artwork slot stays a centred preview
+    // and desktop keeps its edge-faded scroll.
+    const plainLines =
+      appearance === 'compact' ? playbackLyrics.plain.slice(0, 5) : playbackLyrics.plain
     body = (
       <div
         onClick={handleSurfaceClick}
-        className={`relative h-full min-h-0 w-full overscroll-contain ${FADE_MASK} ${
-          isMobileReading ? 'flex flex-col justify-center overflow-hidden' : 'overflow-y-auto'
+        className={`relative h-full min-h-0 w-full overscroll-contain ${
+          appearance === 'large'
+            ? 'flex-1 overflow-y-auto'
+            : appearance === 'compact'
+              ? `${FADE_MASK} flex flex-col justify-center overflow-hidden`
+              : `${FADE_MASK} overflow-y-auto`
         }`}
       >
-        <div className={`mx-auto flex w-full max-w-3xl flex-col ${rowGap} ${horizontalPad} text-center ${isMobileReading ? '' : 'pb-20 pt-10'}`}>
+        <div
+          className={`mx-auto flex w-full max-w-3xl flex-col ${rowGap} ${horizontalPad} text-center ${
+            appearance === 'large'
+              ? 'min-h-full shrink-0 pb-16 pt-12'
+              : appearance === 'compact'
+                ? ''
+                : 'pb-20 pt-10'
+          }`}
+        >
           {playbackLyrics.durationMismatch && playbackLyrics.plain.length > 0 && (
             <p
               role="status"
-              className="mx-auto max-w-md rounded-full border border-line bg-raised/70 px-3 py-1.5 text-xs leading-snug text-fg/80 backdrop-blur-md"
+              className="mx-auto max-w-md shrink-0 rounded-full border border-line bg-raised/70 px-3 py-1.5 text-xs leading-snug text-fg/80 backdrop-blur-md"
             >
               {t('lyrics.mismatchPlain')}
             </p>
           )}
-          {(isMobileReading ? playbackLyrics.plain.slice(0, 5) : playbackLyrics.plain).map((line, i) => (
+          {plainLines.map((line, i) => (
             <p
               key={i}
-              className="text-xl font-bold leading-[1.4] text-fg opacity-85 md:text-[clamp(1.35rem,2.1vw,2.25rem)]"
+              className={
+                appearance === 'large'
+                  ? 'shrink-0 text-lg font-bold leading-[1.45] text-fg opacity-85'
+                  : 'text-xl font-bold leading-[1.4] text-fg opacity-85 md:text-[clamp(1.35rem,2.1vw,2.25rem)]'
+              }
             >
               {line}
             </p>

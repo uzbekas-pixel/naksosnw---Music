@@ -50,3 +50,8 @@ export const BADGES: readonly BadgeMeta[] = [
 export const BADGE_META: Record<BadgeId, BadgeMeta> = Object.fromEntries(
   BADGES.map((badge) => [badge.id, badge]),
 ) as Record<BadgeId, BadgeMeta>
+
+/** True when a value is one of the built-in Premium badge ids. */
+export function isBadgeId(value: unknown): value is BadgeId {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(BADGE_META, value)
+}

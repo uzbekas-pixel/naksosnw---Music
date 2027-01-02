@@ -14,7 +14,9 @@ import {
 } from '@/components/icons-extra'
 import { onScopeChange, readScopedRaw, writeScopedRaw } from '@/lib/accountScope'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
+import { Toast, ToastViewport } from '@/components/ui/Toast'
 import { Artwork } from '@/components/player/Artwork'
+import { ArtistLikeButton } from '@/components/artist/ArtistLikeButton'
 import { MeshAura } from '@/components/player/MeshAura'
 import type { Track } from '@/data/types'
 import { useArtistImage } from '@/hooks/useArtistImage'
@@ -56,6 +58,7 @@ import { useArtistOnboarding } from '@/store/artistOnboarding'
 import { useArtistOverrides } from '@/store/artistOverrides'
 import { useHistory } from '@/store/history'
 import { useIsLiked, useLikedTracks, useLikes } from '@/store/likes'
+import { useLikedArtists } from '@/store/artistLikes'
 import { useSearchHistory } from '@/store/searchHistory'
 import { useLibrary } from '@/store/library'
 import { useLocalTracks } from '@/store/localTracks'
@@ -513,8 +516,9 @@ function QuickAccessRow() {
   const t = useT()
   const location = useLocation()
   const liked = useLikedTracks()
+  const likedArtists = useLikedArtists()
   const historyEntries = useHistory((s) => s.entries)
-  const likedHint = tCount('count.track', liked.length)
+  const likedHint = `${tCount('count.track', liked.length)} · ${tCount('count.artist', likedArtists.length)}`
   const historyHint = t('home.historyHint')
   const likedCover = usableArtwork(liked[0]?.artwork)
   const latestHistoryTrack = historyEntries.length > 0 ? historyEntries[historyEntries.length - 1]?.track : undefined
@@ -1079,7 +1083,7 @@ function TopArtistsRow() {
           }
           return (
             <li key={artistKey(a.name)} className="w-60 shrink-0 sm:w-72">
-              <div className="flex flex-col items-center">
+              <div className="relative flex flex-col items-center">
                 <Link
                   to={artistHref(a.name)}
                   state={{ from: location.pathname }}
@@ -1094,6 +1098,14 @@ function TopArtistsRow() {
                     {displayName}
                   </span>
                 </Link>
+
+                <ArtistLikeButton
+                  name={a.name}
+                  tone="surface"
+                  compact
+                  size={14}
+                  className="absolute right-0 top-2 z-20"
+                />
 
                 {/* Glass track pill, overlapping the portrait's lower edge. */}
                 <button
@@ -2029,7 +2041,12 @@ export function HomeView() {
   const status = usePlayer((s) => s.status)
   const albums = useLibrary((s) => s.albumsById)
   const accent = useSettings((s) => s.accent)
-  const [message, setMessage] = useState<string | null>(null)
+  const [message, setMessage] = useState<{ id: number; text: string } | null>(null)
+  const messageSeq = useRef(0)
+  const showMessage = useCallback((text: string) => {
+    messageSeq.current += 1
+    setMessage({ id: messageSeq.current, text })
+  }, [])
 
   // Per-mount registry that lets each Home shelf claim its tracks so no track repeats across
   // shelves. Shelves replace their own claim on every data change, so isolated re-renders work.
@@ -2065,13 +2082,6 @@ export function HomeView() {
     accent,
   )
 
-  // Auto-dismiss the "no results" toast after a few seconds.
-  useEffect(() => {
-    if (!message) return
-    const timer = window.setTimeout(() => setMessage(null), 3500)
-    return () => window.clearTimeout(timer)
-  }, [message])
-
   return (
     <section className="overflow-x-hidden pt-4 pb-8">
       <div className="pointer-events-none fixed inset-0 -z-10">
@@ -2085,14 +2095,14 @@ export function HomeView() {
       {/* Fresh discovery shelves only: played tracks are never echoed back as a Home shelf. */}
       <ShelfDedupeContext.Provider value={claimShelf}>
         <div className="mt-6 space-y-10">
-          <SmartWaveCard onMessage={setMessage} />
+          <SmartWaveCard onMessage={showMessage} />
           <QuickAccessRow />
           <NewReleasesSection />
           <RecommendationsSection />
-          <MomentsSection onMessage={setMessage} />
+          <MomentsSection onMessage={showMessage} />
           <TopArtistsRow />
-          <DiscoveriesSection onMessage={setMessage} />
-          <ShortHitsCard onMessage={setMessage} />
+          <DiscoveriesSection onMessage={showMessage} />
+          <ShortHitsCard onMessage={showMessage} />
           <PlaylistRow />
           <AlbumRow />
           <MusicVideosSection />
@@ -2100,15 +2110,11 @@ export function HomeView() {
       </ShelfDedupeContext.Provider>
 
       {message && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="animate-fade fixed inset-x-3 bottom-[calc(var(--spacing-player)+var(--spacing-nav)+env(safe-area-inset-bottom)+1rem)] z-40 md:inset-x-auto md:right-6 md:bottom-[calc(var(--spacing-player)+1.5rem)] md:w-80"
-        >
-          <div className="hairline rounded-md bg-raised p-3 md:shadow-float">
-            <p className="text-sm text-accent">{message}</p>
-          </div>
-        </div>
+        <ToastViewport>
+          <Toast key={message.id} tone="info" duration={3500} onDismiss={() => setMessage(null)}>
+            {message.text}
+          </Toast>
+        </ToastViewport>
       )}
     </section>
   )

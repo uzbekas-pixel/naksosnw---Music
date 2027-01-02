@@ -466,6 +466,72 @@ export function resetAudioGain(): void {
 
 
 /**
+ * Tap the live post-EQ/fade output of the shared Web Audio graph into a MediaStream, so session
+ * recordings can capture the song even when the browser did not offer tab/system audio in the
+ * display picker. Returns null when the graph is not active; the caller must call `cleanup`
+ * after the recording ends so the tap node never leaks.
+ */
+export function createAppAudioCapture(): { stream: MediaStream; cleanup: () => void } | null {
+  if (!ctx || !trimGain || ctx.state !== 'running') return null
+  try {
+    const destination = ctx.createMediaStreamDestination()
+    try {
+      destination.channelCount = 2
+      destination.channelCountMode = 'explicit'
+    } catch {
+      // Older browsers keep their default channel layout.
+    }
+    // Dedicated tap gain keeps the capture path separate from the graph rebuilds, and a
+    // transparent limiter prevents boosted EQ peaks from clipping the recorded stream.
+    const tap = ctx.createGain()
+    tap.gain.value = 1
+    const limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -1
+    limiter.knee.value = 0
+    limiter.ratio.value = 20
+    limiter.attack.value = 0.003
+    limiter.release.value = 0.1
+    trimGain.connect(tap)
+    tap.connect(limiter)
+    limiter.connect(destination)
+    const stream = destination.stream
+    return {
+      stream,
+      cleanup: () => {
+        try {
+          trimGain?.disconnect(tap)
+        } catch {
+          // The graph may already be rebuilt; the tap is already gone in that case.
+        }
+        try {
+          tap.disconnect()
+          limiter.disconnect()
+        } catch {
+          // Nodes may already be torn down with the context.
+        }
+        stopStreamTracks(stream)
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
+function stopStreamTracks(stream: MediaStream): void {
+  try {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop()
+      } catch {
+        // Track may already be ended.
+      }
+    })
+  } catch {
+    // Ignore teardown errors on an already-closed stream.
+  }
+}
+
+/**
  * Route a second audio element into the shared graph through its own gain node, so a crossfade
  * can blend it with the primary element. Returns the gain node, or null when Web Audio is
  * unavailable (cross-origin audio, a suspended context). The element's own volume still applies.

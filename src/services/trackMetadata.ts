@@ -484,6 +484,29 @@ export function isNonArtistName(raw: string): boolean {
   return false
 }
 
+/** Channel / uploader marketing suffixes that describe the uploader, not a performing artist. */
+const UPLOADER_TAIL =
+  /\b(?:tv|official|records?|recordings?|music|media|channel|entertainment|studios?|productions?|label|reuploads?|uploads?|fanpage|topic|vevo)\s*$/i
+const UPLOADER_WORD =
+  /\b(?:official|channel|records?|recordings?|reuploads?|uploads?|fanpage|compilation|playlist|mixtape|nonstop|topic|vevo)\b/i
+
+/**
+ * True when a name reads as a channel / label / repost uploader rather than a performing artist:
+ * generic media wording, a channel-style suffix ("SHOXRUX TV", "Uzbek Music", "… Records"), a
+ * release year or a hashtag. Used so random uploaders never surface as recommended artists.
+ */
+export function isUploaderLikeArtist(raw: string): boolean {
+  const source = (raw ?? '').trim()
+  if (!source) return true
+  const cleaned = cleanArtistName(source)
+  if (!cleaned || isNonArtistName(cleaned)) return true
+  if (UPLOADER_TAIL.test(cleaned)) return true
+  if (UPLOADER_WORD.test(cleaned)) return true
+  if (/\b(?:19|20)\d{2}\b/.test(cleaned)) return true
+  if (/#\p{L}/u.test(source)) return true
+  return false
+}
+
 /** True when an artist string is just the track title or a leading fragment of it. */
 export function looksLikeTrackTitle(artist: string, title: string): boolean {
   const a = normalizeArtist(artist)

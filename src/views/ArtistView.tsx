@@ -4,6 +4,7 @@ import { prefetchTrack } from '@/audio/prefetch'
 import { NoteIcon, PauseIcon, PlayIcon } from '@/components/icons'
 import { BackIcon, HeadphonesIcon, TrashIcon } from '@/components/icons-extra'
 import { ArtistAvatar } from '@/components/artist/ArtistAvatar'
+import { ArtistLikeButton } from '@/components/artist/ArtistLikeButton'
 import { Artwork } from '@/components/player/Artwork'
 import { PlaylistCover } from '@/components/playlists/PlaylistCover'
 import { EmptyState, LibraryPending } from '@/components/tracklist/EmptyState'
@@ -22,7 +23,7 @@ import { filterArtistDiscography } from '@/services/artistOwnership'
 import { fetchArtistFans } from '@/services/artistStats'
 import { peekArtistOnline, searchArtistOnline } from '@/services/discovery'
 import { fetchSimilarArtists, peekSimilarArtists } from '@/services/similarArtists'
-import { cleanTrackMetadata, isGenericTrackTitle, isNonArtistName, trackIdentityKey } from '@/services/trackMetadata'
+import { cleanTrackMetadata, hasDerivativeEdit, isGenericTrackTitle, isNonArtistName, isUploaderLikeArtist, trackIdentityKey, variantNoise } from '@/services/trackMetadata'
 import { hasTrackOverride } from '@/services/trackOverrides'
 import { useTrackDuration } from '@/store/durations'
 import { useHistory } from '@/store/history'
@@ -105,15 +106,30 @@ function sameSongKey(a: Track, b: Track): boolean {
   return trackIdentityKey(a.artist, a.title) === trackIdentityKey(b.artist, b.title)
 }
 
+/** Quality of a row, so a duplicate merge keeps the cleaner / official copy of a song. */
+function trackQuality(track: Track): number {
+  let score = 0
+  if (track.duration && track.duration >= 90 && track.duration <= 480) score += 20
+  if (hasDerivativeEdit(track.title)) score -= 100
+  score -= Math.min(240, variantNoise(track.title, track.artist))
+  return score
+}
+
 /**
  * Saved library tracks first, then online results not already shown. Deduplication uses the same
- * track ID and canonical artist + title identity, so the same song never appears twice.
+ * track ID and canonical artist + title identity, so the same song never appears twice. When both
+ * a local and an online row exist for one song, the cleaner / official copy is kept so a noisy
+ * local copy never shadows the genuine release.
  */
 function mergeTracks(local: Track[], online: Track[]): Track[] {
   const merged = [...local]
   for (const track of online) {
-    if (merged.some((kept) => kept.id === track.id || sameSongKey(kept, track))) continue
-    merged.push(track)
+    const existing = merged.findIndex((kept) => kept.id === track.id || sameSongKey(kept, track))
+    if (existing === -1) {
+      merged.push(track)
+      continue
+    }
+    if (trackQuality(track) > trackQuality(merged[existing])) merged[existing] = track
   }
   return merged
 }
@@ -234,11 +250,15 @@ function ArtistAlbumCard({ album, albumTracks }: { album: Album; albumTracks: Tr
   )
 }
 
-/** One circular recommended artist: avatar plus name; opens that artist's page. */
+/**
+ * One circular recommended artist: a large portrait with the like badge over its top-right corner;
+ * tapping the portrait/name opens that artist's page. The badge is a sibling of the link (not nested
+ * inside it), so it toggles the like without navigating and never clips against the card edge.
+ */
 function SimilarArtistCard({ name }: { name: string }) {
   const location = useLocation()
   return (
-    <li className="w-24 shrink-0">
+    <li className="relative w-28 shrink-0 sm:w-32">
       <Link
         to={artistHref(name)}
         state={{ from: location.pathname }}
@@ -247,10 +267,17 @@ function SimilarArtistCard({ name }: { name: string }) {
       >
         <ArtistAvatar
           name={name}
-          className="h-24 w-24 transition-colors group-hover:border-accent/60 group-focus-visible:ring-2 group-focus-visible:ring-accent/70"
+          className="h-28 w-28 text-xl transition-colors group-hover:border-accent/60 group-focus-visible:ring-2 group-focus-visible:ring-accent/70 sm:h-32 sm:w-32"
         />
         <span className="w-full truncate text-xs text-fg transition-colors group-hover:text-accent">{name}</span>
       </Link>
+      <ArtistLikeButton
+        name={name}
+        compact
+        tone="overlay"
+        size={14}
+        className="absolute right-0 top-0 z-10 shadow-[0_4px_12px_-4px_rgba(0,0,0,0.65)] sm:right-0.5 sm:top-0.5"
+      />
     </li>
   )
 }
@@ -304,7 +331,7 @@ export function ArtistView() {
 
   // Opening a profile also searches the online catalogue — the same public API the search bar uses —
   // so an artist page shows everything available, not only what was saved locally.
-  const [online, setOnline] = useState<{ for: string; tracks: Track[] } | null>(null)
+  const [online, setOnline] = useState<{ for: string; tracks: Track[]; failed?: boolean } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
@@ -331,9 +358,16 @@ export function ArtistView() {
         setOnline({ for: artistName, tracks: filterArtistDiscography(artistName, results, knownTracks) })
       })
       .catch(() => {
-        // A failed online search (offline / CORS) is non-fatal: the page still shows saved tracks.
+        // A failed online search (offline / CORS) is non-fatal: keep any cached tracks instead of
+        // overwriting them with an empty list, and flag the failure so an empty page is not
+        // mistaken for "this artist does not exist".
         if (controller.signal.aborted) return
-        setOnline({ for: artistName, tracks: [] })
+        const fallback = peekArtistOnline(artistName)
+        setOnline({
+          for: artistName,
+          tracks: fallback ? filterArtistDiscography(artistName, fallback, knownTracks) : [],
+          failed: true,
+        })
       })
     return () => controller.abort()
   }, [artistName, key, knownTracks, blockedArtist])
@@ -400,7 +434,7 @@ export function ArtistView() {
     const out: string[] = []
     for (const name of raw) {
       const clean = name.trim()
-      if (!clean || isNonArtistName(clean) || artistCreditMatches(clean, artistName)) continue
+      if (!clean || isNonArtistName(clean) || isUploaderLikeArtist(clean) || artistCreditMatches(clean, artistName)) continue
       const similarKey = artistKey(clean)
       if (!similarKey || seen.has(similarKey) || catalogEntries[similarKey]?.deleted) continue
       seen.add(similarKey)
@@ -449,6 +483,20 @@ export function ArtistView() {
       return (
         <section className="pt-5">
           <LibraryPending status={status} />
+        </section>
+      )
+    }
+    if (online?.for === artistName && online.failed) {
+      return (
+        <section className="pt-5">
+          <EmptyState title={t('search.failed')} body={t('search.retry')} />
+          <button
+            type="button"
+            onClick={() => navigateBack(navigate, location, '/')}
+            className="text-sm text-accent"
+          >
+            {t('action.back')}
+          </button>
         </section>
       )
     }
@@ -569,6 +617,7 @@ export function ArtistView() {
                 {playingArtist ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
                 {playingArtist ? t('action.pause') : t('action.play')}
               </button>
+              <ArtistLikeButton name={artistName} large tone="surface" size={18} />
               {isAdmin && (
                 <button
                   type="button"

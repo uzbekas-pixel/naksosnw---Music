@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { PlusIcon } from '@/components/icons-extra'
 import { ImportLinkForm } from '@/components/import/ImportLinkForm'
 import { useT } from '@/lib/i18n'
@@ -12,12 +13,21 @@ import { useLocalTracks } from '@/store/localTracks'
  */
 export function AddMenu() {
   const t = useT()
+  const location = useLocation()
   const [open, setOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
+  const [highlight, setHighlight] = useState(() => Boolean((location.state as { highlightImport?: boolean } | null)?.highlightImport))
   const root = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const supported = useLocalTracks((s) => s.supported)
   const busy = useLocalTracks((s) => s.importing !== null)
+
+  // The Imported empty state routes here with a one-shot flag so the + button stands out briefly.
+  useEffect(() => {
+    if (!highlight) return
+    const timer = window.setTimeout(() => setHighlight(false), 6000)
+    return () => window.clearTimeout(timer)
+  }, [highlight])
 
   // Dismiss the menu (and the link form) on an outside click or Escape, the way a native popover does.
   useEffect(() => {
@@ -119,14 +129,20 @@ export function AddMenu() {
         title={t('action.addTracks')}
         aria-haspopup="menu"
         aria-expanded={open || linkOpen}
+        data-highlight={highlight || undefined}
         onClick={() => {
           setLinkOpen(false)
           setOpen((v) => !v)
         }}
-        className={`grid h-9 w-9 touch-manipulation select-none place-items-center rounded-full border bg-raised/70 transition-colors duration-150 hover:bg-raised-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
-          open || linkOpen ? 'border-accent/60 text-accent' : 'border-line text-dim hover:border-accent/45 hover:text-accent'
+        className={`relative grid h-9 w-9 touch-manipulation select-none place-items-center rounded-full border bg-raised/70 transition-colors duration-150 hover:bg-raised-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/80 motion-reduce:transition-none ${
+          highlight
+            ? 'border-accent text-accent ring-2 ring-accent/60'
+            : open || linkOpen
+              ? 'border-accent/60 text-accent'
+              : 'border-line text-dim hover:border-accent/45 hover:text-accent'
         }`}
       >
+        {highlight && <span aria-hidden="true" className="add-menu-pulse pointer-events-none absolute inset-0 rounded-full border-2 border-accent" />}
         <PlusIcon size={17} />
       </button>
     </div>

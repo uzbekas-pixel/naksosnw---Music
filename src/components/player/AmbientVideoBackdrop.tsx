@@ -9,7 +9,13 @@ import type { Track } from '@/data/types'
  * View is open and the toggle is on. It renders at the lowest stacking layer (`z-0`); every
  * foreground column, header and dock sits above it at `z-10+`.
  */
-export function AmbientVideoBackdrop({ track }: { track: Track }) {
+export function AmbientVideoBackdrop({
+  track,
+  onUnavailable,
+}: {
+  track: Track
+  onUnavailable?: (trackId: string) => void
+}) {
   const liveDuration = useProgress((s) => s.duration)
   const durationReady = useProgress((s) => s.durationReady)
   const duration = Math.round(durationReady && liveDuration > 0 ? liveDuration : (track.duration ?? 0))
@@ -48,6 +54,7 @@ export function AmbientVideoBackdrop({ track }: { track: Track }) {
           // background shows cleanly instead of a frozen or cover-like frame.
           rejectAmbientVideo(track.id, match.videoId)
           setBlockedTrack(track.id)
+          onUnavailable?.(track.id)
         }}
       />
     </div>

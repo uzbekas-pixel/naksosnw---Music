@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { createScopedStorage, onScopeChange, scopedKey } from '@/lib/accountScope'
 import type { ActiveBadge, BadgeId } from '@/lib/badges'
-import { syncProfilePremium } from '@/services/profiles'
+import { syncProfileBadge, syncProfilePremium } from '@/services/profiles'
 import { useAuth } from '@/store/auth'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -84,10 +84,26 @@ function syncPremiumToProfile(): void {
   void syncProfilePremium(userId, until)
 }
 
+// Mirror the active badge selection (preset or custom image) into the public profile row so other
+// users see it in chat, presence and profile views. Cleared when Premium is inactive.
+let lastBadgeSync = ''
+function syncBadgeToProfile(): void {
+  const userId = useAuth.getState().userId
+  if (!userId) return
+  const { active, expiresAt, badge, customBadge } = usePremium.getState()
+  const live = active && expiresAt != null && expiresAt > Date.now()
+  const next = live ? { badgeId: badge, customBadge } : { badgeId: null, customBadge: null }
+  const key = `${userId}:${next.badgeId ?? ''}:${next.customBadge ?? ''}`
+  if (key === lastBadgeSync) return
+  lastBadgeSync = key
+  void syncProfileBadge(userId, next)
+}
+
 // Turn Premium off everywhere as soon as its promo-granted time runs out.
 usePremium.persist.onFinishHydration(() => {
   usePremium.getState().reconcile()
   syncPremiumToProfile()
+  syncBadgeToProfile()
 })
 usePremium.getState().reconcile()
 usePremium.subscribe((state, prev) => {
@@ -95,11 +111,22 @@ usePremium.subscribe((state, prev) => {
     lastPremiumSync = ''
     syncPremiumToProfile()
   }
+  if (
+    state.active !== prev.active ||
+    state.expiresAt !== prev.expiresAt ||
+    state.badge !== prev.badge ||
+    state.customBadge !== prev.customBadge
+  ) {
+    lastBadgeSync = ''
+    syncBadgeToProfile()
+  }
 })
 useAuth.subscribe((state, prev) => {
   if (state.userId !== prev.userId) {
     lastPremiumSync = ''
+    lastBadgeSync = ''
     syncPremiumToProfile()
+    syncBadgeToProfile()
   }
 })
 
@@ -113,6 +140,7 @@ if (typeof window !== 'undefined') {
   window.setInterval(() => {
     usePremium.getState().reconcile()
     syncPremiumToProfile()
+    syncBadgeToProfile()
   }, 60000)
   window.addEventListener('storage', (e) => {
     if (e.key === scopedKey(STORAGE_KEY)) void usePremium.persist.rehydrate()

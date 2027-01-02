@@ -46,10 +46,10 @@ export const EmojiIcon = (p: IconProps) => (
     <path d="M15 9.5h.01" />
   </Svg>
 )
+/** Send: solid, balanced paper plane for the chat composer. */
 export const SendIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M21.5 3.5 10.5 14.5" />
-    <path d="M21.5 3.5 15 21l-4.5-6.5L4 10z" />
+  <Svg {...p} fill="currentColor" stroke="none">
+    <path d="M3.4 20.4 21.6 12 3.4 3.6l2.5 7.1L15.3 12l-9.4 1.3-2.5 7.1Z" />
   </Svg>
 )
 /** Home: primary navigation destination. */
